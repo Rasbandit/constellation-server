@@ -14,6 +14,7 @@ extern crate alloc;
 extern crate std;
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use rando_syntax::{Diagnostic, Pos, Severity};
 
@@ -42,4 +43,18 @@ pub(crate) fn diag(
         key: Some(key.into()),
         severity: Severity::Error,
     }
+}
+
+/// `errs` cut by [`rando_syntax::cap_errors`] when it is over a cap, the `settings.limit` errors
+/// (the reason that matters most) first; a list within the caps is left as it is.
+pub(crate) fn capped(errs: Vec<Diagnostic>, file: &str) -> Vec<Diagnostic> {
+    let is_limit = |d: &Diagnostic| d.key.as_deref() == Some("settings.limit");
+    let limits = errs.iter().filter(|d| is_limit(d)).count();
+    if errs.len() <= rando_limits::MAX_ERRORS && limits <= rando_limits::LIMIT_ERRORS_MAX {
+        return errs;
+    }
+    let (limits, plain) = errs.into_iter().partition(is_limit);
+    rando_syntax::cap_errors(limits, plain, 0, |msg| {
+        diag(file, "settings.limit", None, msg, Some("fix these and check again".into()))
+    })
 }

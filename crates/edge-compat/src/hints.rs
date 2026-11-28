@@ -12,8 +12,8 @@
 
 use crate::CompatRoom;
 use crate::wire::{self, NetworkItem, PrintJson, TextPart};
-use proto::{HintAsk, SlotNo};
-use room_core::{Hint, Hinted, hint_status};
+use proto::{HintAsk, SlotNo, hint_status};
+use room_core::{Hint, Hinted};
 use seed_bundle::{SlotView, package::Names};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;

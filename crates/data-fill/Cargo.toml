@@ -11,6 +11,11 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+# Goes to the public repo: may depend on, and read files of, public crates only
+# (tools/public-boundary/check.sh).
+[package.metadata.rando]
+public = true
+
 [[test]]
 name = "memory"
 required-features = ["memory-harness"]
@@ -36,7 +41,7 @@ cross-check = []
 allocation-counter = { version = "0.8", optional = true }
 bits = { path = "../bits" }
 # The one source of limits (rule nesting depth, fill attempts).
-config = { path = "../config", default-features = false }
+rando-limits = { path = "../rando-limits" }
 # The comparison operators and their monotone rule, shared with the world build tool.
 rule-ops = { path = "../rule-ops" }
 seed-bundle = { path = "../seed-bundle" }

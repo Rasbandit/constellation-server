@@ -59,6 +59,37 @@ pub(crate) fn region(key: &Built, name: &str) -> serde_json::Value {
 }
 
 #[test]
+fn a_world_over_the_total_input_cap_is_refused_before_it_is_parsed() {
+    // Three files, each under the per-file cap, over the cap in all. Not one would parse.
+    let big =
+        "not a declaration\n".repeat(rando_limits::WORLD_SOURCE_TOTAL_MAX_BYTES / 3 / 18 + 10);
+    assert!(big.len() < rando_limits::WORLD_SOURCE_MAX_BYTES);
+    let files = mem(&[
+        ("world.rando", "use a\nuse b\nuse c\n"),
+        ("a.rando", &big),
+        ("b.rando", &big),
+        ("c.rando", &big),
+    ]);
+    let all = errors(&files);
+    let cap = rando_limits::WORLD_SOURCE_TOTAL_MAX_BYTES;
+    assert!(all[0].contains(&format!("over {cap} bytes in all")), "{:?}", &all[..2]);
+    assert!(all.iter().all(|e| !e.starts_with("c.rando:")), "c.rando was parsed: {:?}", &all[..3]);
+}
+
+#[test]
+fn limit_errors_are_capped_too() {
+    let n = rando_limits::WORLD_MODULES_MAX + rando_limits::LIMIT_ERRORS_MAX + 10;
+    let uses: String = (0..n).map(|i| format!("use m{i}\n")).collect();
+    let mut files = vec![("world.rando".to_owned(), uses)];
+    files.extend((0..n).map(|i| (format!("m{i}.rando"), String::new())));
+    let files = Mem(files.into_iter().collect());
+    let all = errors(&files);
+    let max = rando_limits::LIMIT_ERRORS_MAX;
+    assert!(all[..max].iter().all(|e| e.contains("more than 256 files")), "{:?}", &all[..2]);
+    assert!(all[max].contains("more limit errors not shown"), "{:?}", &all[max..]);
+}
+
+#[test]
 fn the_example_world_in_rando_builds_to_the_same_manifest_as_its_model() {
     let from_files = build(&example(), &Options::default()).unwrap();
     let from_model = build_model(&super::support::tidewell(), "w").unwrap();

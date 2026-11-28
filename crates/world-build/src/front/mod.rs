@@ -8,6 +8,7 @@ pub mod fmt;
 mod ledger;
 pub mod parse;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -55,7 +56,7 @@ pub struct Dir(pub PathBuf);
 impl Files for Dir {
     fn read(&self, path: &str) -> Option<Result<String, String>> {
         Some(
-            self.read_bytes(path, config::WORLD_SOURCE_MAX_BYTES)?
+            self.read_bytes(path, rando_limits::WORLD_SOURCE_MAX_BYTES)?
                 .and_then(|b| String::from_utf8(b).map_err(|e| format!("{path}: {e}"))),
         )
     }
@@ -101,10 +102,51 @@ pub struct Mem(pub BTreeMap<String, String>);
 impl Files for Mem {
     fn read(&self, path: &str) -> Option<Result<String, String>> {
         let text = self.0.get(path)?;
-        if text.len() > config::WORLD_SOURCE_MAX_BYTES {
-            return Some(Err(format!("{path} is over {} bytes", config::WORLD_SOURCE_MAX_BYTES)));
+        if text.len() > rando_limits::WORLD_SOURCE_MAX_BYTES {
+            return Some(Err(format!(
+                "{path} is over {} bytes",
+                rando_limits::WORLD_SOURCE_MAX_BYTES
+            )));
         }
         Some(Ok(text.clone()))
+    }
+}
+
+/// The world's files, counted against [`rando_limits::WORLD_SOURCE_TOTAL_MAX_BYTES`]: each
+/// path once, however often it is read; a file that takes the total over the cap, and every
+/// new one after it, is refused before it is parsed.
+struct Budget<'a> {
+    inner: &'a dyn Files,
+    read: RefCell<BTreeMap<String, usize>>,
+    over: std::cell::Cell<bool>,
+}
+
+impl Budget<'_> {
+    /// The limit error a world over the cap gets.
+    fn message() -> String {
+        format!(
+            "the world's files are over {} bytes in all",
+            rando_limits::WORLD_SOURCE_TOTAL_MAX_BYTES
+        )
+    }
+}
+
+impl Files for Budget<'_> {
+    fn read(&self, path: &str) -> Option<Result<String, String>> {
+        if self.over.get() && !self.read.borrow().contains_key(path) {
+            return Some(Err(Self::message()));
+        }
+        let r = self.inner.read(path);
+        if let Some(Ok(t)) = &r {
+            let mut read = self.read.borrow_mut();
+            read.entry(path.to_owned()).or_insert(t.len());
+            if read.values().sum::<usize>() > rando_limits::WORLD_SOURCE_TOTAL_MAX_BYTES {
+                read.remove(path);
+                self.over.set(true);
+                return Some(Err(Self::message()));
+            }
+        }
+        r
     }
 }
 
@@ -170,11 +212,14 @@ pub struct Partial {
 /// mistakes in the files that parsed.
 #[must_use]
 pub fn read_partly(files: &dyn Files, opts: &Options) -> Partial {
+    let budget =
+        Budget { inner: files, read: RefCell::default(), over: std::cell::Cell::new(false) };
+    let files: &dyn Files = &budget;
     let mut x = X::default();
     let (meta, meta_errs) = match files.read(crate::meta::FILE) {
         None => (None, Vec::new()),
         Some(Err(e)) => (None, vec![e]),
-        Some(Ok(t)) => match crate::meta::parse(&t, &config::Limits::DESIGN) {
+        Some(Ok(t)) => match crate::meta::parse(&t, &rando_limits::Limits::DESIGN) {
             Ok(m) => (Some(m), Vec::new()),
             Err(e) => (None, e),
         },
@@ -219,6 +264,9 @@ pub fn read_partly(files: &dyn Files, opts: &Options) -> Partial {
     } else {
         String::new()
     };
+    if budget.over.get() {
+        x.errs.limit(None, Budget::message(), "a world's files hold at most this much together");
+    }
     x.world.files.clone_from(&x.paths);
     let (errors, warnings) = x.errs.split();
     let world = x.world;
@@ -536,10 +584,12 @@ impl X {
             if let Some(u) = uses.get(at) {
                 stack.push((f, from, at + 1));
                 let path = format!("{}{EXT}", u.v);
-                if self.paths.len() >= config::WORLD_MODULES_MAX && !self.paths.contains(&path) {
-                    self.errs.err(
-                        u.pos,
-                        format!("more than {} files", config::WORLD_MODULES_MAX),
+                if self.paths.len() >= rando_limits::WORLD_MODULES_MAX
+                    && !self.paths.contains(&path)
+                {
+                    self.errs.limit(
+                        Some(u.pos),
+                        format!("more than {} files", rando_limits::WORLD_MODULES_MAX),
                         "",
                     );
                     continue;
@@ -738,7 +788,7 @@ impl X {
                     let (lo, hi) = (lo.v, hi.v);
                     if hi
                         .checked_sub(lo)
-                        .is_none_or(|d| d < 0 || d >= config::WORLD_FAMILY_MAX as i64)
+                        .is_none_or(|d| d < 0 || d >= rando_limits::WORLD_FAMILY_MAX as i64)
                     {
                         self.errs.err(
                             b.var.pos,
@@ -780,12 +830,12 @@ impl X {
                         }
                     }
                     self.made += 1;
-                    if self.made > config::WORLD_FAMILY_MAX {
-                        self.errs.err(
-                            b.var.pos,
+                    if self.made > rando_limits::WORLD_FAMILY_MAX {
+                        self.errs.limit(
+                            Some(b.var.pos),
                             format!(
                                 "families expand to more than {} declarations",
-                                config::WORLD_FAMILY_MAX
+                                rando_limits::WORLD_FAMILY_MAX
                             ),
                             "",
                         );
@@ -1068,16 +1118,16 @@ impl X {
         });
     }
 
-    /// One more declaration written by a family: within [`config::WORLD_FAMILY_MAX`], or the
+    /// One more declaration written by a family: within [`rando_limits::WORLD_FAMILY_MAX`], or the
     /// error (once) and `false`.
     fn grow(&mut self, env: &Env, at: Pos) -> bool {
         if env.is_empty() {
             return true;
         }
         self.grown += 1;
-        if self.grown > config::WORLD_FAMILY_MAX && !self.over {
+        if self.grown > rando_limits::WORLD_FAMILY_MAX && !self.over {
             self.over = true;
-            let most = config::WORLD_FAMILY_MAX;
+            let most = rando_limits::WORLD_FAMILY_MAX;
             self.errs.err(at, format!("families expand to more than {most} declarations"), "");
         }
         !self.over

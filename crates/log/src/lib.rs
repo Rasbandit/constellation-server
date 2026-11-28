@@ -141,7 +141,7 @@ pub trait LogStore: Send + Sync + 'static {
 }
 
 /// A blob's content address: the SHA-256 of its bytes.
-pub type BlobKey = [u8; 32];
+pub type BlobKey = rando_content_key::Key;
 
 /// Content-addressed immutable blobs (game packages): the seam a Postgres table, memory, or
 /// later an object store with a local cache sit behind. Both directions check the key: [`put`]
@@ -928,12 +928,9 @@ pub(crate) fn failed_status(status: &str, error: &str) -> String {
     v.to_string()
 }
 
-/// The SHA-256 of `bytes`: the key [`BlobStore::put`] takes.
-#[must_use]
-pub fn blob_key(bytes: &[u8]) -> BlobKey {
-    use sha2::Digest;
-    sha2::Sha256::digest(bytes).into()
-}
+/// The SHA-256 of `bytes`: the key [`BlobStore::put`] takes. The same function as the seed
+/// format's package keys, so a package file's key and its blob key are one.
+pub use rando_content_key::key_of as blob_key;
 
 #[cfg(test)]
 mod contract;

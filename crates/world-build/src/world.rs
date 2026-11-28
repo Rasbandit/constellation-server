@@ -24,6 +24,14 @@ const RESERVED: [&str; 11] =
 /// Shuffle names that key the engine's own random streams (doc 17 section 4.3).
 const RESERVED_SHUFFLES: [&str; 2] = ["layout", "own_fill"];
 
+/// The key of an error that names a world limit (`rando_limits`): [`Errs::limit`].
+pub(crate) const LIMIT_KEY: &str = "world.limit";
+
+/// Whether `e` names a world limit: such errors survive the cap and are listed first.
+pub(crate) fn is_limit(e: &Error) -> bool {
+    e.key.as_deref() == Some(LIMIT_KEY)
+}
+
 /// Errors and warnings collected over one build.
 #[derive(Debug, Default)]
 pub(crate) struct Errs {
@@ -49,10 +57,27 @@ impl Errs {
         Error::new(file.cloned().unwrap_or_default(), pos, msg.into(), help)
     }
 
-    /// An error at `pos`. Past [`config::WORLD_BUILD_MAX_ERRORS`] errors (or warnings) the rest
+    /// An error at `pos`. Past [`rando_limits::MAX_ERRORS`] errors (or warnings) the rest
     /// are dropped and [`Errs::finish`] says how many.
     pub(crate) fn err(&mut self, pos: Pos, msg: impl Into<String>, help: &str) {
         self.push(Some(pos), msg, help);
+    }
+
+    /// An error that names a world limit (`rando_limits`): it is kept past the cap and listed
+    /// first, so a file that breaks a limit always says so, however many other errors it has.
+    pub(crate) fn limit(&mut self, pos: Option<Pos>, msg: impl Into<String>, help: &str) {
+        let msg = msg.into();
+        if let Some(e) = self.errors.iter_mut().find(|e| e.pos == pos && e.msg == msg) {
+            e.key = Some(LIMIT_KEY.into());
+            return;
+        }
+        if !self.seen.insert((pos, msg.clone())) {
+            // Given before as a plain error and dropped by the cap: kept now, and not counted.
+            self.dropped = self.dropped.saturating_sub(1);
+        }
+        let mut e = self.make(pos, msg, help);
+        e.key = Some(LIMIT_KEY.into());
+        self.errors.push(e);
     }
 
     /// An error about the whole file.
@@ -72,7 +97,7 @@ impl Errs {
         if !self.seen.insert((pos, msg.clone())) {
             return;
         }
-        if self.errors.len() < config::WORLD_BUILD_MAX_ERRORS {
+        if self.errors.len() < rando_limits::MAX_ERRORS {
             let e = self.make(pos, msg, help);
             self.errors.push(e);
         } else {
@@ -93,7 +118,7 @@ impl Errs {
         if !self.seen.insert((pos, msg.clone())) {
             return;
         }
-        if self.warnings.len() < config::WORLD_BUILD_MAX_ERRORS {
+        if self.warnings.len() < rando_limits::MAX_ERRORS {
             let e = self.make(pos, msg, help);
             self.warnings.push(e);
         } else {
@@ -104,8 +129,11 @@ impl Errs {
     /// The warnings, and one more line for what the cap dropped.
     pub(crate) fn warnings_list(mut self) -> Vec<Error> {
         if self.dropped_warnings > 0 {
-            let e =
-                self.make(None, format!("{} more warnings not shown", self.dropped_warnings), "");
+            let e = self.make(
+                None,
+                rando_syntax::more_not_shown(self.dropped_warnings, "warnings"),
+                "",
+            );
             self.warnings.push(e);
         }
         // Every warning leaves through here, so this is the one place they are marked.
@@ -128,16 +156,12 @@ impl Errs {
 
     /// The errors in file order, and one more line for what the cap dropped.
     pub(crate) fn finish(mut self) -> Vec<Error> {
-        self.errors.sort_by_key(|e| e.pos);
-        if self.dropped > 0 {
-            let e = self.make(
-                None,
-                format!("{} more errors not shown", self.dropped),
-                "fix these and build again",
-            );
-            self.errors.push(e);
-        }
-        self.errors
+        let (mut lim, mut plain): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.errors).into_iter().partition(is_limit);
+        lim.sort_by_key(|e| e.pos);
+        plain.sort_by_key(|e| e.pos);
+        let help = "fix these and build again";
+        rando_syntax::cap_errors(lim, plain, self.dropped, |msg| self.make(None, msg, help))
     }
 }
 
@@ -194,27 +218,27 @@ pub(crate) struct Model {
 }
 
 /// The shape of a name the rule language can read: `[a-z_][a-z0-9_]*` with at least one
-/// letter, at most [`config::MANIFEST_NAME_MAX_BYTES`]. The one rule for `.rando` identifiers.
+/// letter, at most [`rando_limits::MANIFEST_NAME_MAX_BYTES`]. The one rule for `.rando` identifiers.
 pub(crate) fn name_shape(s: &str) -> bool {
-    s.len() <= config::MANIFEST_NAME_MAX_BYTES
+    s.len() <= rando_limits::MANIFEST_NAME_MAX_BYTES
         && s.bytes().any(|b| b.is_ascii_lowercase())
         && s.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// A game key: lowercase letters, digits, `_` and `-`, with at least one letter, at most
-/// [`config::MANIFEST_NAME_MAX_BYTES`]. The one rule for the `world` line and `rando.toml`'s
+/// [`rando_limits::MANIFEST_NAME_MAX_BYTES`]. The one rule for the `world` line and `rando.toml`'s
 /// `name`; looser than [`name_shape`] on purpose, since a game key is never read in a rule.
 pub(crate) fn game_key_ok(s: &str) -> bool {
     s.bytes().any(|b| b.is_ascii_lowercase())
-        && s.len() <= config::MANIFEST_NAME_MAX_BYTES
+        && s.len() <= rando_limits::MANIFEST_NAME_MAX_BYTES
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
 /// A name the rule language can read: [`name_shape`], not reserved.
 fn name_ok(errs: &mut Errs, n: &At<String>, what: &str) -> bool {
     let s = n.v.as_str();
-    let most = config::MANIFEST_NAME_MAX_BYTES;
+    let most = rando_limits::MANIFEST_NAME_MAX_BYTES;
     if !name_shape(s) {
         errs.err(
             n.pos,
@@ -313,7 +337,7 @@ pub(crate) fn build(w: &World, file: &str) -> Result<Built, Vec<Error>> {
     // for that bound keeps it off the caller's stack, whatever that stack is.
     std::thread::scope(|s| {
         std::thread::Builder::new()
-            .stack_size(config::WORLD_BUILD_STACK_BYTES)
+            .stack_size(rando_limits::WORLD_BUILD_STACK_BYTES)
             .spawn_scoped(s, || build_here(w, file))
             .map_or_else(
                 |e| {
@@ -428,10 +452,10 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
     // Options: their own namespace, read as `opt.<key>`.
     let mut names = Names::default();
     let mut options = Vec::new();
-    let most = config::WORLD_OPTIONS_MAX;
+    let most = rando_limits::WORLD_OPTIONS_MAX;
     if w.options.len() > most {
-        errs.err(
-            w.options[most].key.pos,
+        errs.limit(
+            Some(w.options[most].key.pos),
             format!("{} options; the engine reads at most {most}", w.options.len()),
             "",
         );
@@ -570,11 +594,15 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
             }
         };
         let count = match &it.count {
-            Some(c) if (0..=config::WORLD_ITEM_COPIES_MAX).contains(&c.v) => c.v,
+            Some(c) if (0..=rando_limits::WORLD_ITEM_COPIES_MAX).contains(&c.v) => c.v,
             Some(c) => {
                 errs.err(
                     c.pos,
-                    format!("count {} is outside 0 to {}", c.v, config::WORLD_ITEM_COPIES_MAX),
+                    format!(
+                        "count {} is outside 0 to {}",
+                        c.v,
+                        rando_limits::WORLD_ITEM_COPIES_MAX
+                    ),
                     "doc 16 section 5.3 bounds copies of one item",
                 );
                 continue;
@@ -594,12 +622,12 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
             errs.err(k.pos, format!("`{}` in `fill_with` is not an item", k.v), "");
         } else if !seen.insert(k.v.clone()) {
             errs.err(k.pos, format!("`{}` is in `fill_with` twice", k.v), "");
-        } else if wt.v < 1 || wt.v > config::WORLD_ITEM_COPIES_MAX {
+        } else if wt.v < 1 || wt.v > rando_limits::WORLD_ITEM_COPIES_MAX {
             errs.err(
                 wt.pos,
                 format!(
                     "a fill weight is a whole number from 1 to {}",
-                    config::WORLD_ITEM_COPIES_MAX
+                    rando_limits::WORLD_ITEM_COPIES_MAX
                 ),
                 "",
             );
@@ -627,14 +655,14 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
                 errs.err(m.pos, format!("`{}` is in item group `{}` twice", m.v, g.v), "");
             }
         }
-        if members.len() > config::RULE_MAX_PARTS {
+        if members.len() > rando_limits::RULE_MAX_PARTS {
             errs.err(
                 g.pos,
                 format!(
                     "item group `{}` has {} items; a sum the engine reads has at most {}",
                     g.v,
                     members.len(),
-                    config::RULE_MAX_PARTS
+                    rando_limits::RULE_MAX_PARTS
                 ),
                 "",
             );
@@ -692,12 +720,13 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
             space.declare(errs, e, Sort::Event);
         }
     }
-    if w.regions.len() > config::WORLD_TABLE_MAX {
-        errs.whole(
+    if w.regions.len() > rando_limits::WORLD_TABLE_MAX {
+        errs.limit(
+            None,
             format!(
                 "{} regions; the engine indexes at most {}",
                 w.regions.len(),
-                config::WORLD_TABLE_MAX
+                rando_limits::WORLD_TABLE_MAX
             ),
             "",
         );
@@ -721,7 +750,7 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
     }
     for sh in &w.shuffles {
         let n = &sh.name;
-        let most = config::SHUFFLE_NAME_MAX_BYTES;
+        let most = rando_limits::SHUFFLE_NAME_MAX_BYTES;
         if n.v.len() > most {
             errs.err(n.pos, format!("a shuffle name is at most {most} bytes"), "");
             continue;
@@ -1028,10 +1057,10 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
                 );
                 continue;
             }
-            if !(0..=config::WORLD_ITEM_COPIES_MAX).contains(&n) {
+            if !(0..=rando_limits::WORLD_ITEM_COPIES_MAX).contains(&n) {
                 lw.errs().err(
                     g.n.as_ref().map_or(g.item.pos, |n| n.pos),
-                    format!("a grant is 0 to {} copies", config::WORLD_ITEM_COPIES_MAX),
+                    format!("a grant is 0 to {} copies", rando_limits::WORLD_ITEM_COPIES_MAX),
                     "",
                 );
                 continue;
@@ -1567,9 +1596,9 @@ fn ids(errs: &mut Errs, given: &[Option<&At<i64>>], what: &str) -> Vec<i64> {
             );
         }
     }
-    if given.len() > config::WORLD_TABLE_MAX {
-        let most = config::WORLD_TABLE_MAX;
-        errs.whole(format!("{} {what}s; the engine indexes at most {most}", given.len()), "");
+    if given.len() > rando_limits::WORLD_TABLE_MAX {
+        let most = rando_limits::WORLD_TABLE_MAX;
+        errs.limit(None, format!("{} {what}s; the engine indexes at most {most}", given.len()), "");
     }
     let mut next = used.iter().max().map_or(1, |m| m + 1);
     let mut out = Vec::with_capacity(given.len());
