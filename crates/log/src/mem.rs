@@ -668,8 +668,9 @@ impl crate::PackageStore for MemLogStore {
     fn package_put(
         &self,
         v: &crate::PackageVersion,
+        seen: usize,
     ) -> impl Future<Output = Result<crate::PackagePut, StoreError>> + Send {
-        use crate::PackagePut::{Added, NotOwner, Same, Taken};
+        use crate::PackagePut::{Added, NotOwner, Same, Stale, Taken};
         let mut names = self.package_names.lock().unwrap_or_else(PoisonError::into_inner);
         let mut versions = self.package_versions.lock().unwrap_or_else(PoisonError::into_inner);
         let owner = names.entry(v.name.clone()).or_insert_with(|| v.owner.clone());
@@ -677,6 +678,7 @@ impl crate::PackageStore for MemLogStore {
             _ if *owner != v.owner => NotOwner,
             Some(stored) if stored.sums == v.sums => Same,
             Some(_) => Taken,
+            None if versions.iter().filter(|s| s.name == v.name).count() != seen => Stale,
             None => {
                 versions.push(v.clone());
                 Added

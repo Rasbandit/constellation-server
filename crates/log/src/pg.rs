@@ -1773,56 +1773,69 @@ impl crate::PackageStore for PgLogStore {
     async fn package_put(
         &self,
         v: &crate::PackageVersion,
+        seen: usize,
     ) -> Result<crate::PackagePut, StoreError> {
-        use crate::PackagePut::{Added, NotOwner, Same, Taken};
+        use crate::PackagePut::{Added, NotOwner, Same, Stale, Taken};
         let v = v.clone();
+        let seen = i64::try_from(seen).unwrap_or(i64::MAX);
         self.isolated(move |c| {
             Box::pin(async move {
                 let e = |e: sqlx::Error| db::<StoreError>(&e);
-                // Separate statements, so each reads what the one before it (or a racing
-                // publisher) committed. Rows here are never changed or removed, so no step can
-                // see a row that a later step does not.
+                // The name's row first, then its lock: publishes of one name take turns, so
+                // the count read under it is the one the insert lands on (READ COMMITTED: each
+                // statement after the lock reads afresh).
                 sqlx::query(
-                    "INSERT INTO world_packages (name, owner) VALUES ($1, $2)                      ON CONFLICT (name) DO NOTHING",
+                    "INSERT INTO world_packages (name, owner) VALUES ($1, $2) \
+                     ON CONFLICT (name) DO NOTHING",
                 )
                 .bind(&v.name)
                 .bind(&v.owner)
                 .execute(&mut *c)
                 .await
                 .map_err(e)?;
-                let owner: String =
-                    sqlx::query_scalar("SELECT owner FROM world_packages WHERE name = $1")
-                        .bind(&v.name)
-                        .fetch_one(&mut *c)
-                        .await
-                        .map_err(e)?;
+                let mut tx = c.begin().await.map_err(e)?;
+                let owner: String = sqlx::query_scalar(
+                    "SELECT owner FROM world_packages WHERE name = $1 FOR UPDATE",
+                )
+                .bind(&v.name)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(e)?;
                 if owner != v.owner {
                     return Ok(NotOwner);
                 }
-                let added = sqlx::query(
-                    "INSERT INTO world_package_versions (name, version, owner, manifest, sums)                      VALUES ($1, $2, $3, $4, $5) ON CONFLICT (name, version) DO NOTHING",
+                let (stored, count): (Option<Vec<u8>>, i64) = sqlx::query_as(
+                    "SELECT (SELECT sums FROM world_package_versions \
+                       WHERE name = $1 AND version = $2), \
+                     (SELECT count(*) FROM world_package_versions WHERE name = $1)",
                 )
                 .bind(&v.name)
                 .bind(&v.version)
-                .bind(&v.owner)
-                .bind(v.manifest.as_slice())
-                .bind(v.sums.as_slice())
-                .execute(&mut *c)
-                .await
-                .map_err(e)?
-                .rows_affected();
-                if added == 1 {
-                    return Ok(Added);
-                }
-                let sums: Vec<u8> = sqlx::query_scalar(
-                    "SELECT sums FROM world_package_versions WHERE name = $1 AND version = $2",
-                )
-                .bind(&v.name)
-                .bind(&v.version)
-                .fetch_one(&mut *c)
+                .fetch_one(&mut *tx)
                 .await
                 .map_err(e)?;
-                Ok(if sums == v.sums.as_slice() { Same } else { Taken })
+                let put = match stored {
+                    Some(sums) if sums == v.sums.as_slice() => Same,
+                    Some(_) => Taken,
+                    None if count != seen => Stale,
+                    None => {
+                        sqlx::query(
+                            "INSERT INTO world_package_versions \
+                             (name, version, owner, manifest, sums) VALUES ($1, $2, $3, $4, $5)",
+                        )
+                        .bind(&v.name)
+                        .bind(&v.version)
+                        .bind(&v.owner)
+                        .bind(v.manifest.as_slice())
+                        .bind(v.sums.as_slice())
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(e)?;
+                        Added
+                    }
+                };
+                tx.commit().await.map_err(e)?;
+                Ok(put)
             })
         })
         .await

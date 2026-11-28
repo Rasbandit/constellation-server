@@ -21,10 +21,6 @@ use std::io::Read;
 /// The job name of a package check (`sandbox::job`).
 pub(crate) const JOB: &str = "package";
 
-/// An entry past this many bytes inflated must stay within `package_max_ratio` (doc 19
-/// section 5.2): short text compresses well, so smaller ones are exempt.
-const RATIO_EXEMPT_BYTES: usize = 1024 * 1024;
-
 /// The caps a package check runs under, sent to the job with the package.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Caps {
@@ -34,6 +30,7 @@ pub(crate) struct Caps {
     max_entry_bytes: usize,
     max_unpacked_bytes: usize,
     max_ratio: u64,
+    ratio_exempt_bytes: usize,
     manifest_max_bytes: usize,
     settings_max_bytes: usize,
     meta_max_bytes: usize,
@@ -49,6 +46,7 @@ impl Caps {
             max_entry_bytes: l.format.package_max_entry_bytes,
             max_unpacked_bytes: l.format.package_max_unpacked_bytes,
             max_ratio: l.format.package_max_ratio,
+            ratio_exempt_bytes: l.format.package_ratio_exempt_bytes,
             manifest_max_bytes: l.format.manifest_max_bytes,
             settings_max_bytes: l.format.package_max_settings_bytes,
             meta_max_bytes: l.format.package_meta_max_bytes,
@@ -220,8 +218,7 @@ fn unzip(zip: &[u8], caps: &Caps) -> Result<BTreeMap<String, Vec<u8>>, String> {
         let data = zip.get(data_at..data_at + at(packed)).ok_or("the zip is cut short")?;
         next = data_at + at(packed);
         let room = caps.max_entry_bytes.min(caps.max_unpacked_bytes - total);
-        let bytes =
-            inflate(data, method == 8, room, caps.max_ratio).map_err(|e| format!("{path}: {e}"))?;
+        let bytes = inflate(data, method == 8, room, caps).map_err(|e| format!("{path}: {e}"))?;
         if bytes.len() != at(size) {
             return refuse("inflates to another size than its header says");
         }
@@ -236,6 +233,10 @@ fn unzip(zip: &[u8], caps: &Caps) -> Result<BTreeMap<String, Vec<u8>>, String> {
             return refuse("a second entry of this path, ignoring case");
         }
         out.insert(path, bytes);
+    }
+    // The directory holds its `count` entries and nothing after them.
+    if pos != end {
+        return Err("bytes after the last central directory entry".into());
     }
     if next != at(dir_at) {
         return Err("bytes between the last entry and the central directory".into());
@@ -281,28 +282,39 @@ fn allowed_extra(mut extra: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// `data` inflated (or as stored), counted while it inflates: at most `room` bytes, and an
-/// entry past [`RATIO_EXEMPT_BYTES`] at most `ratio` times its compressed size.
-fn inflate(data: &[u8], deflated: bool, room: usize, ratio: u64) -> Result<Vec<u8>, String> {
-    let mut reader: Box<dyn Read + '_> =
-        if deflated { Box::new(flate2::read::DeflateDecoder::new(data)) } else { Box::new(data) };
+/// `data` inflated (or as stored), counted while it inflates: at most `room` bytes, an entry
+/// past `ratio_exempt_bytes` at most `max_ratio` times its compressed size, and every byte of
+/// `data` part of the deflate stream (nothing after its end).
+fn inflate(data: &[u8], deflated: bool, room: usize, caps: &Caps) -> Result<Vec<u8>, String> {
+    if !deflated {
+        return if data.len() > room {
+            Err(format!("past {room} bytes"))
+        } else {
+            Ok(data.to_vec())
+        };
+    }
+    let mut reader = flate2::read::DeflateDecoder::new(data);
     let mut out = Vec::new();
     let mut chunk = vec![0; 64 * 1024];
     loop {
         let n = reader.read(&mut chunk).map_err(|e| format!("does not inflate: {e}"))?;
         if n == 0 {
-            return Ok(out);
+            break;
         }
         out.extend_from_slice(&chunk[..n]);
         if out.len() > room {
             return Err(format!("inflates past {room} bytes"));
         }
-        if out.len() > RATIO_EXEMPT_BYTES
-            && out.len() as u64 > ratio.saturating_mul(data.len() as u64)
+        if out.len() > caps.ratio_exempt_bytes
+            && out.len() as u64 > caps.max_ratio.saturating_mul(data.len() as u64)
         {
-            return Err(format!("inflates past {ratio} times its compressed size"));
+            return Err(format!("inflates past {} times its compressed size", caps.max_ratio));
         }
     }
+    if reader.total_in() != data.len() as u64 {
+        return Err("bytes after its deflate stream, inside its compressed size".into());
+    }
+    Ok(out)
 }
 
 /// The layout of doc 19 section 4.1, with its caps: the four fixed entries, `assets/`, and
@@ -467,39 +479,14 @@ pub(super) async fn upload_package(w: &Worlds, owner: &str, body: &[u8]) -> Repl
     let (head, manifest) = data_fill::job::unframe(&out).map_err(internal)?;
     let p: Checked = serde_json::from_slice(head).map_err(internal)?;
     let refused = |why: String| (StatusCode::UNPROCESSABLE_ENTITY, why);
-    let published = w.store.package_versions(&p.name).await.map_err(store_error)?;
-    if published.iter().any(|v| v.owner != owner) {
-        return Err((StatusCode::FORBIDDEN, format!("{} belongs to another account", p.name)));
-    }
-    let sums = manifests::key_of(&p.sums).ok_or_else(|| internal("bad sums from the check"))?;
-    if let Some(v) = published.iter().find(|v| v.version == p.version) {
-        if v.sums == sums {
-            return Ok(json_reply(StatusCode::OK, &package_json(&p, &v.manifest)));
-        }
+    let taken = || {
         let why = format!("version {} is already published; raise the version", p.version);
-        return Err((StatusCode::CONFLICT, why));
-    }
+        (StatusCode::CONFLICT, why)
+    };
+    let not_owner = || (StatusCode::FORBIDDEN, format!("{} belongs to another account", p.name));
+    let sums = manifests::key_of(&p.sums).ok_or_else(|| internal("bad sums from the check"))?;
     let new: Value = serde_json::from_slice(manifest).map_err(|e| refused(e.to_string()))?;
-    for v in &published {
-        let old = w.manifests.bytes(&hex(&v.manifest)).await.map_err(store_error)?;
-        let old =
-            old.ok_or_else(|| internal(format!("{} {}: its manifest is gone", v.name, v.version)))?;
-        let old: Value = serde_json::from_slice(&old).map_err(internal)?;
-        ids_kept(&old, &new, &v.version).map_err(refused)?;
-    }
-    let (found, prepared) = prepare_manifest(w, manifest).await.map_err(failure_reply)?;
-    if found["game"].as_str() != Some(p.name.as_str()) {
-        return Err(refused(format!(
-            "meta.json names {}, the manifest's game is {}",
-            p.name, found["game"]
-        )));
-    }
-    let file = format!("{}-{}.{}", p.name, p.version, world_build::pack::EXT);
-    let stored = w.manifests.put(&file, manifest, &found).await.map_err(store_error)?;
     let id = log::blob_key(manifest);
-    if let Err(e) = w.manifests.put_prepared(&hex(&id), prepared).await {
-        tracing::warn!(error = ?e, "the prepared world was not stored; a generation will");
-    }
     let version = log::PackageVersion {
         name: p.name.clone(),
         version: p.version.clone(),
@@ -507,24 +494,77 @@ pub(super) async fn upload_package(w: &Worlds, owner: &str, body: &[u8]) -> Repl
         manifest: id,
         sums,
     };
-    let reply = match w.store.package_put(&version).await.map_err(store_error)? {
-        log::PackagePut::Added => StatusCode::CREATED,
-        log::PackagePut::Same => StatusCode::OK,
-        log::PackagePut::Taken => {
-            let why = format!("version {} is already published; raise the version", p.version);
-            return Err((StatusCode::CONFLICT, why));
+    let mut prepared = None;
+    // A version published since the read below makes the publish stale: read and check again.
+    for _ in 0..w.limits.package_publish_tries {
+        let published = w.store.package_versions(&p.name).await.map_err(store_error)?;
+        if published.iter().any(|v| v.owner != owner) {
+            return Err(not_owner());
         }
-        log::PackagePut::NotOwner => {
-            return Err((StatusCode::FORBIDDEN, format!("{} belongs to another account", p.name)));
+        if published.iter().any(|v| v.version == p.version && v.sums != sums) {
+            return Err(taken());
         }
-    };
-    tracing::info!(
-        name = p.name,
-        version = p.version,
-        manifest = stored["id"].as_str(),
-        "package published"
-    );
-    Ok(json_reply(reply, &package_json(&p, &id)))
+        for v in published.iter().filter(|v| v.version != p.version) {
+            let old = w.manifests.bytes(&hex(&v.manifest)).await.map_err(store_error)?;
+            let old = old.ok_or_else(|| {
+                internal(format!("{} {}: its manifest is gone", v.name, v.version))
+            })?;
+            let old: Value = serde_json::from_slice(&old).map_err(internal)?;
+            ids_kept(&old, &new, &v.version).map_err(refused)?;
+        }
+        if prepared.is_none() {
+            let (found, file) = prepare_manifest(w, manifest).await.map_err(failure_reply)?;
+            if found["game"].as_str() != Some(p.name.as_str()) {
+                return Err(refused(format!(
+                    "meta.json names {}, the manifest's game is {}",
+                    p.name, found["game"]
+                )));
+            }
+            prepared = Some((found, file));
+        }
+        let (found, file) = prepared.as_ref().ok_or_else(|| internal("no prepared world"))?;
+        let stored = Stored { manifest, found, prepared: file };
+        let reply = match publish(w, &version, published.len(), &stored).await? {
+            log::PackagePut::Added => StatusCode::CREATED,
+            log::PackagePut::Same => StatusCode::OK,
+            log::PackagePut::Taken => return Err(taken()),
+            log::PackagePut::NotOwner => return Err(not_owner()),
+            log::PackagePut::Stale => continue,
+        };
+        tracing::info!(name = p.name, version = p.version, "package published");
+        return Ok(json_reply(reply, &package_json(&p, &id)));
+    }
+    Ok(busy(w, "other versions of this package are being published"))
+}
+
+/// What a published version stores: its manifest, what the engine check found, and the
+/// prepared world it compiled.
+pub(super) struct Stored<'a> {
+    pub(super) manifest: &'a [u8],
+    pub(super) found: &'a Value,
+    pub(super) prepared: &'a [u8],
+}
+
+/// Record version `v` (checked against `seen` published versions), then, only once it is
+/// recorded (or was already, a retry), store its manifest and prepared world: a refused
+/// version stores nothing. A retry stores the manifest again, which heals a version whose
+/// manifest store failed after it was recorded (the store keeps one copy per hash).
+pub(super) async fn publish(
+    w: &Worlds,
+    v: &log::PackageVersion,
+    seen: usize,
+    stored: &Stored<'_>,
+) -> Result<log::PackagePut, (StatusCode, String)> {
+    let put = w.store.package_put(v, seen).await.map_err(store_error)?;
+    if matches!(put, log::PackagePut::Added | log::PackagePut::Same) {
+        let file = format!("{}-{}.{}", v.name, v.version, world_build::pack::EXT);
+        w.manifests.put(&file, stored.manifest, stored.found).await.map_err(store_error)?;
+        if let Err(e) = w.manifests.put_prepared(&hex(&v.manifest), stored.prepared.to_vec()).await
+        {
+            tracing::warn!(error = ?e, "the prepared world was not stored; a generation will");
+        }
+    }
+    Ok(put)
 }
 
 fn package_json(p: &Checked, manifest: &log::BlobKey) -> Value {

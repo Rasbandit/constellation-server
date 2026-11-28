@@ -954,19 +954,25 @@ pub enum PackagePut {
     Taken,
     /// The name belongs to another account.
     NotOwner,
+    /// The name's versions are no longer the `seen` the caller checked against: another
+    /// version was published since. Nothing is stored; read them again and check again.
+    Stale,
 }
 
 /// Published world packages: each name's owner and its versions, which are never changed or
 /// removed here (doc 19 section 6).
 pub trait PackageStore: Send + Sync + 'static {
-    /// Publish `v`: the name goes to `v.owner` when it is new, then the version is added
-    /// unless it is taken.
+    /// Publish `v`, checked against the `seen` versions the name had when the caller checked
+    /// it (its ids against theirs): in one step under the name's lock, the name goes to
+    /// `v.owner` when it is new, then the version is added unless it is taken, or the name now
+    /// has another number of versions than `seen` ([`PackagePut::Stale`]).
     ///
     /// # Errors
     /// The store failing.
     fn package_put(
         &self,
         v: &PackageVersion,
+        seen: usize,
     ) -> impl Future<Output = Result<PackagePut, StoreError>> + Send;
 
     /// Every published version of `name`, in publish order.

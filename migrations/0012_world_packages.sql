@@ -5,7 +5,10 @@
 -- as text with no reference to users, so deleting the account does not release the name. A
 -- version is the manifest it published (world_manifests) and the SHA-256 of its sha256.txt,
 -- which covers every entry. A name plus version is reserved forever: the server never updates
--- or deletes a row here, so a published version is immutable. seq is publish order.
+-- or deletes a row here, so a published version is immutable. seq is publish order. A
+-- version is recorded before its manifest is stored (so a refused upload stores nothing), so
+-- manifest has no foreign key: a version whose manifest store failed is healed by its retry.
+-- Publishes of one name take turns on its world_packages row (SELECT ... FOR UPDATE).
 --
 -- Additive only. Rolling back to a binary without this migration:
 -- DROP TABLE world_package_versions, world_packages;
@@ -21,7 +24,7 @@ CREATE TABLE world_package_versions (
     name       text COLLATE "C" NOT NULL REFERENCES world_packages (name),
     version    text NOT NULL CHECK (version <> ''),
     owner      text NOT NULL,
-    manifest   bytea NOT NULL REFERENCES world_manifests (id),
+    manifest   bytea NOT NULL CHECK (length(manifest) = 32),
     sums       bytea NOT NULL CHECK (length(sums) = 32),
     created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (name, version)

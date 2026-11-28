@@ -63,6 +63,9 @@ pub struct Limits {
     /// 5.2, design value: text and JSON usually compress under 20 to 1, an estimate, not
     /// measured).
     pub package_max_ratio: u64,
+    /// Package entries up to this many bytes inflated are exempt from `package_max_ratio`
+    /// (doc 19 section 5.2, design value: short text files legitimately compress very well).
+    pub package_ratio_exempt_bytes: usize,
     /// Largest `meta.json` in a package, bytes (doc 19 section 5.1, design value).
     pub package_meta_max_bytes: usize,
     /// Largest settings file (`.randoset`), bytes (doc 20 section 7.1, design value), checked
@@ -150,6 +153,7 @@ impl Limits {
         package_max_unpacked_bytes: 48 * 1024 * 1024,
         package_max_entry_bytes: 16 * 1024 * 1024,
         package_max_ratio: 200,
+        package_ratio_exempt_bytes: 1024 * 1024,
         package_meta_max_bytes: 64 * 1024,
         settings_max_bytes: 64 * 1024,
         settings_max_statements: 2000,
@@ -441,6 +445,7 @@ mod tests {
         assert_eq!(l.package_max_settings_bytes, 4 << 20);
         assert_eq!((l.package_max_unpacked_bytes, l.package_max_entry_bytes), (48 << 20, 16 << 20));
         assert_eq!((l.package_max_ratio, l.package_meta_max_bytes), (200, 64 << 10));
+        assert_eq!(l.package_ratio_exempt_bytes, 1 << 20);
         assert_eq!(Limits::default(), l);
     }
 

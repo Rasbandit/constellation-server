@@ -278,3 +278,119 @@ fn a_later_version_keeps_every_published_id() {
         json!({"items": [{"key": "oar", "id": 1}, {"key": "lamp", "id": 2}], "locations": []});
     has(&ids_kept(&old, &gone, "1.0.0").unwrap_err(), "locations dock: its id 1");
 }
+
+/// What [`raw_zip`] does to an honest zip of its entries.
+#[derive(Default)]
+struct Bend {
+    /// Bytes between the first entry's data and the second entry.
+    gap: usize,
+    /// Bytes after the first entry's deflate stream, counted in its compressed size.
+    junk: Vec<u8>,
+    /// A copy of the first central directory entry after the last one, counted in the
+    /// directory's size but not in its entry count.
+    hidden: bool,
+}
+
+/// A zip written byte by byte, so each header can be bent: deflated entries, Unix mode 0644.
+fn raw_zip(entries: &[(&str, &[u8])], bend: &Bend) -> Vec<u8> {
+    use flate2::write::DeflateEncoder;
+    let (mut out, mut dir) = (Vec::new(), Vec::new());
+    let le16 = |v: &mut Vec<u8>, x: u16| v.extend_from_slice(&x.to_le_bytes());
+    let le32 = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+    let mut first_central = 0..0;
+    for (k, (name, bytes)) in entries.iter().enumerate() {
+        let mut enc = DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(bytes).unwrap();
+        let mut data = enc.finish().unwrap();
+        if k == 0 {
+            data.extend_from_slice(&bend.junk);
+        }
+        let mut crc = flate2::Crc::new();
+        crc.update(bytes);
+        let (crc, packed, size) = (crc.sum(), data.len() as u32, bytes.len() as u32);
+        let at = out.len() as u32;
+        let head = |v: &mut Vec<u8>| {
+            le16(v, 20);
+            le16(v, 0);
+            le16(v, 8);
+            le16(v, 0);
+            le16(v, 0x21);
+            le32(v, crc);
+            le32(v, packed);
+            le32(v, size);
+            le16(v, name.len() as u16);
+            le16(v, 0);
+        };
+        le32(&mut out, 0x0403_4b50);
+        head(&mut out);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&data);
+        if k == 0 {
+            out.extend(std::iter::repeat_n(0_u8, bend.gap));
+        }
+        let start = dir.len();
+        le32(&mut dir, 0x0201_4b50);
+        le16(&mut dir, 0x0314);
+        head(&mut dir);
+        le16(&mut dir, 0);
+        le16(&mut dir, 0);
+        le16(&mut dir, 0);
+        le32(&mut dir, 0o100_644 << 16);
+        le32(&mut dir, at);
+        dir.extend_from_slice(name.as_bytes());
+        if k == 0 {
+            first_central = start..dir.len();
+        }
+    }
+    if bend.hidden {
+        let copy = dir[first_central].to_vec();
+        dir.extend_from_slice(&copy);
+    }
+    let dir_at = out.len() as u32;
+    out.extend_from_slice(&dir);
+    le32(&mut out, 0x0605_4b50);
+    le32(&mut out, 0);
+    le16(&mut out, entries.len() as u16);
+    le16(&mut out, entries.len() as u16);
+    le32(&mut out, dir.len() as u32);
+    le32(&mut out, dir_at);
+    le16(&mut out, 0);
+    out
+}
+
+const TWO: &[(&str, &[u8])] = &[("assets/a.txt", b"one\n"), ("assets/b.txt", b"two\n")];
+
+/// The builder writes a zip the reader takes when nothing is bent, so each test below fails
+/// only for its one bend.
+#[test]
+fn an_unbent_raw_zip_is_read() {
+    let e = unzip(&raw_zip(TWO, &Bend::default()), &caps()).unwrap();
+    assert_eq!(e["assets/b.txt"], b"two\n");
+}
+
+/// Bytes between two entries (the second entry's offset and the directory moved to match).
+/// The check that each entry starts where the one before ends is the only one that sees this.
+#[test]
+fn bytes_between_two_entries_are_refused() {
+    let e = unzip(&raw_zip(TWO, &Bend { gap: 3, ..Bend::default() }), &caps()).unwrap_err();
+    has(&e, "assets/b.txt: not where the entry before it ends");
+}
+
+/// A central directory entry past the count the end record gives: a reader that walks the
+/// directory by its size would see one more entry.
+#[test]
+fn a_hidden_central_directory_entry_is_refused() {
+    let e = unzip(&raw_zip(TWO, &Bend { hidden: true, ..Bend::default() }), &caps()).unwrap_err();
+    has(&e, "bytes after the last central directory entry");
+}
+
+/// Bytes after an entry's deflate stream, inside its compressed size: the inflater stops at
+/// the stream's end, so they would be carried unread.
+#[test]
+fn bytes_after_a_deflate_stream_are_refused() {
+    let junk = Bend { junk: b"hidden".to_vec(), ..Bend::default() };
+    has(
+        &unzip(&raw_zip(TWO, &junk), &caps()).unwrap_err(),
+        "assets/a.txt: bytes after its deflate stream",
+    );
+}

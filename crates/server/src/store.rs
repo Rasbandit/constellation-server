@@ -284,8 +284,12 @@ impl Db {
         on!(self, s => s.game_owners(game).await)
     }
 
-    pub(crate) async fn package_put(&self, v: &PackageVersion) -> Result<PackagePut, StoreError> {
-        on!(self, s => s.package_put(v).await)
+    pub(crate) async fn package_put(
+        &self,
+        v: &PackageVersion,
+        seen: usize,
+    ) -> Result<PackagePut, StoreError> {
+        on!(self, s => s.package_put(v, seen).await)
     }
 
     pub(crate) async fn package_versions(

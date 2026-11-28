@@ -2141,3 +2141,36 @@ async fn a_room_is_generated_from_a_published_package() {
     );
     assert_eq!(status["manifest"], rec["manifest"]);
 }
+
+/// A refused publish stores nothing (doc 19 section 6): not its manifest, not its prepared
+/// world. Here the refusals the store decides at the last step, under the name's lock: the
+/// name taken by another account, and a version published since the ids were checked (stale).
+/// Fails if the manifest is stored before the version is recorded.
+#[tokio::test]
+async fn a_publish_the_store_refuses_stores_no_manifest() {
+    use crate::worlds::package::{Stored, publish};
+    let root = temp("package-refused");
+    let w = hosting(&root).await;
+    let manifest = br#"{"game":"tidewell_isle"}"#;
+    let id = log::blob_key(manifest);
+    let v = |owner: &str, version: &str| log::PackageVersion {
+        name: "tidewell_isle".into(),
+        version: version.into(),
+        owner: owner.into(),
+        manifest: id,
+        sums: log::blob_key(version.as_bytes()),
+    };
+    let other = log::PackageVersion { manifest: log::blob_key(b"other"), ..v("bo", "0.9.0") };
+    assert_eq!(w.store.package_put(&other, 0).await.unwrap(), log::PackagePut::Added);
+    let found = json!({"game": "tidewell_isle", "items": 0, "locations": 0});
+    let stored = Stored { manifest, found: &found, prepared: b"prepared" };
+    let not_owner = publish(&w, &v("me", "1.0.0"), 1, &stored).await.unwrap();
+    assert_eq!(not_owner, log::PackagePut::NotOwner);
+    let stale = publish(&w, &v("bo", "1.0.0"), 0, &stored).await.unwrap();
+    assert_eq!(stale, log::PackagePut::Stale);
+    assert!(w.manifests.record(&hex(&id)).await.unwrap().is_none(), "the manifest was stored");
+    // The same publish, current: recorded, then stored.
+    let added = publish(&w, &v("bo", "1.0.0"), 1, &stored).await.unwrap();
+    assert_eq!(added, log::PackagePut::Added);
+    assert!(w.manifests.record(&hex(&id)).await.unwrap().is_some());
+}

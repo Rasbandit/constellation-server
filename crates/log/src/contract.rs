@@ -512,7 +512,7 @@ fn game(name: &str) -> crate::Game {
 /// replaced: the same content again is a retry, other content is refused, and another
 /// account's upload of the name is refused. Versions list in publish order.
 async fn a_package_name_has_one_owner_and_a_version_is_published_once<S: Store>(s: Arc<S>) {
-    use crate::PackagePut::{Added, NotOwner, Same, Taken};
+    use crate::PackagePut::{Added, NotOwner, Same, Stale, Taken};
     let v = |version: &str, owner: &str, sums: &[u8]| crate::PackageVersion {
         name: "tide".into(),
         version: version.into(),
@@ -522,15 +522,44 @@ async fn a_package_name_has_one_owner_and_a_version_is_published_once<S: Store>(
     };
     s.manifest_put(&manifest("m.json", "tide", b"manifest"), b"manifest").await.unwrap();
     assert_eq!(s.package_versions("tide").await.unwrap(), []);
-    assert_eq!(s.package_put(&v("1.0.0", "ann", b"a")).await.unwrap(), Added);
-    assert_eq!(s.package_put(&v("1.0.0", "ann", b"a")).await.unwrap(), Same);
-    assert_eq!(s.package_put(&v("1.0.0", "ann", b"b")).await.unwrap(), Taken);
-    assert_eq!(s.package_put(&v("1.1.0", "bo", b"c")).await.unwrap(), NotOwner);
-    assert_eq!(s.package_put(&v("1.1.0", "ann", b"c")).await.unwrap(), Added);
+    assert_eq!(s.package_put(&v("1.0.0", "ann", b"a"), 0).await.unwrap(), Added);
+    assert_eq!(s.package_put(&v("1.0.0", "ann", b"a"), 1).await.unwrap(), Same);
+    assert_eq!(s.package_put(&v("1.0.0", "ann", b"b"), 1).await.unwrap(), Taken);
+    assert_eq!(s.package_put(&v("1.1.0", "bo", b"c"), 1).await.unwrap(), NotOwner);
+    // Checked against no versions, when the name has one: stale, nothing stored.
+    assert_eq!(s.package_put(&v("1.1.0", "ann", b"c"), 0).await.unwrap(), Stale);
+    assert_eq!(s.package_put(&v("1.1.0", "ann", b"c"), 1).await.unwrap(), Added);
     let other = crate::PackageVersion { name: "other".into(), ..v("1.0.0", "bo", b"d") };
-    assert_eq!(s.package_put(&other).await.unwrap(), Added);
+    assert_eq!(s.package_put(&other, 0).await.unwrap(), Added);
     let listed = s.package_versions("tide").await.unwrap();
     assert_eq!(listed, [v("1.0.0", "ann", b"a"), v("1.1.0", "ann", b"c")]);
+}
+
+/// Two versions checked against the same published ones, published at once: one is added and
+/// the other is stale, never both (each was checked to keep only the ids of the versions it
+/// saw, not the other's).
+async fn two_publishes_over_one_base_store_one_and_the_other_is_stale<S: Store>(s: Arc<S>) {
+    use crate::PackagePut::{Added, Stale};
+    let v = |version: &str| crate::PackageVersion {
+        name: "race".into(),
+        version: version.into(),
+        owner: "ann".into(),
+        manifest: blob_key(b"manifest"),
+        sums: blob_key(version.as_bytes()),
+    };
+    assert_eq!(s.package_put(&v("1.0.0"), 0).await.unwrap(), Added);
+    for round in 0..20 {
+        let (a, b) = (format!("1.{}.1", round + 1), format!("1.{}.2", round + 1));
+        let seen = s.package_versions("race").await.unwrap().len();
+        let (s1, s2) = (Arc::clone(&s), Arc::clone(&s));
+        let (va, vb) = (v(&a), v(&b));
+        let one = tokio::spawn(async move { s1.package_put(&va, seen).await.unwrap() });
+        let two = tokio::spawn(async move { s2.package_put(&vb, seen).await.unwrap() });
+        let mut got = [one.await.unwrap(), two.await.unwrap()];
+        got.sort_by_key(|p| *p == Stale);
+        assert_eq!(got, [Added, Stale], "round {round}");
+        assert_eq!(s.package_versions("race").await.unwrap().len(), seen + 1);
+    }
 }
 
 /// A game name is taken once ignoring case and keeps the case it was made with; games list
@@ -904,6 +933,7 @@ macro_rules! contract {
                 catalogue_versions_follow_their_states_and_the_newest_live_one_is_used,
                 catalogue_checking_versions_are_found_and_scans_recorded,
                 a_package_name_has_one_owner_and_a_version_is_published_once,
+                two_publishes_over_one_base_store_one_and_the_other_is_stale,
                 a_seed_is_written_once_and_a_different_one_is_refused,
                 no_append_that_starts_after_a_claim_returns_commits_under_the_old_epoch,
                 no_epoch_0_append_commits_after_the_first_claim_returns,
