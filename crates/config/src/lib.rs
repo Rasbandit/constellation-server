@@ -190,6 +190,17 @@ pub struct Limits {
     pub apworld_max_unpacked_bytes: u64,
     /// Most entries in an `.apworld` zip (design value).
     pub apworld_max_entries: u64,
+    /// Most bytes a world package (`.randopack`) may inflate to, all entries together, counted
+    /// while inflating (doc 19 section 5.2, design value: 8 MiB manifest, 16 MiB source, 16 MiB
+    /// assets and 8 MiB for the rest). The package's own size cap is `format.package_max_bytes`.
+    pub package_max_unpacked_bytes: usize,
+    /// Most bytes one package entry may inflate to (doc 19 section 5.2, design value).
+    pub package_max_entry_bytes: usize,
+    /// Largest inflated-to-compressed ratio of a package entry past 1 MiB (doc 19 section 5.2,
+    /// design value: text and JSON usually compress under 20 to 1, an estimate, not measured).
+    pub package_max_ratio: u64,
+    /// Largest `meta.json` in a package, bytes (doc 19 section 5.1, design value).
+    pub package_meta_max_bytes: usize,
     /// Largest player `.yaml` upload, bytes (design value: real ones are a few KB).
     pub yaml_max_bytes: usize,
     /// `set_options` frames one seat may send a second, steady (doc 20 7.1, design value).
@@ -406,6 +417,10 @@ impl Limits {
         apworld_max_bytes: 64 * 1024 * 1024,
         apworld_max_unpacked_bytes: 256 * 1024 * 1024,
         apworld_max_entries: 20_000,
+        package_max_unpacked_bytes: 48 * 1024 * 1024,
+        package_max_entry_bytes: 16 * 1024 * 1024,
+        package_max_ratio: 200,
+        package_meta_max_bytes: 64 * 1024,
         yaml_max_bytes: 1024 * 1024,
         settings_writes_per_sec: 10,
         settings_writes_burst: 20,
@@ -1100,6 +1115,8 @@ mod tests {
         assert_eq!((l.session_ttl_secs, l.login_fail_burst), (1_209_600, 5));
         assert!(l.signup_open, "sign-up is open unless the operator closes it");
         assert_eq!((l.apworld_max_unpacked_bytes, l.apworld_max_entries), (256 << 20, 20_000));
+        assert_eq!((l.package_max_unpacked_bytes, l.package_max_entry_bytes), (48 << 20, 16 << 20));
+        assert_eq!((l.package_max_ratio, l.package_meta_max_bytes), (200, 64 << 10));
         assert_eq!((l.inspect_timeout_ms, l.gen_timeout_ms), (30_000, 900_000));
         assert_eq!((l.gen_memory_bytes, l.gen_error_max_bytes), (4 << 30, 16 * 1024));
         assert_eq!(l.gen_stdout_max_bytes, (64 << 20) + (1 << 20));

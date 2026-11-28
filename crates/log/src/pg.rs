@@ -1746,6 +1746,107 @@ impl VersionRow {
     }
 }
 
+/// A published package version's row (migration 0012).
+#[derive(sqlx::FromRow)]
+struct PackageRow {
+    name: String,
+    version: String,
+    owner: String,
+    manifest: Vec<u8>,
+    sums: Vec<u8>,
+}
+
+impl PackageRow {
+    fn version(self) -> Result<crate::PackageVersion, StoreError> {
+        let bad = |what: &str| StoreError::Corrupt(format!("a package version has a bad {what}"));
+        Ok(crate::PackageVersion {
+            name: self.name,
+            version: self.version,
+            owner: self.owner,
+            manifest: self.manifest.try_into().map_err(|_| bad("manifest id"))?,
+            sums: self.sums.try_into().map_err(|_| bad("sums"))?,
+        })
+    }
+}
+
+impl crate::PackageStore for PgLogStore {
+    async fn package_put(
+        &self,
+        v: &crate::PackageVersion,
+    ) -> Result<crate::PackagePut, StoreError> {
+        use crate::PackagePut::{Added, NotOwner, Same, Taken};
+        let v = v.clone();
+        self.isolated(move |c| {
+            Box::pin(async move {
+                let e = |e: sqlx::Error| db::<StoreError>(&e);
+                // Separate statements, so each reads what the one before it (or a racing
+                // publisher) committed. Rows here are never changed or removed, so no step can
+                // see a row that a later step does not.
+                sqlx::query(
+                    "INSERT INTO world_packages (name, owner) VALUES ($1, $2)                      ON CONFLICT (name) DO NOTHING",
+                )
+                .bind(&v.name)
+                .bind(&v.owner)
+                .execute(&mut *c)
+                .await
+                .map_err(e)?;
+                let owner: String =
+                    sqlx::query_scalar("SELECT owner FROM world_packages WHERE name = $1")
+                        .bind(&v.name)
+                        .fetch_one(&mut *c)
+                        .await
+                        .map_err(e)?;
+                if owner != v.owner {
+                    return Ok(NotOwner);
+                }
+                let added = sqlx::query(
+                    "INSERT INTO world_package_versions (name, version, owner, manifest, sums)                      VALUES ($1, $2, $3, $4, $5) ON CONFLICT (name, version) DO NOTHING",
+                )
+                .bind(&v.name)
+                .bind(&v.version)
+                .bind(&v.owner)
+                .bind(v.manifest.as_slice())
+                .bind(v.sums.as_slice())
+                .execute(&mut *c)
+                .await
+                .map_err(e)?
+                .rows_affected();
+                if added == 1 {
+                    return Ok(Added);
+                }
+                let sums: Vec<u8> = sqlx::query_scalar(
+                    "SELECT sums FROM world_package_versions WHERE name = $1 AND version = $2",
+                )
+                .bind(&v.name)
+                .bind(&v.version)
+                .fetch_one(&mut *c)
+                .await
+                .map_err(e)?;
+                Ok(if sums == v.sums.as_slice() { Same } else { Taken })
+            })
+        })
+        .await
+    }
+
+    async fn package_versions(&self, name: &str) -> Result<Vec<crate::PackageVersion>, StoreError> {
+        let name = name.to_owned();
+        let rows: Vec<PackageRow> = self
+            .isolated(move |c| {
+                Box::pin(async move {
+                    sqlx::query_as(
+                        "SELECT name, version, owner, manifest, sums FROM world_package_versions                          WHERE name = $1 ORDER BY seq",
+                    )
+                    .bind(&name)
+                    .fetch_all(&mut *c)
+                    .await
+                    .map_err(|e| db::<StoreError>(&e))
+                })
+            })
+            .await?;
+        rows.into_iter().map(PackageRow::version).collect()
+    }
+}
+
 impl crate::CatalogueStore for PgLogStore {
     async fn game_create(&self, game: &crate::Game) -> Result<bool, StoreError> {
         let (key, game) = (crate::game_key(&game.name), game.clone());

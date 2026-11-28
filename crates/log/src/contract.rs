@@ -26,6 +26,7 @@ trait Store:
     + JobStore
     + crate::AccountStore
     + crate::CatalogueStore
+    + crate::PackageStore
 {
     fn bump(&self, room: RoomId) -> impl Future<Output = Epoch> + Send;
     /// Change a stored upload's file without its id: a torn row.
@@ -507,6 +508,31 @@ fn game(name: &str) -> crate::Game {
     }
 }
 
+/// A package name belongs to its first publisher; a version is stored once and never
+/// replaced: the same content again is a retry, other content is refused, and another
+/// account's upload of the name is refused. Versions list in publish order.
+async fn a_package_name_has_one_owner_and_a_version_is_published_once<S: Store>(s: Arc<S>) {
+    use crate::PackagePut::{Added, NotOwner, Same, Taken};
+    let v = |version: &str, owner: &str, sums: &[u8]| crate::PackageVersion {
+        name: "tide".into(),
+        version: version.into(),
+        owner: owner.into(),
+        manifest: blob_key(b"manifest"),
+        sums: blob_key(sums),
+    };
+    s.manifest_put(&manifest("m.json", "tide", b"manifest"), b"manifest").await.unwrap();
+    assert_eq!(s.package_versions("tide").await.unwrap(), []);
+    assert_eq!(s.package_put(&v("1.0.0", "ann", b"a")).await.unwrap(), Added);
+    assert_eq!(s.package_put(&v("1.0.0", "ann", b"a")).await.unwrap(), Same);
+    assert_eq!(s.package_put(&v("1.0.0", "ann", b"b")).await.unwrap(), Taken);
+    assert_eq!(s.package_put(&v("1.1.0", "bo", b"c")).await.unwrap(), NotOwner);
+    assert_eq!(s.package_put(&v("1.1.0", "ann", b"c")).await.unwrap(), Added);
+    let other = crate::PackageVersion { name: "other".into(), ..v("1.0.0", "bo", b"d") };
+    assert_eq!(s.package_put(&other).await.unwrap(), Added);
+    let listed = s.package_versions("tide").await.unwrap();
+    assert_eq!(listed, [v("1.0.0", "ann", b"a"), v("1.1.0", "ann", b"c")]);
+}
+
 /// A game name is taken once ignoring case and keeps the case it was made with; games list
 /// a page at a time by key, bytewise on both stores (so a non-ASCII name sorts after `z`).
 async fn catalogue_games_are_unique_ignoring_case_and_listed_bytewise<S: Store>(s: Arc<S>) {
@@ -877,6 +903,7 @@ macro_rules! contract {
                 catalogue_owners_are_granted_once_and_end_with_their_account,
                 catalogue_versions_follow_their_states_and_the_newest_live_one_is_used,
                 catalogue_checking_versions_are_found_and_scans_recorded,
+                a_package_name_has_one_owner_and_a_version_is_published_once,
                 a_seed_is_written_once_and_a_different_one_is_refused,
                 no_append_that_starts_after_a_claim_returns_commits_under_the_old_epoch,
                 no_epoch_0_append_commits_after_the_first_claim_returns,
