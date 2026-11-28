@@ -65,6 +65,10 @@ rando-limits = { path = "../rando-limits" }
 # Generation for a data-only manifest world, and its upload check (compile).
 data-fill = { path = "../data-fill" }
 edge-compat = { path = "../edge-compat" }
+# The package upload inflates deflate entries itself (flate2 is already in the tree, MIT OR
+# Apache-2.0) and rebuilds a package's source with the build tool it ships.
+flate2 = "1"
+world-build = { path = "../world-build" }
 futures-util.workspace = true
 getrandom = { version = "0.4", default-features = false }
 log = { path = "../log", features = ["postgres"] }
@@ -86,6 +90,8 @@ yawc.workspace = true
 
 [dev-dependencies]
 e2e = { path = "../e2e" }
+# The package upload's tests write the hostile zips it must refuse.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # The restart scenarios inject faults and read the fence straight from the database.
 sqlx.workspace = true
 # test-util: the paused clock, so a test of a timer never waits for real time.

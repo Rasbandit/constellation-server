@@ -8,6 +8,8 @@
 //! - [`engine`]: the data-only path, with manifests prepared and worlds filled by `data_fill`, in
 //!   a capped child process or on a pooled worker ([`crate::pool`]);
 //! - [`jobs`]: a generation's queue slot, status, heartbeat and sweep, and its run;
+//! - [`package`]: world packages (`.randopack`), checked, rebuilt and published by name and
+//!   version;
 //! - [`publish`]: a finished generation's seed stored in the host and listed as a room;
 //! - [`view`]: a world's status, seed and room, for the accounts that may see them;
 //! - [`migrate`]: what a start moves in from the data folder of an older or stopped server.
@@ -63,6 +65,7 @@ mod engine;
 mod jobs;
 mod legacy;
 mod migrate;
+pub(crate) mod package;
 mod publish;
 mod uploads;
 mod view;
@@ -71,6 +74,7 @@ use engine::*;
 use jobs::*;
 pub(crate) use legacy::valid_module;
 use legacy::*;
+use package::{package_manifest, put_package};
 use publish::*;
 use uploads::*;
 use view::*;
@@ -310,6 +314,7 @@ fn routes(state: Arc<Worlds>) -> Router {
             "/api/manifests",
             get(list_manifests).merge(put(put_manifest).layer(capped(l.format.manifest_max_bytes))),
         )
+        .route("/api/packages", put(put_package).layer(capped(l.format.package_max_bytes)))
         .merge(crate::room_admins::routes())
         .merge(crate::catalogue::routes())
         .route("/api/worlds", post(create_world))
@@ -382,7 +387,7 @@ async fn create_world(State(w): State<Arc<Worlds>>, who: Identity, body: Bytes) 
     let req: Value = serde_json::from_slice(&body)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad JSON: {e}")))?;
     let owner = Some(who.subject.as_str());
-    if req.get("manifest").is_some() {
+    if req.get("manifest").is_some() || req.get("package").is_some() {
         create_data_only_world(&w, &req, owner, slot).await
     } else {
         create_legacy_world(&w, &req, owner, slot).await

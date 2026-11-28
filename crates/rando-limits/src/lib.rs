@@ -53,6 +53,18 @@ pub struct Limits {
     /// Largest `settings.json` in a world package, bytes (doc 20 section 5, a design value,
     /// not derived: it repeats the manifest's names and adds labels).
     pub package_max_settings_bytes: usize,
+    /// Most bytes a world package may inflate to, all entries together, counted while
+    /// inflating (doc 19 section 5.2, design value: 8 MiB manifest, 16 MiB source, 16 MiB
+    /// assets and 8 MiB for the rest).
+    pub package_max_unpacked_bytes: usize,
+    /// Most bytes one package entry may inflate to (doc 19 section 5.2, design value).
+    pub package_max_entry_bytes: usize,
+    /// Largest inflated-to-compressed ratio of a package entry past 1 MiB (doc 19 section
+    /// 5.2, design value: text and JSON usually compress under 20 to 1, an estimate, not
+    /// measured).
+    pub package_max_ratio: u64,
+    /// Largest `meta.json` in a package, bytes (doc 19 section 5.1, design value).
+    pub package_meta_max_bytes: usize,
     /// Largest settings file (`.randoset`), bytes (doc 20 section 7.1, design value), checked
     /// before it is lexed.
     pub settings_max_bytes: usize,
@@ -130,6 +142,10 @@ impl Limits {
         package_max_entries: 512,
         package_max_path_bytes: 255,
         package_max_settings_bytes: 4 * 1024 * 1024,
+        package_max_unpacked_bytes: 48 * 1024 * 1024,
+        package_max_entry_bytes: 16 * 1024 * 1024,
+        package_max_ratio: 200,
+        package_meta_max_bytes: 64 * 1024,
         settings_max_bytes: 64 * 1024,
         settings_max_statements: 2000,
         settings_max_list_entries: 1000,
@@ -416,6 +432,8 @@ mod tests {
         );
         assert_eq!(l.package_max_path_bytes, 255);
         assert_eq!(l.package_max_settings_bytes, 4 << 20);
+        assert_eq!((l.package_max_unpacked_bytes, l.package_max_entry_bytes), (48 << 20, 16 << 20));
+        assert_eq!((l.package_max_ratio, l.package_meta_max_bytes), (200, 64 << 10));
         assert_eq!(Limits::default(), l);
     }
 

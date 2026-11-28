@@ -3,8 +3,9 @@
 
 use log::{
     AccountStore, BlobKey, BlobStore, CatalogueStore, Game, GameVersion, JobState, JobStore,
-    ManifestRecord, ManifestStore, MemLogStore, NewVersion, OwnedRoom, OwnerRemoved, PgLogStore,
-    StoreError, UploadKind, UploadRecord, UploadStore, VersionAdded, VersionState,
+    ManifestRecord, ManifestStore, MemLogStore, NewVersion, OwnedRoom, OwnerRemoved, PackagePut,
+    PackageStore, PackageVersion, PgLogStore, StoreError, UploadKind, UploadRecord, UploadStore,
+    VersionAdded, VersionState,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -281,6 +282,17 @@ impl Db {
 
     pub(crate) async fn game_owners(&self, game: &str) -> Result<Vec<String>, StoreError> {
         on!(self, s => s.game_owners(game).await)
+    }
+
+    pub(crate) async fn package_put(&self, v: &PackageVersion) -> Result<PackagePut, StoreError> {
+        on!(self, s => s.package_put(v).await)
+    }
+
+    pub(crate) async fn package_versions(
+        &self,
+        name: &str,
+    ) -> Result<Vec<PackageVersion>, StoreError> {
+        on!(self, s => s.package_versions(name).await)
     }
 
     pub(crate) async fn version_add(&self, v: &NewVersion) -> Result<VersionAdded, StoreError> {
