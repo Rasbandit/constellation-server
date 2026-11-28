@@ -97,29 +97,9 @@ async fn http(
     request(&server.addr.to_string(), method, path, cookie.as_deref(), body).await
 }
 
-/// The session cookie of the test's one account on `server`: signed up on first use.
+/// The session cookie of the test's one account on `server`.
 async fn session(server: &Server) -> String {
-    static COOKIES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
-    let addr = server.addr.to_string();
-    let known = COOKIES.lock().unwrap().iter().find(|(a, _)| *a == addr).map(|(_, c)| c.clone());
-    if let Some(c) = known {
-        return c;
-    }
-    let body = br#"{"username":"tester","password":"a long enough password"}"#;
-    let (mut s, mut raw) = (tokio::net::TcpStream::connect(&addr).await.unwrap(), Vec::new());
-    let head = format!(
-        "POST /api/signup HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    s.write_all(head.as_bytes()).await.unwrap();
-    s.write_all(body).await.unwrap();
-    s.read_to_end(&mut raw).await.unwrap();
-    let text = String::from_utf8(raw).unwrap();
-    assert!(text.starts_with("HTTP/1.1 201"), "{text}");
-    let line = text.lines().find(|l| l.to_lowercase().starts_with("set-cookie:")).unwrap();
-    let cookie = line.split_once(':').unwrap().1.trim().split(';').next().unwrap().to_owned();
-    COOKIES.lock().unwrap().push((addr, cookie.clone()));
-    cookie
+    e2e::session(server.addr).await
 }
 
 async fn request(
@@ -129,20 +109,7 @@ async fn request(
     cookie: Option<&str>,
     body: &[u8],
 ) -> (u16, Value) {
-    let mut s = tokio::net::TcpStream::connect(&addr).await.unwrap();
-    let auth = cookie.map(|c| format!("Cookie: {c}\r\n")).unwrap_or_default();
-    let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    s.write_all(head.as_bytes()).await.unwrap();
-    s.write_all(body).await.unwrap();
-    let mut raw = Vec::new();
-    s.read_to_end(&mut raw).await.unwrap();
-    let text = String::from_utf8(raw).unwrap();
-    let (head, body) = text.split_once("\r\n\r\n").unwrap();
-    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-    (status, serde_json::from_str(body).unwrap_or_else(|_| json!(body)))
+    e2e::request(addr, method, path, cookie, body).await
 }
 
 #[tokio::test]

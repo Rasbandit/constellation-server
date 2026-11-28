@@ -174,7 +174,7 @@ fn a_comment_bytes_around_the_zip_or_a_split_archive_are_refused() {
         w.start_file(p.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
         w.write_all(b).unwrap();
     }
-    w.set_comment("hello");
+    w.set_comment("hello").unwrap();
     has(&refused(&w.finish().unwrap().into_inner(), &caps()), "no end record");
     let mut after = zip.clone();
     after.push(0);

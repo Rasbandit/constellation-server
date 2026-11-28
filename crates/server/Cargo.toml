@@ -91,7 +91,7 @@ yawc.workspace = true
 [dev-dependencies]
 e2e = { path = "../e2e" }
 # The package upload's tests write the hostile zips it must refuse.
-zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "unreserved"] }
 # The restart scenarios inject faults and read the fence straight from the database.
 sqlx.workspace = true
 # test-util: the paused clock, so a test of a timer never waits for real time.

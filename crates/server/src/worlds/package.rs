@@ -399,7 +399,12 @@ fn rebuild(entries: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
     // The format limits are never set from the environment (`config::load`): the design ones.
     let built = world_build::pack::layout(&folder, true, &rando_limits::Limits::DESIGN)
         .map_err(|e| format!("the rebuild of source/ failed{hint}:\n{}", e.join("\n")))?;
-    let paths: BTreeSet<&String> = entries.keys().chain(built.entries.keys()).collect();
+    let mut paths: Vec<&String> = entries.keys().chain(built.entries.keys()).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    // `sha256.txt` last: it differs whenever any other entry does, so another entry that
+    // differs is the one to name.
+    paths.sort_by_key(|p| *p == "sha256.txt");
     for path in paths {
         let (packed, rebuilt) = (entries.get(path), built.entries.get(path));
         if packed != rebuilt {

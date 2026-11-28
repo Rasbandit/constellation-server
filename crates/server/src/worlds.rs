@@ -74,6 +74,8 @@ use engine::*;
 use jobs::*;
 pub(crate) use legacy::valid_module;
 use legacy::*;
+#[cfg(test)]
+use package::upload_package;
 use package::{package_manifest, put_package};
 use publish::*;
 use uploads::*;
