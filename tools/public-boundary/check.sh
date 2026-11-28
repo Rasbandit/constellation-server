@@ -2,7 +2,8 @@
 # The public crates (`[package.metadata.rando] public = true`) move to their own repo, so they
 # may not reach a server crate: no path dependency (normal, dev or build) on a crate that is not
 # public, and no `"../..."` path in their sources or manifests that lands inside a server
-# crate's folder (fixtures, `include_str!`). A crate with no mark is a server crate.
+# crate's folder (fixtures, `include_str!`). Any folder under crates/ with no mark is a server
+# crate, in the workspace or not.
 # Usage: check.sh    ROOT=<dir> METADATA=<file> checks another tree (the tests do).
 root="${ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 meta="${METADATA:-}"
@@ -22,21 +23,34 @@ bad=$(jq -r '
   | select(.name as $n | $pub | index($n) | not)
   | "\($p.name) -> \(.name) (\(.kind // "normal"))"' "$meta")
 [ -z "$bad" ] || { echo "$bad" | sed 's/^/public crate depends on a server crate: /'; fail=1; }
-# Folders of the server crates, then every relative path literal in a public crate.
-server_dirs=$(jq -r '.packages[] | select(.metadata.rando.public != true) | .manifest_path' "$meta" \
+# Every folder under crates/ that is not a public crate counts as a server crate, workspace
+# member or not (`crates/e2e-ap` is outside the workspace). Each path a public crate names is
+# resolved from its own file and from the crate folder: from each literal with `..`, it and
+# the literals after it in the same statement (`.rs`, up to `;`) or line (`.toml`) are joined,
+# one more at a time (`.join("..").join("e2e")` reads `..`, then `../e2e`).
+public_dirs=$(jq -r '.packages[] | select(.metadata.rando.public == true) | .manifest_path' "$meta" \
   | xargs -r -n1 dirname)
-for dir in $(jq -r '.packages[] | select(.metadata.rando.public == true) | .manifest_path' "$meta" \
-  | xargs -r -n1 dirname); do
-  grep -rnoE --include='*.rs' --include='*.toml' '"[^"]*\.\./[^"]*"' "$dir" 2>/dev/null \
-    | while IFS= read -r hit; do
-      file=${hit%%:*}
-      lit=$(printf '%s' "${hit#*:*:}" | tr -d '"')
-      rel=${lit#/}
-      # A literal is read from its own file (`include_str!`) or the crate folder (`env!`).
-      for base in "$(dirname "$file")" "$dir"; do
-        target=$(realpath -m "$base/$rel")
-        for s in $server_dirs; do
-          case "$target/" in "$s"/*) echo "public crate reads a server crate's files: ${hit%%:\"*} $lit" ;; esac
+server_dirs=$(for d in "$root"/crates/*/; do
+  d=$(realpath -m "$d")
+  echo "$public_dirs" | grep -qx "$d" || echo "$d"
+done)
+for dir in $public_dirs; do
+  find "$dir" -type d -name target -prune -o -type f \( -name '*.rs' -o -name '*.toml' \) -print \
+    | while IFS= read -r file; do
+      perl -0777 -ne '
+        my $end = $ARGV =~ /\.toml$/ ? qr/\n/ : qr/;/;
+        for my $st (split $end, $_) {
+          my @l = grep { $_ ne "CARGO_MANIFEST_DIR" } ($st =~ /"((?:[^"\\]|\\.)*)"/g);
+          for my $i (grep { $l[$_] =~ /\.\./ } 0 .. $#l) {
+            print join("/", @l[$i .. $_]), "\n" for $i .. $#l;
+          }
+        }' "$file" | sort -u | while IFS= read -r lit; do
+        rel=${lit#/}
+        for base in "$(dirname "$file")" "$dir"; do
+          target=$(realpath -m "$base/$rel")
+          for s in $server_dirs; do
+            case "$target/" in "$s"/*) echo "public crate reads a server crate's files: $file: $lit" ;; esac
+          done
         done
       done
     done

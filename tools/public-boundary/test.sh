@@ -5,7 +5,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 tree() { # name deps-of-pub (JSON list) source-line-of-pub
-  for c in pub lib srv; do mkdir -p "$tmp/$1/crates/$c/src" "$tmp/$1/crates/$c/fixtures"; done
+  for c in pub lib srv xap; do mkdir -p "$tmp/$1/crates/$c/src" "$tmp/$1/crates/$c/fixtures"; done
   printf '%s\n' "$3" > "$tmp/$1/crates/pub/src/lib.rs"
   m() { printf '{"name":"%s","manifest_path":"%s","metadata":%s,"dependencies":%s}' \
     "$1" "$tmp/$2/crates/$1/Cargo.toml" "$3" "$4"; }
@@ -25,12 +25,21 @@ tree dep "[$(dep srv /x/srv null)]" ''
 tree dev "[$(dep srv /x/srv '"dev"')]" ''
 tree include '[]' 'const A: &str = include_str!("../../srv/fixtures/a.json");'
 tree manifest '[]' 'const P: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../srv/fixtures/a.json");'
+tree join '[]' 'fn f() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("srv")
+        .join("fixtures")
+}'
+tree nonmember '[]' 'const A: &str = include_str!("../../xap/Cargo.toml"); // in no metadata'
 tree public_files '[]' 'const P: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../lib/fixtures/a.json");'
 want ok 0
 want dep 1
 want dev 1
 want include 1
 want manifest 1
+want join 1
+want nonmember 1
 want public_files 0
 [ "$fail" -eq 0 ] && echo "public-boundary tests ok"
 exit "$fail"
