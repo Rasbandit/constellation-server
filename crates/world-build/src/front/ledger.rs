@@ -18,7 +18,7 @@ const MAX_ID: i64 = rando_limits::ID_MAX;
 
 /// The lock format this tool reads and writes. A lock with no `format` predates the field and
 /// has the same shape.
-const FORMAT: i64 = 1;
+const FORMAT: i64 = rando_limits::LOCK_FORMAT;
 
 /// Written into every lock: JSON has no comments, so the warning is a field.
 const NOTE: &str = "rando writes this file. It holds the permanent ids of this world's items and checks: commit it, never delete or edit it by hand.";

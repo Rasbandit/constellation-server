@@ -419,8 +419,55 @@ pub const SEED_HINT_COST_PCT: u8 = 10;
 /// Hint points a data-only seed gives per checked location (design value).
 pub const SEED_CHECK_POINTS: u32 = 1;
 
+/// The `rando.lock` format the build tool writes and the SDK reads (doc 19 section 3.1; a
+/// format value, not a limit).
+pub const LOCK_FORMAT: i64 = 1;
+
 /// Most players one room's fill takes (a design value; player numbers are 16 bits).
 pub const ROOM_MAX_PLAYERS: usize = 1024;
+
+/// Most items the fill places for one slot (doc 21 section 2.1, design value: one world's
+/// table, since a slot receives its own world's item pool).
+pub const ROOM_SLOT_ITEMS_MAX: usize = WORLD_TABLE_MAX;
+
+/// Most start items one slot receives (doc 21 section 2.1): the per-seed start copy cap.
+pub const START_ITEMS_MAX: usize = WORLD_START_COPIES_MAX;
+
+/// Most admin gifts one slot may receive; the server refuses more with `room.gift_limit`
+/// (doc 21 section 2.1, design value).
+pub const SLOT_GIFTS_MAX: usize = 1024;
+
+/// Most entries a save blob's given set holds (doc 21 section 2.1): bounded by construction.
+pub const SAVE_GIVEN_MAX: usize = ROOM_SLOT_ITEMS_MAX + START_ITEMS_MAX + SLOT_GIFTS_MAX;
+
+/// Largest save blob the SDK reads, bytes (doc 21 section 2.6, design value: a full given set
+/// of raw-id triples is under 1 MiB, the deflated seed a few hundred KB).
+pub const SAVE_BLOB_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Most bytes a local save's seed may inflate to; inflating stops there (doc 21 section 2.6,
+/// design value: the manifest cap).
+pub const SAVE_SEED_MAX_INFLATED_BYTES: usize = 8 * 1024 * 1024;
+
+/// Most hints a local save records (doc 21 section 2.6, design value: one per table entry).
+pub const SAVE_HINTS_MAX: usize = WORLD_TABLE_MAX;
+
+/// Largest CWP message the SDK reads from a server, bytes (doc 21 section 2.8, design value:
+/// the compatible edge's frame cap).
+pub const CWP_FRAME_MAX_BYTES: usize = 1024 * 1024;
+
+/// Most server frames the SDK handles in one `poll`; the rest wait for the next (doc 21
+/// section 2.8, design value).
+pub const CWP_FRAMES_PER_POLL_MAX: usize = 256;
+
+/// First reconnect wait, before jitter, milliseconds (doc 01 D1.7: base 1 s, doubling).
+pub const RECONNECT_BACKOFF_FIRST_MS: u64 = 1_000;
+
+/// Longest reconnect wait, and the most a server's `after_ms` is honoured, milliseconds
+/// (doc 01 D1.7: cap 60 s, estimated).
+pub const RECONNECT_BACKOFF_MAX_MS: u64 = 60_000;
+
+/// A connection up this long is healthy: the backoff starts over (doc 01 D1.7: 30 s).
+pub const RECONNECT_HEALTHY_MS: u64 = 30_000;
 
 #[cfg(test)]
 mod tests {
@@ -488,5 +535,17 @@ mod tests {
             (65_536, 1024, 128)
         );
         assert_eq!(SEED_GENERATOR_VERSION, (0, 6, 8));
+    }
+
+    #[test]
+    fn sdk_caps_are_their_design_values() {
+        assert_eq!((ROOM_SLOT_ITEMS_MAX, START_ITEMS_MAX, SLOT_GIFTS_MAX), (65_536, 1024, 1024));
+        assert_eq!(SAVE_GIVEN_MAX, 67_584);
+        assert_eq!((SAVE_BLOB_MAX_BYTES, SAVE_SEED_MAX_INFLATED_BYTES), (4 << 20, 8 << 20));
+        assert_eq!((CWP_FRAME_MAX_BYTES, CWP_FRAMES_PER_POLL_MAX), (1 << 20, 256));
+        assert_eq!(
+            (RECONNECT_BACKOFF_FIRST_MS, RECONNECT_BACKOFF_MAX_MS, RECONNECT_HEALTHY_MS),
+            (1_000, 60_000, 30_000)
+        );
     }
 }
