@@ -115,7 +115,7 @@ impl<'b> Generator<'b> {
                 let (mut first, mut list, mut seats) = (None, Vec::new(), Vec::new());
                 for k in 1..=players {
                     let at = if players == 1 { seat.unwrap_or(1) } else { k };
-                    let mut rolled = rando_settings::roll::roll(settled, schema, seed, at)?;
+                    let mut rolled = rando_settings::roll::roll(&settled.json, schema, seed, at)?;
                     let s = crate::settings::seat(self.built, schema, &mut rolled)?;
                     first.get_or_insert(s.options);
                     list.push(Player { name: name_of(k), instance: s.instance });

@@ -56,21 +56,20 @@ pub struct Settled {
     pub canonical: String,
     /// The settings hash, SHA-256 in hex.
     pub hash: String,
-    /// The sub-stream each draw of `rules` and `place` is made from.
-    pub streams: Streams,
 }
 
 /// The sub-stream name, under `settings/<seat>/`, of each entry of canonical JSON's `rules`
 /// and `place` (doc 20 section 2.10): `<layer>/block/<n>` and `<layer>/place/<n>`, where
 /// `<layer>` is `file` for the player's file and the token hash for a preset, and `<n>` counts
 /// from 1 inside that layer, so a change to one layer never moves another layer's draws.
-/// Canonical JSON leaves these out: they say where a line came from, not what it does.
+/// Canonical JSON holds them as `streams`, so it reproduces a roll with the seed alone; the
+/// hash leaves them out, since they say where a line came from, not what it does.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Streams {
+struct Streams {
     /// One per entry of `rules`.
-    pub rules: Vec<String>,
+    rules: Vec<String>,
     /// One per entry of `place`.
-    pub place: Vec<String>,
+    place: Vec<String>,
 }
 
 /// A layer's name in a stream: `file`, or the preset's token hash.
@@ -200,23 +199,23 @@ pub fn settle(
     load.errs.extend(e);
     load.layers.push((top, None));
     let Load { mut errs, layers, .. } = load;
-    let (json, streams) = settle_layers(s, &layers, &mut errs);
+    let json = settle_layers(s, &layers, &mut errs);
     if !errs.is_empty() {
         return Err(errs);
     }
     let canonical = rando_syntax::canon::to_string(&json)
         .map_err(|e| Vec::from([diag(file, "settings.syntax", None, e, None)]))?;
     let hash = hash(&json, s.sidecar);
-    Ok(Settled { json, canonical, hash, streams })
+    Ok(Settled { json, canonical, hash })
 }
 
-/// The settings hash of canonical JSON `v` (section 6): SHA-256 of it with `player`, `presets`
-/// and `looks` removed, and `legacy` removed unless the world runs in the sidecar.
+/// The settings hash of canonical JSON `v` (section 6): SHA-256 of it with `player`, `presets`,
+/// `looks` and `streams` removed, and `legacy` removed unless the world runs in the sidecar.
 #[must_use]
 pub fn hash(v: &Value, sidecar: bool) -> String {
     let mut v = v.clone();
     if let Some(o) = v.as_object_mut() {
-        for k in ["player", "presets", "looks"] {
+        for k in ["player", "presets", "looks", "streams"] {
             o.remove(k);
         }
         if !sidecar {
@@ -293,13 +292,13 @@ fn rule(b: &Block, changes: &[&Change]) -> Value {
     json!({"when": when, "chance": b.chance.unwrap_or(100), "set": set, "add": add, "remove": remove})
 }
 
-/// The layers' values in canonical JSON (doc 20 section 6) and the streams of its draws, with
-/// the checks that need every layer pushed onto `errs`.
+/// The layers' values in canonical JSON (doc 20 section 6), with the checks that need every
+/// layer pushed onto `errs`.
 fn settle_layers(
     s: &Schema,
     layers: &[(Layer, Option<String>)],
     errs: &mut Vec<Diagnostic>,
-) -> (Value, Streams) {
+) -> Value {
     let mut eff: BTreeMap<String, Val> = BTreeMap::new();
     for (k, o) in &s.options {
         if o.kind != Kind::Room && (!o.needs_offer || s.offers.contains(k)) {
@@ -440,11 +439,12 @@ fn settle_layers(
         "pin": pin,
         "looks": {"options": looks_o, "surprise": looks_s, "rules": looks_rules},
         "legacy": legacy,
+        "streams": {"rules": streams.rules, "place": streams.place},
     });
     if let Some(p) = layers.last().and_then(|l| l.0.player.as_ref()) {
         out["player"] = json!(p);
     }
-    (out, streams)
+    out
 }
 
 /// The `place`, `connect` and `pin` checks that need every layer (2.11).

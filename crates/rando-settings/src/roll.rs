@@ -1,7 +1,10 @@
 //! Surprise resolution (design doc 20 section 2.10): a settled file's surprises, blocks and
 //! placement draws, drawn for one seat of one seed.
 //!
-//! Canonical JSON is the input, so two files that hash the same roll the same. Every draw
+//! Canonical JSON is the input, so it reproduces a roll with the seed alone: it carries each
+//! rule's and placement's stream under `streams`. Two files with the same hash can still roll
+//! apart, since the hash leaves `streams` out and the same block written in a preset or in the
+//! file draws from a different stream (doc 20 section 2.10 names streams by layer). Every draw
 //! comes from a sub-stream of the seed named `settings/<seat>/<key>` for an option, and
 //! `settings/<seat>/<layer>/block/<n>` or `.../place/<n>` for a block or a placement
 //! ([`Streams`]). So adding a surprise to one option never moves another option's draw.
@@ -23,7 +26,7 @@ use serde_json::{Map, Value, json};
 use spec_rng::SpecRng;
 
 use crate::ast::Op;
-use crate::canon::{Settled, Streams, apply};
+use crate::canon::{apply, hash};
 use crate::schema::{EARLY_PLACES, Kind, LATER_PLACES, Of, Opt, Schema};
 
 /// One `place` line, rolled.
@@ -154,7 +157,11 @@ impl R<'_> {
                     None => u()?,
                     Some("low") => u()?.min(u()?),
                     Some("high") => u()?.max(u()?),
-                    Some("middle") => (u()? + u()?).div_euclid(2),
+                    // In i128: two draws near the i64 edges cannot overflow.
+                    Some("middle") => {
+                        let sum = i128::from(u()?) + i128::from(u()?);
+                        i64::try_from(sum.div_euclid(2)).map_err(|_| bad())?
+                    }
                     Some(_) => return Err(bad()),
                 }))
             }
@@ -275,13 +282,13 @@ impl R<'_> {
     }
 }
 
-/// `settled` rolled for seat `seat` of seed number `seed`, against its world `s`.
+/// Canonical JSON `j` (a settled file, [`crate::canon::Settled::json`]) rolled for seat
+/// `seat` of seed number `seed`, against its world `s`.
 ///
 /// # Errors
 /// A rolled value outside its option's limits, or canonical JSON this crate did not write.
-pub fn roll(settled: &Settled, s: &Schema, seed: u64, seat: u32) -> Result<Rolled, String> {
+pub fn roll(j: &Value, s: &Schema, seed: u64, seat: u32) -> Result<Rolled, String> {
     let r = R { s, root: spec_rng::root(seed), seat };
-    let j = &settled.json;
     let opt = |k: &str| s.options.get(k).ok_or_else(|| format!("no option '{k}' in {}", s.world));
     let mut options = j["options"].as_object().cloned().unwrap_or_default();
     let mut pending = j["surprise"].as_object().cloned().unwrap_or_default();
@@ -297,9 +304,21 @@ pub fn roll(settled: &Settled, s: &Schema, seed: u64, seat: u32) -> Result<Rolle
         }
         Ok(())
     };
-    let Streams { rules: rule_streams, place: place_streams } = &settled.streams;
+    let names = |k: &str| -> Vec<String> {
+        j["streams"][k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().map(ToOwned::to_owned))
+            .collect()
+    };
+    let (rule_streams, place_streams) = (names("rules"), names("place"));
+    let len = |k: &str| j[k].as_array().map_or(0, Vec::len);
+    if rule_streams.len() != len("rules") || place_streams.len() != len("place") {
+        return Err("canonical JSON has a rule or placement without its stream (`streams`)".into());
+    }
     let mut rules = Vec::new();
-    for (b, name) in j["rules"].as_array().into_iter().flatten().zip(rule_streams) {
+    for (b, name) in j["rules"].as_array().into_iter().flatten().zip(&rule_streams) {
         let when = b["when"].as_array().cloned().unwrap_or_default();
         for c in &when {
             draw_key(c[0].as_str().unwrap_or(""), &mut options, &mut pending)?;
@@ -338,7 +357,7 @@ pub fn roll(settled: &Settled, s: &Schema, seed: u64, seat: u32) -> Result<Rolle
         r.limits(k, v)?;
     }
     let mut place = Vec::new();
-    for (p, name) in j["place"].as_array().into_iter().flatten().zip(place_streams) {
+    for (p, name) in j["place"].as_array().into_iter().flatten().zip(&place_streams) {
         let mut rng = r.stream(name);
         let chance = p["chance"].as_i64().unwrap_or(100);
         let applies = chance >= 100 || R::int(&mut rng, 1, 100)? <= chance;
@@ -367,7 +386,7 @@ pub fn roll(settled: &Settled, s: &Schema, seed: u64, seat: u32) -> Result<Rolle
         rules,
         place,
         settled: j.clone(),
-        hash: settled.hash.clone(),
+        hash: hash(j, s.sidecar),
     })
 }
 

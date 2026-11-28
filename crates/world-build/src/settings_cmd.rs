@@ -187,7 +187,7 @@ pub fn run(file: &Path, world: Option<&Path>, mode: Mode) -> ExitCode {
                 ExitCode::SUCCESS
             }
             Mode::Roll { seed, seat } => {
-                let shown = rando_settings::roll::roll(&s, &schema, seed, seat)
+                let shown = rando_settings::roll::roll(&s.json, &schema, seed, seat)
                     .and_then(|r| world_build::canon::to_string(&r.json()));
                 match shown {
                     Ok(t) => {

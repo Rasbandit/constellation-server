@@ -1,5 +1,5 @@
 use super::*;
-use crate::canon::{NoPresets, settle};
+use crate::canon::{NoPresets, Settled, settle};
 use crate::check::tests::lanternfall;
 use alloc::string::ToString;
 use alloc::vec;
@@ -14,13 +14,13 @@ fn settled(body: &str) -> Settled {
 }
 
 fn rolled(body: &str, seed: u64) -> Rolled {
-    roll(&settled(body), &lanternfall(), seed, 1).unwrap_or_else(|e| panic!("{e}"))
+    roll(&settled(body).json, &lanternfall(), seed, 1).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Every seed in `0..n`, rolled.
 fn many(body: &str, n: u64) -> Vec<Rolled> {
     let (s, schema) = (settled(body), lanternfall());
-    (0..n).map(|seed| roll(&s, &schema, seed, 1).unwrap()).collect()
+    (0..n).map(|seed| roll(&s.json, &schema, seed, 1).unwrap()).collect()
 }
 
 const SURPRISES: &str = "goal = one_of(find_the_crown, light_every_lamp)\ntraps = chance(none 50%, a_few 30%, lots 20%)\nhint_count = between(3, 8, low)\nmusic = any\nextra_tools = some_of(1 to 2, rope, boots, lamp_oil)\nshops = any\nbombs = any\nshuffle_mine = any\n\nwhen goal = light_every_lamp {\n  hint_count = 10\n  keep_home += [lamp_oil]\n}\nwith 30% {\n  start_with = { items = [boots] }\n}\nplace one_of(rope, boots) at [cave_chest, tower_chest] 50%\nplace potion x 2 at cave_places\n";
@@ -156,8 +156,12 @@ fn streams_are_named_by_layer_and_position() {
     let s = settled(
         "goal = any\nwhen goal = find_the_crown {\n  bombs = 3\n}\nwith 50% {\n  bombs = 4\n}\nplace rope at p1\n",
     );
-    assert_eq!(s.streams.rules, ["file/block/1", "file/block/2"]);
-    assert_eq!(s.streams.place, ["file/place/1"]);
+    assert_eq!(s.json["streams"]["rules"], json!(["file/block/1", "file/block/2"]));
+    assert_eq!(s.json["streams"]["place"], json!(["file/place/1"]));
+    // Where a line came from says nothing about what it does: the hash leaves it out.
+    let mut other = s.json.clone();
+    other["streams"] = json!({"rules": ["x/block/1", "x/block/2"], "place": ["x/place/1"]});
+    assert_eq!(crate::canon::hash(&other, false), s.hash);
 }
 
 #[test]
@@ -165,7 +169,8 @@ fn a_seat_has_streams_of_its_own() {
     let s = settled("goal = any\ntraps = any\nhint_count = any\nbombs = any\n");
     let schema = lanternfall();
     let differ = (0..10).any(|seed| {
-        roll(&s, &schema, seed, 1).unwrap().options != roll(&s, &schema, seed, 2).unwrap().options
+        roll(&s.json, &schema, seed, 1).unwrap().options
+            != roll(&s.json, &schema, seed, 2).unwrap().options
     });
     assert!(differ);
 }
@@ -178,9 +183,83 @@ fn a_block_that_overfills_a_list_is_refused_at_generation() {
     );
     let schema = lanternfall();
     let errs: Vec<String> = (0..20)
-        .filter_map(|seed| roll(&s, &schema, seed, 1).err())
+        .filter_map(|seed| roll(&s.json, &schema, seed, 1).err())
         .map(|e| e.to_string())
         .collect();
     assert!(!errs.is_empty());
     assert!(errs[0].contains("'Extra tools' takes 0 to 2 entries"), "{}", errs[0]);
+}
+
+/// Canonical JSON as text, read back, plus the seed, reproduces the roll.
+#[test]
+fn canonical_json_and_the_seed_reproduce_a_roll() {
+    let s = settled(SURPRISES);
+    let back: Value = serde_json::from_str(&s.canonical).unwrap();
+    for seed in 0..10 {
+        let a = roll(&s.json, &lanternfall(), seed, 1).unwrap();
+        let b = roll(&back, &lanternfall(), seed, 1).unwrap();
+        assert_eq!(a.json(), b.json());
+    }
+}
+
+/// A rule or placement without its stream is refused, never skipped.
+#[test]
+fn a_missing_stream_is_an_error_not_a_skip() {
+    let s = settled(SURPRISES);
+    for key in ["rules", "place"] {
+        let mut j = s.json.clone();
+        j["streams"][key] = json!([]);
+        let e = roll(&j, &lanternfall(), 1, 1).unwrap_err();
+        assert!(e.contains("streams"), "{e}");
+    }
+}
+
+/// `some_of` is a uniform subset: each of the 3 pairs of 3 names comes up a third of the
+/// time. A Fisher-Yates step that draws from the whole pool gives 4/9, 3/9 and 2/9.
+#[test]
+fn some_of_draws_every_subset_with_equal_odds() {
+    let n = 3000;
+    let mut by: alloc::collections::BTreeMap<String, u32> = Default::default();
+    for r in many("extra_tools = some_of(2, rope, boots, lamp_oil)\n", n) {
+        *by.entry(r.options["extra_tools"].to_string()).or_default() += 1;
+    }
+    assert_eq!(by.len(), 3, "{by:?}");
+    // A third is 1000 of 3000; one standard deviation is about 26.
+    for (pair, k) in &by {
+        assert!((900..=1100).contains(k), "{pair}: {k} of {n}, {by:?}");
+    }
+}
+
+/// `middle` peaks in the middle: from 0 to 20, 10 comes up 41 times in 441 (9.3%) and the two
+/// ends 2 in 441 together; a plain draw gives 1 in 21 (4.8%) to every value.
+#[test]
+fn a_middle_lean_peaks_in_the_middle() {
+    let n = 3000;
+    let rs = many("hint_count = between(0, 20, middle)\n", n);
+    let count = |want: &[i64]| {
+        rs.iter().filter(|r| want.contains(&r.options["hint_count"].as_i64().unwrap())).count()
+    };
+    let (mid, ends) = (count(&[10]), count(&[0, 20]));
+    assert!((220..=340).contains(&mid), "10 drawn {mid} of {n}");
+    assert!(ends <= 40, "the ends drawn {ends} of {n}");
+}
+
+/// `middle` adds two draws. A file's numbers are capped at `settings_int_range` (32 bits), so
+/// the sum of two draws inside the bounds a file can write never nears the `i64` limits.
+#[test]
+fn a_middle_lean_cannot_reach_the_i64_edges() {
+    let schema = crate::schema::Schema::parse(
+        r#"{"format": "schema/1", "world": "wide", "version": "1.0.0", "options": [{"key": "n", "kind": "range", "min": -9223372036854775808, "max": 9223372036854775807, "default": 0, "scope": "seed"}]}"#,
+        &L,
+    )
+    .unwrap();
+    let wide = "settings for wide\nn = between(9223372036854775806, 9223372036854775807, middle)\n";
+    let e = settle(wide, "w.randoset", &schema, &NoPresets, &L).unwrap_err();
+    assert!(e[0].msg.contains("settings_int_range"), "{e:?}");
+    let top = "settings for wide\nn = between(2147483646, 2147483647, middle)\n";
+    let s = settle(top, "w.randoset", &schema, &NoPresets, &L).unwrap();
+    for seed in 0..20 {
+        let v = roll(&s.json, &schema, seed, 1).unwrap().options["n"].as_i64().unwrap();
+        assert!((2_147_483_646..=2_147_483_647).contains(&v), "{v}");
+    }
 }
