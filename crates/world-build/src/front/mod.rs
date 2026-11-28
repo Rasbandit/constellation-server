@@ -542,8 +542,8 @@ impl X {
                 if self.paths.len() >= rando_limits::WORLD_MODULES_MAX
                     && !self.paths.contains(&path)
                 {
-                    self.errs.err(
-                        u.pos,
+                    self.errs.limit(
+                        Some(u.pos),
                         format!("more than {} files", rando_limits::WORLD_MODULES_MAX),
                         "",
                     );
@@ -786,8 +786,8 @@ impl X {
                     }
                     self.made += 1;
                     if self.made > rando_limits::WORLD_FAMILY_MAX {
-                        self.errs.err(
-                            b.var.pos,
+                        self.errs.limit(
+                            Some(b.var.pos),
                             format!(
                                 "families expand to more than {} declarations",
                                 rando_limits::WORLD_FAMILY_MAX

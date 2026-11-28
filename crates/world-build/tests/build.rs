@@ -506,6 +506,24 @@ fn an_item_group_lists_each_item_once() {
 }
 
 #[test]
+fn a_world_limit_error_survives_the_cap_and_comes_first() {
+    let mut w = tidewell();
+    // Every copy has a key that is not a name, at its own line: an error each, before the
+    // table check.
+    let mut copy = w.regions[0].clone();
+    copy.checks.clear();
+    copy.exits.clear();
+    copy.events.clear();
+    w.regions.resize(rando_limits::WORLD_TABLE_MAX + 1, copy);
+    for (i, r) in w.regions.iter_mut().enumerate().skip(1) {
+        r.key = At::new(format!("Bad-{i}"), Pos::new(i + 1000, 1));
+    }
+    let all = errors(&w);
+    assert!(all[0].contains("regions; the engine indexes at most"), "{:?}", &all[..3]);
+    assert!(all.last().unwrap().contains("more errors not shown"), "{:?}", all.last());
+}
+
+#[test]
 fn past_the_error_cap_the_rest_are_counted() {
     let mut w = tidewell();
     let f = F::default();

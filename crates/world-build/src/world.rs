@@ -36,6 +36,8 @@ pub(crate) struct Errs {
     dropped_warnings: usize,
     /// Every message given, so one mistake a family repeats is reported once.
     seen: HashSet<(Option<Pos>, String)>,
+    /// The errors that name a world limit ([`Errs::limit`]): kept past the cap, listed first.
+    limits: HashSet<(Option<Pos>, String)>,
 }
 
 impl Errs {
@@ -53,6 +55,17 @@ impl Errs {
     /// are dropped and [`Errs::finish`] says how many.
     pub(crate) fn err(&mut self, pos: Pos, msg: impl Into<String>, help: &str) {
         self.push(Some(pos), msg, help);
+    }
+
+    /// An error that names a world limit (`rando_limits`): it is kept past the cap and listed
+    /// first, so a file that breaks a limit always says so, however many other errors it has.
+    pub(crate) fn limit(&mut self, pos: Option<Pos>, msg: impl Into<String>, help: &str) {
+        let msg = msg.into();
+        if self.seen.insert((pos, msg.clone())) {
+            self.limits.insert((pos, msg.clone()));
+            let e = self.make(pos, msg, help);
+            self.errors.push(e);
+        }
     }
 
     /// An error about the whole file.
@@ -131,7 +144,13 @@ impl Errs {
 
     /// The errors in file order, and one more line for what the cap dropped.
     pub(crate) fn finish(mut self) -> Vec<Error> {
-        self.errors.sort_by_key(|e| e.pos);
+        let limits = &self.limits;
+        let is_limit = |e: &Error| limits.contains(&(e.pos, e.msg.clone()));
+        self.errors.sort_by_key(|e| (!is_limit(e), e.pos));
+        // The other errors fill what the limit errors leave of the cap.
+        let keep = rando_limits::MAX_ERRORS.max(limits.len());
+        self.dropped += self.errors.len().saturating_sub(keep);
+        self.errors.truncate(keep);
         if self.dropped > 0 {
             let e = self.make(
                 None,
@@ -433,8 +452,8 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
     let mut options = Vec::new();
     let most = rando_limits::WORLD_OPTIONS_MAX;
     if w.options.len() > most {
-        errs.err(
-            w.options[most].key.pos,
+        errs.limit(
+            Some(w.options[most].key.pos),
             format!("{} options; the engine reads at most {most}", w.options.len()),
             "",
         );
@@ -700,7 +719,8 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
         }
     }
     if w.regions.len() > rando_limits::WORLD_TABLE_MAX {
-        errs.whole(
+        errs.limit(
+            None,
             format!(
                 "{} regions; the engine indexes at most {}",
                 w.regions.len(),
@@ -1576,7 +1596,7 @@ fn ids(errs: &mut Errs, given: &[Option<&At<i64>>], what: &str) -> Vec<i64> {
     }
     if given.len() > rando_limits::WORLD_TABLE_MAX {
         let most = rando_limits::WORLD_TABLE_MAX;
-        errs.whole(format!("{} {what}s; the engine indexes at most {most}", given.len()), "");
+        errs.limit(None, format!("{} {what}s; the engine indexes at most {most}", given.len()), "");
     }
     let mut next = used.iter().max().map_or(1, |m| m + 1);
     let mut out = Vec::with_capacity(given.len());

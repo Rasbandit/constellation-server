@@ -1486,6 +1486,18 @@ connect cave_mouth to mill_door one_way
     }
 
     #[test]
+    fn limit_errors_survive_the_cap_and_come_first() {
+        let lines = L.settings_max_statements + 100;
+        let src = format!("settings for w\n{}", "goal find\n".repeat(lines));
+        let (_, e) = parse(&src, "f", &L);
+        assert_eq!(e.len(), rando_limits::MAX_ERRORS + 1, "{:?}", e.last());
+        assert_eq!(e[0].key.as_deref(), Some("settings.limit"), "{}", e[0]);
+        assert!(e[0].msg.contains("settings_max_statements"), "{}", e[0]);
+        let more = lines + 1 - rando_limits::MAX_ERRORS;
+        assert!(e[rando_limits::MAX_ERRORS].msg.contains(&format!("{more} more errors")), "{e:?}");
+    }
+
+    #[test]
     fn errors_recover_at_the_next_line() {
         let src =
             "settings for w\na = \nb = [x,\n  y\nc = chance(a 50, b 50%)\nd = ok\n+= 3\nk += [a]\n";
