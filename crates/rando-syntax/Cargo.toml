@@ -17,6 +17,8 @@ categories.workspace = true
 public = true
 
 [dependencies]
+# The error caps every error list is cut to (`cap_errors`).
+rando-limits = { path = "../rando-limits" }
 # The canonical JSON writer's value type, `alloc` only (the workspace spec), so the crate stays
 # `no_std` and builds for WebAssembly.
 serde_json = { workspace = true }

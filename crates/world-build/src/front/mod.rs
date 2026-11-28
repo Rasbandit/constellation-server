@@ -8,6 +8,7 @@ pub mod fmt;
 mod ledger;
 pub mod parse;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -111,6 +112,44 @@ impl Files for Mem {
     }
 }
 
+/// The world's files, counted against [`rando_limits::WORLD_SOURCE_TOTAL_MAX_BYTES`]: each
+/// path once, however often it is read; a file that takes the total over the cap, and every
+/// new one after it, is refused before it is parsed.
+struct Budget<'a> {
+    inner: &'a dyn Files,
+    read: RefCell<BTreeMap<String, usize>>,
+    over: std::cell::Cell<bool>,
+}
+
+impl Budget<'_> {
+    /// The limit error a world over the cap gets.
+    fn message() -> String {
+        format!(
+            "the world's files are over {} bytes in all",
+            rando_limits::WORLD_SOURCE_TOTAL_MAX_BYTES
+        )
+    }
+}
+
+impl Files for Budget<'_> {
+    fn read(&self, path: &str) -> Option<Result<String, String>> {
+        if self.over.get() && !self.read.borrow().contains_key(path) {
+            return Some(Err(Self::message()));
+        }
+        let r = self.inner.read(path);
+        if let Some(Ok(t)) = &r {
+            let mut read = self.read.borrow_mut();
+            read.entry(path.to_owned()).or_insert(t.len());
+            if read.values().sum::<usize>() > rando_limits::WORLD_SOURCE_TOTAL_MAX_BYTES {
+                read.remove(path);
+                self.over.set(true);
+                return Some(Err(Self::message()));
+            }
+        }
+        r
+    }
+}
+
 /// How strict a read is.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Options {
@@ -173,6 +212,9 @@ pub struct Partial {
 /// mistakes in the files that parsed.
 #[must_use]
 pub fn read_partly(files: &dyn Files, opts: &Options) -> Partial {
+    let budget =
+        Budget { inner: files, read: RefCell::default(), over: std::cell::Cell::new(false) };
+    let files: &dyn Files = &budget;
     let mut x = X::default();
     let (meta, meta_errs) = match files.read(crate::meta::FILE) {
         None => (None, Vec::new()),
@@ -222,6 +264,9 @@ pub fn read_partly(files: &dyn Files, opts: &Options) -> Partial {
     } else {
         String::new()
     };
+    if budget.over.get() {
+        x.errs.limit(None, Budget::message(), "a world's files hold at most this much together");
+    }
     x.world.files.clone_from(&x.paths);
     let (errors, warnings) = x.errs.split();
     let world = x.world;

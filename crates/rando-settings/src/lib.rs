@@ -45,22 +45,16 @@ pub(crate) fn diag(
     }
 }
 
-/// `errs` cut to [`rando_limits::MAX_ERRORS`], with one more line saying how many were dropped,
-/// so a broken file cannot return errors without end. Every `settings.limit` error is kept and
-/// listed first (the reason that matters most); the other errors fill the rest of the cap.
+/// `errs` cut by [`rando_syntax::cap_errors`] when it is over a cap, the `settings.limit` errors
+/// (the reason that matters most) first; a list within the caps is left as it is.
 pub(crate) fn capped(errs: Vec<Diagnostic>, file: &str) -> Vec<Diagnostic> {
-    let max = rando_limits::MAX_ERRORS;
-    if errs.len() <= max {
+    let is_limit = |d: &Diagnostic| d.key.as_deref() == Some("settings.limit");
+    let limits = errs.iter().filter(|d| is_limit(d)).count();
+    if errs.len() <= rando_limits::MAX_ERRORS && limits <= rando_limits::LIMIT_ERRORS_MAX {
         return errs;
     }
-    let (mut out, rest): (Vec<_>, Vec<_>) =
-        errs.into_iter().partition(|d| d.key.as_deref() == Some("settings.limit"));
-    let room = max.saturating_sub(out.len());
-    let dropped = rest.len().saturating_sub(room);
-    out.extend(rest.into_iter().take(room));
-    if dropped > 0 {
-        let msg = rando_syntax::more_not_shown(dropped, "errors");
-        out.push(diag(file, "settings.limit", None, msg, Some("fix these and check again".into())));
-    }
-    out
+    let (limits, plain) = errs.into_iter().partition(is_limit);
+    rando_syntax::cap_errors(limits, plain, 0, |msg| {
+        diag(file, "settings.limit", None, msg, Some("fix these and check again".into()))
+    })
 }

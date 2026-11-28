@@ -1498,6 +1498,16 @@ connect cave_mouth to mill_door one_way
     }
 
     #[test]
+    fn limit_errors_are_capped_too() {
+        let max = rando_limits::LIMIT_ERRORS_MAX;
+        let long = "x".repeat(L.settings_max_string_bytes + 1);
+        let body: String = (0..max + 10).map(|i| format!("k{i} = \"{long}\"\n")).collect();
+        let (_, e) = parse(&format!("settings for w\n{body}"), "f", &L);
+        assert!(e[..max].iter().all(|d| d.msg.contains("settings_max_string_bytes")), "{e:?}");
+        assert!(e[max].msg.contains("10 more limit errors not shown"), "{:?}", e.get(max));
+    }
+
+    #[test]
     fn errors_recover_at_the_next_line() {
         let src =
             "settings for w\na = \nb = [x,\n  y\nc = chance(a 50, b 50%)\nd = ok\n+= 3\nk += [a]\n";

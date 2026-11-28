@@ -125,7 +125,7 @@ impl Limits {
         world_asset_max_bytes: 2 * 1024 * 1024,
         world_assets_max_bytes: 16 * 1024 * 1024,
         world_icon_max_bytes: 256 * 1024,
-        package_max_source_bytes: 16 * 1024 * 1024,
+        package_max_source_bytes: WORLD_SOURCE_TOTAL_MAX_BYTES,
         package_max_bytes: 40 * 1024 * 1024,
         package_max_entries: 512,
         package_max_path_bytes: 255,
@@ -288,6 +288,19 @@ pub const MANIFEST_NAME_MAX_BYTES: usize = 128;
 /// provisional author cap of design doc 16 (question 2, a design value), well inside the
 /// engine's [`RULES_MAX_DEPTH`].
 pub const WORLD_RULE_MAX_DEPTH: usize = 64;
+
+/// Most bytes a world build reads in all, every file counted once (modules, tables, `rando.toml`
+/// and the ledger), refused before the file that crosses it is parsed. The server rebuilds
+/// uploaded worlds, so this bounds what one upload can make it read and parse. It is the same
+/// number as a package's `source/` (`Limits::package_max_source_bytes`), so a world the tool
+/// builds is one it can pack (a design value: 256 modules at the per-file cap would be 2 GiB;
+/// a world of a few thousand checks is well under a megabyte).
+pub const WORLD_SOURCE_TOTAL_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Most limit errors one world build, settings parse or settings check keeps (they come first,
+/// ahead of [`MAX_ERRORS`]); past it one line says how many more there were (a design value:
+/// each names a cap, and a file that breaks fifty is shown enough to start).
+pub const LIMIT_ERRORS_MAX: usize = 50;
 
 /// Most errors (and, apart, warnings) one world build, one settings parse or one settings check
 /// reports before it stops collecting; past it one more line says how many were dropped (a

@@ -140,7 +140,8 @@ pub fn build(files: &dyn front::Files, opts: &front::Options) -> Result<Built, V
             let more = front::merge_repeats(more, &read.templates);
             all.extend(more.into_iter().filter(|e| !cascade(e, broken)));
         }
-        all.sort_by_key(|e| (e.pos.is_none(), e.pos));
+        // Limit errors stay first (`Errs::limit`), the rest in file order.
+        all.sort_by_key(|e| (!world::is_limit(e), e.pos.is_none(), e.pos));
         all.dedup();
         return Err(all);
     }

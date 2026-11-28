@@ -24,6 +24,14 @@ const RESERVED: [&str; 11] =
 /// Shuffle names that key the engine's own random streams (doc 17 section 4.3).
 const RESERVED_SHUFFLES: [&str; 2] = ["layout", "own_fill"];
 
+/// The key of an error that names a world limit (`rando_limits`): [`Errs::limit`].
+pub(crate) const LIMIT_KEY: &str = "world.limit";
+
+/// Whether `e` names a world limit: such errors survive the cap and are listed first.
+pub(crate) fn is_limit(e: &Error) -> bool {
+    e.key.as_deref() == Some(LIMIT_KEY)
+}
+
 /// Errors and warnings collected over one build.
 #[derive(Debug, Default)]
 pub(crate) struct Errs {
@@ -36,8 +44,6 @@ pub(crate) struct Errs {
     dropped_warnings: usize,
     /// Every message given, so one mistake a family repeats is reported once.
     seen: HashSet<(Option<Pos>, String)>,
-    /// The errors that name a world limit ([`Errs::limit`]): kept past the cap, listed first.
-    limits: HashSet<(Option<Pos>, String)>,
 }
 
 impl Errs {
@@ -61,11 +67,17 @@ impl Errs {
     /// first, so a file that breaks a limit always says so, however many other errors it has.
     pub(crate) fn limit(&mut self, pos: Option<Pos>, msg: impl Into<String>, help: &str) {
         let msg = msg.into();
-        if self.seen.insert((pos, msg.clone())) {
-            self.limits.insert((pos, msg.clone()));
-            let e = self.make(pos, msg, help);
-            self.errors.push(e);
+        if let Some(e) = self.errors.iter_mut().find(|e| e.pos == pos && e.msg == msg) {
+            e.key = Some(LIMIT_KEY.into());
+            return;
         }
+        if !self.seen.insert((pos, msg.clone())) {
+            // Given before as a plain error and dropped by the cap: kept now, and not counted.
+            self.dropped = self.dropped.saturating_sub(1);
+        }
+        let mut e = self.make(pos, msg, help);
+        e.key = Some(LIMIT_KEY.into());
+        self.errors.push(e);
     }
 
     /// An error about the whole file.
@@ -144,22 +156,12 @@ impl Errs {
 
     /// The errors in file order, and one more line for what the cap dropped.
     pub(crate) fn finish(mut self) -> Vec<Error> {
-        let limits = &self.limits;
-        let is_limit = |e: &Error| limits.contains(&(e.pos, e.msg.clone()));
-        self.errors.sort_by_key(|e| (!is_limit(e), e.pos));
-        // The other errors fill what the limit errors leave of the cap.
-        let keep = rando_limits::MAX_ERRORS.max(limits.len());
-        self.dropped += self.errors.len().saturating_sub(keep);
-        self.errors.truncate(keep);
-        if self.dropped > 0 {
-            let e = self.make(
-                None,
-                rando_syntax::more_not_shown(self.dropped, "errors"),
-                "fix these and build again",
-            );
-            self.errors.push(e);
-        }
-        self.errors
+        let (mut lim, mut plain): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.errors).into_iter().partition(is_limit);
+        lim.sort_by_key(|e| e.pos);
+        plain.sort_by_key(|e| e.pos);
+        let help = "fix these and build again";
+        rando_syntax::cap_errors(lim, plain, self.dropped, |msg| self.make(None, msg, help))
     }
 }
 

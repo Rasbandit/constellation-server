@@ -1296,6 +1296,7 @@ dependencies = [
 name = "rando-syntax"
 version = "0.1.0"
 dependencies = [
+ "rando-limits",
  "serde_json",
 ]
 
