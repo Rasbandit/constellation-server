@@ -51,6 +51,9 @@ pub struct MemLogStore {
     games: Mutex<BTreeMap<String, crate::Game>>,
     game_owners: Mutex<BTreeMap<(String, String), String>>,
     versions: Mutex<Vec<(String, crate::GameVersion)>>,
+    /// Published world packages: name to owner, and every version in publish order.
+    package_names: Mutex<BTreeMap<String, String>>,
+    package_versions: Mutex<Vec<crate::PackageVersion>>,
     /// How many of the next `job_put`s fail, as a store that is down for a while does.
     job_put_failures: Mutex<usize>,
 }
@@ -658,6 +661,38 @@ impl crate::AccountStore for MemLogStore {
         let mut owners = self.game_owners.lock().unwrap_or_else(PoisonError::into_inner);
         owners.retain(|(_, u), _| u != name);
         ready(Ok(()))
+    }
+}
+
+impl crate::PackageStore for MemLogStore {
+    fn package_put(
+        &self,
+        v: &crate::PackageVersion,
+        seen: usize,
+    ) -> impl Future<Output = Result<crate::PackagePut, StoreError>> + Send {
+        use crate::PackagePut::{Added, NotOwner, Same, Stale, Taken};
+        let mut names = self.package_names.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut versions = self.package_versions.lock().unwrap_or_else(PoisonError::into_inner);
+        let owner = names.entry(v.name.clone()).or_insert_with(|| v.owner.clone());
+        let put = match versions.iter().find(|s| s.name == v.name && s.version == v.version) {
+            _ if *owner != v.owner => NotOwner,
+            Some(stored) if stored.sums == v.sums => Same,
+            Some(_) => Taken,
+            None if versions.iter().filter(|s| s.name == v.name).count() != seen => Stale,
+            None => {
+                versions.push(v.clone());
+                Added
+            }
+        };
+        ready(Ok(put))
+    }
+
+    fn package_versions(
+        &self,
+        name: &str,
+    ) -> impl Future<Output = Result<Vec<crate::PackageVersion>, StoreError>> + Send {
+        let versions = self.package_versions.lock().unwrap_or_else(PoisonError::into_inner);
+        ready(Ok(versions.iter().filter(|v| v.name == name).cloned().collect()))
     }
 }
 

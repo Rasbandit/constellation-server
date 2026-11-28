@@ -251,11 +251,11 @@ fn failed(why: impl core::fmt::Display) -> Response {
 async fn blocking<T: Send + 'static>(
     a: &PasswordAuth,
     f: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, Response> {
+) -> Result<T, Box<Response>> {
     let Ok(permit) = Arc::clone(&a.hashing).try_acquire_owned() else {
         let mut res = StatusCode::SERVICE_UNAVAILABLE.into_response();
         res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(1));
-        return Err(res);
+        return Err(Box::new(res));
     };
     // The permit moves into the job: it frees when the hash ends, not when the request does (a
     // client that disconnects mid-hash must not free its slot while argon2 still runs).
@@ -265,7 +265,7 @@ async fn blocking<T: Send + 'static>(
         done
     })
     .await
-    .map_err(failed)
+    .map_err(|e| Box::new(failed(e)))
 }
 
 /// The account's name as the page shows it (never the subject's provider prefix, never a hash).
@@ -310,7 +310,7 @@ async fn signup(State(a): State<Arc<PasswordAuth>>, req: Request) -> Response {
     let hash = match blocking(&a, move || hash_password(&c.password)).await {
         Ok(Ok(hash)) => hash,
         Ok(Err(e)) => return failed(e),
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match a.db.user_create(&name, &hash).await {
         Ok(true) => {}
@@ -349,7 +349,7 @@ async fn login(State(a): State<Arc<PasswordAuth>>, req: Request) -> Response {
     let hash = stored.unwrap_or_else(|| dummy_hash().to_owned());
     let right = match blocking(&a, move || verify_password(&hash, &c.password)).await {
         Ok(right) => right,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     if !(known && right) {
         a.login_fails.charge(ip, 1, Instant::now());

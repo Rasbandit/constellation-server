@@ -205,6 +205,10 @@ pub struct Limits {
     /// generation slot (`gen_concurrency`) in the same line as players, so a player is behind
     /// at most this many; at most `gen_concurrency` (design value).
     pub catalogue_check_concurrency: usize,
+    /// Times a package publish reads the name's versions and checks its ids against them
+    /// when another version was published in between (design value: each retry follows a
+    /// publish that succeeded, so more than a few in a row means a flood).
+    pub package_publish_tries: usize,
     /// Manifest checks (a child process each) running at once; more are refused as busy.
     pub manifest_check_concurrency: usize,
     /// Address-space cap of a fill or manifest check child process, bytes (design value).
@@ -398,6 +402,7 @@ impl Limits {
         catalogue_note_max_bytes: 4000,
         catalogue_check_seeds: 20,
         catalogue_check_concurrency: 1,
+        package_publish_tries: 3,
         manifest_check_concurrency: 2,
         fill_memory_bytes: 1024 * 1024 * 1024,
         fill_cpu_secs: 120,
@@ -1077,6 +1082,7 @@ mod tests {
         assert_eq!((l.session_ttl_secs, l.login_fail_burst), (1_209_600, 5));
         assert!(l.signup_open, "sign-up is open unless the operator closes it");
         assert_eq!((l.apworld_max_unpacked_bytes, l.apworld_max_entries), (256 << 20, 20_000));
+        assert_eq!(l.package_publish_tries, 3);
         assert_eq!((l.inspect_timeout_ms, l.gen_timeout_ms), (30_000, 900_000));
         assert_eq!((l.gen_memory_bytes, l.gen_error_max_bytes), (4 << 30, 16 * 1024));
         assert_eq!(l.gen_stdout_max_bytes, (64 << 20) + (1 << 20));

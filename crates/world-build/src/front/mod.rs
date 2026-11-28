@@ -42,7 +42,7 @@ pub trait Files {
 }
 
 /// A path the front end may open: relative, inside the folder, plain characters only.
-pub(crate) fn safe(path: &str) -> bool {
+pub fn safe(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
         && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..")

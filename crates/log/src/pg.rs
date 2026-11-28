@@ -1746,6 +1746,121 @@ impl VersionRow {
     }
 }
 
+/// A published package version's row (migration 0012).
+#[derive(sqlx::FromRow)]
+struct PackageRow {
+    name: String,
+    version: String,
+    owner: String,
+    manifest: Vec<u8>,
+    sums: Vec<u8>,
+}
+
+impl PackageRow {
+    fn version(self) -> Result<crate::PackageVersion, StoreError> {
+        let bad = |what: &str| StoreError::Corrupt(format!("a package version has a bad {what}"));
+        Ok(crate::PackageVersion {
+            name: self.name,
+            version: self.version,
+            owner: self.owner,
+            manifest: self.manifest.try_into().map_err(|_| bad("manifest id"))?,
+            sums: self.sums.try_into().map_err(|_| bad("sums"))?,
+        })
+    }
+}
+
+impl crate::PackageStore for PgLogStore {
+    async fn package_put(
+        &self,
+        v: &crate::PackageVersion,
+        seen: usize,
+    ) -> Result<crate::PackagePut, StoreError> {
+        use crate::PackagePut::{Added, NotOwner, Same, Stale, Taken};
+        let v = v.clone();
+        let seen = i64::try_from(seen).unwrap_or(i64::MAX);
+        self.isolated(move |c| {
+            Box::pin(async move {
+                let e = |e: sqlx::Error| db::<StoreError>(&e);
+                // The name is claimed, then locked, in the one transaction: publishes of one
+                // name take turns, so the count read under the lock is the one the insert lands
+                // on (READ COMMITTED: each statement after the lock reads afresh), and a
+                // failure claims nothing.
+                let mut tx = c.begin().await.map_err(e)?;
+                sqlx::query(
+                    "INSERT INTO world_packages (name, owner) VALUES ($1, $2) \
+                     ON CONFLICT (name) DO NOTHING",
+                )
+                .bind(&v.name)
+                .bind(&v.owner)
+                .execute(&mut *tx)
+                .await
+                .map_err(e)?;
+                let owner: String = sqlx::query_scalar(
+                    "SELECT owner FROM world_packages WHERE name = $1 FOR UPDATE",
+                )
+                .bind(&v.name)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(e)?;
+                if owner != v.owner {
+                    return Ok(NotOwner);
+                }
+                let (stored, count): (Option<Vec<u8>>, i64) = sqlx::query_as(
+                    "SELECT (SELECT sums FROM world_package_versions \
+                       WHERE name = $1 AND version = $2), \
+                     (SELECT count(*) FROM world_package_versions WHERE name = $1)",
+                )
+                .bind(&v.name)
+                .bind(&v.version)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(e)?;
+                let put = match stored {
+                    Some(sums) if sums == v.sums.as_slice() => Same,
+                    Some(_) => Taken,
+                    None if count != seen => Stale,
+                    None => {
+                        sqlx::query(
+                            "INSERT INTO world_package_versions \
+                             (name, version, owner, manifest, sums) VALUES ($1, $2, $3, $4, $5)",
+                        )
+                        .bind(&v.name)
+                        .bind(&v.version)
+                        .bind(&v.owner)
+                        .bind(v.manifest.as_slice())
+                        .bind(v.sums.as_slice())
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(e)?;
+                        Added
+                    }
+                };
+                tx.commit().await.map_err(e)?;
+                Ok(put)
+            })
+        })
+        .await
+    }
+
+    async fn package_versions(&self, name: &str) -> Result<Vec<crate::PackageVersion>, StoreError> {
+        let name = name.to_owned();
+        let rows: Vec<PackageRow> = self
+            .isolated(move |c| {
+                Box::pin(async move {
+                    sqlx::query_as(
+                        "SELECT name, version, owner, manifest, sums FROM world_package_versions                          WHERE name = $1 ORDER BY seq",
+                    )
+                    .bind(&name)
+                    .fetch_all(&mut *c)
+                    .await
+                    .map_err(|e| db::<StoreError>(&e))
+                })
+            })
+            .await?;
+        rows.into_iter().map(PackageRow::version).collect()
+    }
+}
+
 impl crate::CatalogueStore for PgLogStore {
     async fn game_create(&self, game: &crate::Game) -> Result<bool, StoreError> {
         let (key, game) = (crate::game_key(&game.name), game.clone());

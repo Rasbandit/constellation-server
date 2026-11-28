@@ -405,9 +405,11 @@ name = "e2e"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "rando-limits",
  "seed-bundle",
  "serde_json",
  "tokio",
+ "world-build",
  "yawc",
 ]
 
@@ -1612,6 +1614,7 @@ dependencies = [
  "data-fill",
  "e2e",
  "edge-compat",
+ "flate2",
  "futures-util",
  "getrandom 0.4.3",
  "httpdate",
@@ -1630,7 +1633,9 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "world-build",
  "yawc",
+ "zip",
 ]
 
 [[package]]

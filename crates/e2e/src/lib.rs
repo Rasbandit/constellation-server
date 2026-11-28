@@ -407,6 +407,120 @@ impl Client {
     }
 }
 
+/// The example world Tidewell Isle (`crates/world-build/tests/fixtures/tidewell`) packed as
+/// `rando pack` packs it, from a copy in a fresh folder named for `tag` (with the `LICENSE` its
+/// `LicenseRef-` license needs), and the JSON player file of `player` at its defaults.
+///
+/// # Errors
+/// When the copy or the pack fails.
+pub fn tidewell_package(tag: &str, player: &str) -> Res<(Vec<u8>, Value)> {
+    tidewell_package_with(tag, player, &|_| {})
+}
+
+/// [`tidewell_package`] with `edit` run on the copied folder before it is packed.
+///
+/// # Errors
+/// As [`tidewell_package`].
+pub fn tidewell_package_with(
+    tag: &str,
+    player: &str,
+    edit: &dyn Fn(&Path),
+) -> Res<(Vec<u8>, Value)> {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../world-build/tests/fixtures/tidewell");
+    let to = std::env::temp_dir().join(format!("tidewell-{tag}-{}", std::process::id()));
+    drop(std::fs::remove_dir_all(&to));
+    copy_dir(&from, &to).map_err(|e| format!("copying tidewell: {e}"))?;
+    std::fs::write(to.join("LICENSE"), "PolyForm Strict 1.0.0, for the tests.\n")
+        .map_err(|e| e.to_string())?;
+    edit(&to);
+    let dir = world_build::front::Dir(to.clone());
+    let packed = world_build::pack::pack(&dir, true, &rando_limits::Limits::DESIGN)
+        .map_err(|e| e.join("\n"))?;
+    let opts = world_build::front::Options::default();
+    let built = world_build::build(&dir, &opts).map_err(|e| format!("{e:?}"))?;
+    let mut file = built.instance_json(&std::collections::HashMap::new())?;
+    file["name"] = Value::from(player);
+    file["game"] = built.manifest["game"].clone();
+    drop(std::fs::remove_dir_all(&to));
+    Ok((packed.bytes, file))
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()))?;
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The session cookie of one test account on the server at `addr`, signed up on first use.
+///
+/// # Panics
+/// When sign-up fails.
+pub async fn session(addr: SocketAddr) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    static COOKIES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    let addr = addr.to_string();
+    let known = COOKIES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|(a, _)| *a == addr)
+        .map(|(_, c)| c.clone());
+    if let Some(c) = known {
+        return c;
+    }
+    let body = br#"{"username":"tester","password":"a long enough password"}"#;
+    let (mut s, mut raw) = (TcpStream::connect(&addr).await.unwrap(), Vec::new());
+    let head = format!(
+        "POST /api/signup HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(body).await.unwrap();
+    s.read_to_end(&mut raw).await.unwrap();
+    let text = String::from_utf8(raw).unwrap();
+    assert!(text.starts_with("HTTP/1.1 201"), "{text}");
+    let line = text.lines().find(|l| l.to_lowercase().starts_with("set-cookie:")).unwrap();
+    let cookie = line.split_once(':').unwrap().1.trim().split(';').next().unwrap().to_owned();
+    COOKIES.lock().unwrap_or_else(PoisonError::into_inner).push((addr, cookie.clone()));
+    cookie
+}
+
+/// One HTTP/1.1 request to `addr` on its own connection: the status and the body as JSON (or
+/// as a JSON string when it is not JSON).
+///
+/// # Panics
+/// When the connection fails or the reply is not HTTP.
+pub async fn request(
+    addr: &str,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: &[u8],
+) -> (u16, Value) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = TcpStream::connect(&addr).await.unwrap();
+    let auth = cookie.map(|c| format!("Cookie: {c}\r\n")).unwrap_or_default();
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(body).await.unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).await.unwrap();
+    let text = String::from_utf8(raw).unwrap();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, serde_json::from_str(body).unwrap_or_else(|_| Value::from(body)))
+}
+
 /// The fixture's locations in `from`'s world whose item goes to `to`, as (location, item,
 /// flags), in fixture order.
 ///

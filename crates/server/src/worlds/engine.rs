@@ -50,7 +50,7 @@ impl Worlds {
                 let (job, input) = (job.to_owned(), input.to_vec());
                 self.ran.lock().unwrap_or_else(PoisonError::into_inner).push(job.clone());
                 tokio::task::spawn_blocking(move || {
-                    data_fill::job::run(&job, &input).map_err(Failure::Refused)
+                    crate::sandbox::job(&job, &input).map_err(Failure::Refused)
                 })
                 .await
                 .unwrap_or_else(|e| Err(Failure::Broken(e.to_string())))
@@ -69,7 +69,10 @@ pub(super) async fn put_manifest(
 
 /// Check `manifest` in a capped child process (the same engine that will fill it) and keep what
 /// the check compiled: the found record and the prepared world's file (`data_fill::prepared`).
-async fn prepare_manifest(w: &Worlds, manifest: &[u8]) -> Result<(Value, Vec<u8>), Failure> {
+pub(super) async fn prepare_manifest(
+    w: &Worlds,
+    manifest: &[u8],
+) -> Result<(Value, Vec<u8>), Failure> {
     let timeout = Duration::from_millis(w.limits.inspect_timeout_ms);
     let out = w.run_job("prepare", manifest, timeout).await?;
     let (found, file) = data_fill::job::unframe(&out).map_err(Failure::Broken)?;
@@ -161,7 +164,21 @@ pub(super) async fn create_data_only_world(
     if req.get("apworlds").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
         return Err(bad("a manifest world takes no legacy world files".to_owned()));
     }
-    let manifest_id = req["manifest"].as_str().filter(|i| valid_id(i));
+    // A published package pins its name and version, and the manifest they published.
+    let package = match (req.get("package"), req.get("manifest")) {
+        (Some(_), Some(_)) => return Err(bad("name a package or a manifest, not both".to_owned())),
+        (Some(p), None) => {
+            let name = p.as_str().ok_or_else(|| bad("package: a name".to_owned()))?;
+            let version =
+                req["version"].as_str().ok_or_else(|| bad("version: needed".to_owned()))?;
+            Some((name, version, package_manifest(w, name, version).await?))
+        }
+        (None, _) => None,
+    };
+    let manifest_id = match &package {
+        Some((_, _, id)) => Some(id.as_str()),
+        None => req["manifest"].as_str().filter(|i| valid_id(i)),
+    };
     let manifest_id = manifest_id.ok_or_else(|| bad("manifest: bad id".to_owned()))?;
     let manifest = w.manifests.record(manifest_id).await.map_err(store_error)?;
     let manifest = manifest.ok_or_else(|| bad(format!("manifest: no upload {manifest_id}")))?;
@@ -184,6 +201,10 @@ pub(super) async fn create_data_only_world(
         "id": id, "status": "queued", "engine": ENGINE_DATA_ONLY,
         "manifest": manifest_id, "yamls": yaml_ids,
     });
+    if let Some((name, version, _)) = package {
+        status["package"] = json!(name);
+        status["version"] = json!(version);
+    }
     with_owner(&mut status, owner);
     queue(w, status, slot).await
 }

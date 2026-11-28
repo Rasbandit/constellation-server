@@ -482,3 +482,24 @@ fn the_settings_schema_keeps_option_scope_and_label() {
     // Without `rando.toml` there is no name or version to put in it.
     assert!(ok(&mem(&[("world.rando", WORLD)])).settings_schema().is_err());
 }
+
+/// The server's rebuild (doc 19 section 5.3): a package's own `source/` and `assets/`, in
+/// memory, build to the same entries, byte for byte. A folder path that is both a source file
+/// and an asset with other bytes is refused, as no folder could hold it.
+#[test]
+fn a_package_rebuilds_from_its_own_entries_to_the_same_entries() {
+    use world_build::pack::{Unpacked, layout};
+    let root = packable("rebuild");
+    let l = rando_limits::Limits::DESIGN;
+    let packed = layout(&world_build::front::Dir(root.clone()), true, &l)
+        .unwrap_or_else(|e| panic!("{e:#?}"));
+    let unpacked = Unpacked::from_entries(&packed.entries).unwrap();
+    let again = layout(&unpacked, true, &l).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(again.entries, packed.entries);
+    assert_eq!(again.file_name, packed.file_name);
+    let mut both = packed.entries.clone();
+    both.insert("assets/more.rando".into(), b"other".to_vec());
+    let e = Unpacked::from_entries(&both).unwrap_err();
+    assert!(e.contains("more.rando"), "{e}");
+    std::fs::remove_dir_all(&root).unwrap();
+}

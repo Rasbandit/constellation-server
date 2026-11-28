@@ -13,7 +13,10 @@ categories.workspace = true
 
 [dependencies]
 futures-util.workspace = true
+rando-limits = { path = "../rando-limits" }
 seed-bundle = { path = "../seed-bundle" }
+# `rando pack` on an example world, for the package upload scenarios.
+world-build = { path = "../world-build" }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["rt", "time", "net", "io-util", "macros"] }
 yawc.workspace = true

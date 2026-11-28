@@ -928,6 +928,63 @@ pub(crate) fn failed_status(status: &str, error: &str) -> String {
     v.to_string()
 }
 
+/// One published version of a world package (doc 19 section 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageVersion {
+    /// The world's name (its game key, lowercase by the build's rule).
+    pub name: String,
+    /// Its Semantic Versioning version.
+    pub version: String,
+    /// The account that published it; a name belongs to the account that first published it.
+    pub owner: String,
+    /// Its manifest in the manifest store.
+    pub manifest: BlobKey,
+    /// The SHA-256 of its `sha256.txt`, which covers every other entry.
+    pub sums: BlobKey,
+}
+
+/// What publishing a package version did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackagePut {
+    /// Stored.
+    Added,
+    /// That version is stored with the same `sha256.txt`: a retry, nothing stored.
+    Same,
+    /// That version is stored with other content; versions are immutable and reserved forever.
+    Taken,
+    /// The name belongs to another account.
+    NotOwner,
+    /// The name's versions are no longer the `seen` the caller checked against: another
+    /// version was published since. Nothing is stored; read them again and check again.
+    Stale,
+}
+
+/// Published world packages: each name's owner and its versions, which are never changed or
+/// removed here (doc 19 section 6).
+pub trait PackageStore: Send + Sync + 'static {
+    /// Publish `v`, checked against the `seen` versions the name had when the caller checked
+    /// it (its ids against theirs): in one step under the name's lock, the name goes to
+    /// `v.owner` when it is new, then the version is added unless it is taken, or the name now
+    /// has another number of versions than `seen` ([`PackagePut::Stale`]).
+    ///
+    /// # Errors
+    /// The store failing.
+    fn package_put(
+        &self,
+        v: &PackageVersion,
+        seen: usize,
+    ) -> impl Future<Output = Result<PackagePut, StoreError>> + Send;
+
+    /// Every published version of `name`, in publish order.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn package_versions(
+        &self,
+        name: &str,
+    ) -> impl Future<Output = Result<Vec<PackageVersion>, StoreError>> + Send;
+}
+
 /// The SHA-256 of `bytes`: the key [`BlobStore::put`] takes. The same function as the seed
 /// format's package keys, so a package file's key and its blob key are one.
 pub use rando_content_key::key_of as blob_key;

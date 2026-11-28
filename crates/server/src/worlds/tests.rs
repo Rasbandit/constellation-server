@@ -1310,6 +1310,8 @@ const ROUTES: &[(&str, &[&str], Class)] = &[
     ("/api/apworlds", &["GET", "PUT"], Class::Global),
     ("/api/yamls", &["GET", "PUT"], Class::Global),
     ("/api/manifests", &["GET", "PUT"], Class::Global),
+    // An upload; a name's owner is held by `a_package_version_is_published_once_by_its_owner_and_keeps_its_ids`.
+    ("/api/packages", &["PUT"], Class::Global),
     ("/api/rooms", &["GET"], Class::Own),
     ("/api/worlds", &["POST"], Class::Own),
     ("/api/worlds/{id}", &["GET"], Class::Scoped),
@@ -1841,7 +1843,7 @@ async fn a_room_stream_fails_closed_on_an_error_a_gone_session_or_a_hang() {
     assert!(!still_allowed(&w, &HeaderMap::new(), &good).await, "no session is a no");
     let every = Duration::from_millis(20);
     let five = Duration::from_secs(5);
-    tokio::time::timeout(five, until_lost(every, || std::future::pending::<bool>()))
+    tokio::time::timeout(five, until_lost(every, std::future::pending::<bool>))
         .await
         .expect("a check that hangs ends the stream");
     let keeps =
@@ -2048,4 +2050,141 @@ mod pg {
         let failed = read_status(&later, &id('b')).await.unwrap();
         assert_eq!(failed["status"], "failed", "{failed}");
     }
+}
+
+/// Tidewell repacked from a folder `edit` changed.
+fn tidewell_with(tag: &str, edit: &dyn Fn(&Path)) -> Vec<u8> {
+    e2e::tidewell_package_with(tag, "Ann", edit).unwrap().0
+}
+
+fn retoml(dir: &Path, from: &str, to: &str) {
+    let t = std::fs::read_to_string(dir.join("rando.toml")).unwrap();
+    std::fs::write(dir.join("rando.toml"), t.replace(from, to)).unwrap();
+}
+
+/// The version rules of doc 19 section 6 over `PUT /api/packages`: a package is published
+/// under its name and version, a retry of the same content is answered as stored, other
+/// content under that version is refused, another account may not publish the name, and a
+/// later version that renumbers a published id is refused. A refused package stores nothing.
+/// Fails without the route's version checks.
+#[tokio::test]
+async fn a_package_version_is_published_once_by_its_owner_and_keeps_its_ids() {
+    let root = temp("package-versions");
+    let w = hosting(&root).await;
+    let (zip, _) = e2e::tidewell_package("versions", "Ann").unwrap();
+    let r = upload_package(&w, "me", &zip).await.unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let rec = json_of(r).await;
+    assert_eq!(
+        (rec["name"].as_str(), rec["version"].as_str()),
+        (Some("tidewell_isle"), Some("1.0.0"))
+    );
+    let manifest = rec["manifest"].as_str().unwrap().to_owned();
+    assert!(w.manifests.record(&manifest).await.unwrap().is_some(), "the manifest is stored");
+    let again = upload_package(&w, "me", &zip).await.unwrap();
+    assert_eq!((again.status(), json_of(again).await), (StatusCode::OK, rec.clone()));
+    assert_eq!(upload_package(&w, "bo", &zip).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    let edited = tidewell_with("versions-b", &|d| retoml(d, "the minimal", "a minimal"));
+    let e = upload_package(&w, "me", &edited).await.unwrap_err();
+    assert_eq!(e.0, StatusCode::CONFLICT, "{}", e.1);
+    assert!(e.1.contains("version 1.0.0 is already published; raise the version"), "{}", e.1);
+    // 1.1.0 with two location ids swapped in its lock.
+    let renumbered = tidewell_with("versions-c", &|d| {
+        retoml(d, "1.0.0", "1.1.0");
+        let lock = std::fs::read_to_string(d.join("rando.lock")).unwrap();
+        let lock = lock
+            .replace("\"bollard\":{\"id\":1,", "\"bollard\":{\"id\":X,")
+            .replace("\"cobweb_corner\":{\"id\":10,", "\"cobweb_corner\":{\"id\":1,")
+            .replace("\"bollard\":{\"id\":X,", "\"bollard\":{\"id\":10,");
+        std::fs::write(d.join("rando.lock"), lock).unwrap();
+    });
+    let e = upload_package(&w, "me", &renumbered).await.unwrap_err();
+    assert_eq!(e.0, StatusCode::UNPROCESSABLE_ENTITY, "{}", e.1);
+    assert!(e.1.contains("published in version 1.0.0, changed"), "{}", e.1);
+    let next = tidewell_with("versions-d", &|d| retoml(d, "1.0.0", "1.1.0"));
+    let r = upload_package(&w, "me", &next).await.unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let versions = w.store.package_versions("tidewell_isle").await.unwrap();
+    let listed: Vec<&str> = versions.iter().map(|v| v.version.as_str()).collect();
+    assert_eq!(listed, ["1.0.0", "1.1.0"]);
+}
+
+/// A room made from a published package and version: the world pins both and the manifest
+/// they published, and the engine generates it. Fails without the `package` request.
+#[tokio::test]
+async fn a_room_is_generated_from_a_published_package() {
+    let root = temp("package-room");
+    let w = hosting(&root).await;
+    let (zip, player) = e2e::tidewell_package("room", "Ann").unwrap();
+    let rec = json_of(upload_package(&w, "me", &zip).await.unwrap()).await;
+    let game = player["game"].as_str().unwrap().to_owned();
+    let y = player_yaml(&w, "Ann", &game, &player).await;
+    let ask = |version: &str| {
+        json!({"package": "tidewell_isle", "version": version, "yamls": [y["id"]]}).to_string()
+    };
+    let e = create_world(State(Arc::clone(&w)), me(), Bytes::from(ask("9.9.9"))).await;
+    assert_eq!(e.unwrap_err().0, StatusCode::BAD_REQUEST);
+    let queued = create_world(State(Arc::clone(&w)), me(), Bytes::from(ask("1.0.0"))).await;
+    let id = json_of(queued.unwrap()).await["id"].as_str().unwrap().to_owned();
+    let mut status = read_status(&w, &id).await.unwrap();
+    for _ in 0..600 {
+        status = read_status(&w, &id).await.unwrap();
+        if status["status"] != "queued" && status["status"] != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(status["status"], "done", "{status}");
+    assert_eq!(
+        (&status["package"], &status["version"]),
+        (&json!("tidewell_isle"), &json!("1.0.0"))
+    );
+    assert_eq!(status["manifest"], rec["manifest"]);
+}
+
+/// A refused upload publishes nothing (doc 19 section 6): no version row, whatever refused it
+/// (the name another account's, a version renumbering an id). Fails if any refusal path
+/// records the version.
+#[tokio::test]
+async fn a_refused_upload_publishes_nothing() {
+    let root = temp("package-refused");
+    let w = hosting(&root).await;
+    let versions = |w: Arc<Worlds>| async move {
+        let v = w.store.package_versions("tidewell_isle").await.unwrap();
+        v.into_iter().map(|v| (v.owner, v.version)).collect::<Vec<_>>()
+    };
+    let (zip, _) = e2e::tidewell_package("refused", "Ann").unwrap();
+    assert_eq!(upload_package(&w, "bo", &zip).await.unwrap().status(), StatusCode::CREATED);
+    let next = tidewell_with("refused-b", &|d| retoml(d, "1.0.0", "1.1.0"));
+    assert_eq!(upload_package(&w, "me", &next).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    let renumbered = tidewell_with("refused-c", &|d| {
+        retoml(d, "1.0.0", "1.2.0");
+        let lock = std::fs::read_to_string(d.join("rando.lock")).unwrap();
+        let lock = lock.replace("\"bollard\":{\"id\":1,", "\"bollard\":{\"id\":99,");
+        std::fs::write(d.join("rando.lock"), lock).unwrap();
+    });
+    let e = upload_package(&w, "bo", &renumbered).await.unwrap_err();
+    assert_eq!(e.0, StatusCode::UNPROCESSABLE_ENTITY, "{}", e.1);
+    assert_eq!(versions(Arc::clone(&w)).await, [("bo".to_owned(), "1.0.0".to_owned())]);
+}
+
+/// A failure between the two writes (the manifest stored, the version not recorded: a crash,
+/// a restart, a store error) leaves the name usable: the next publish of that version, or of
+/// another, goes through, and its manifest is the one stored.
+#[tokio::test]
+async fn a_failure_between_the_manifest_and_the_version_leaves_the_name_usable() {
+    let root = temp("package-crash");
+    let w = hosting(&root).await;
+    let (zip, _) = e2e::tidewell_package("crash", "Ann").unwrap();
+    // The first write of an upload that stopped before its version was recorded.
+    let entries = crate::worlds::package::tests_unzip(&zip);
+    let manifest = &entries["manifest.json"];
+    let found = json!({"game": "tidewell_isle", "items": 0, "locations": 0});
+    w.manifests.put("tidewell_isle-1.0.0.randopack", manifest, &found).await.unwrap();
+    assert_eq!(w.store.package_versions("tidewell_isle").await.unwrap(), []);
+    let r = upload_package(&w, "me", &zip).await.unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    assert_eq!(json_of(r).await["manifest"], json!(hex(&log::blob_key(manifest))));
+    let next = tidewell_with("crash-b", &|d| retoml(d, "1.0.0", "1.1.0"));
+    assert_eq!(upload_package(&w, "me", &next).await.unwrap().status(), StatusCode::CREATED);
 }

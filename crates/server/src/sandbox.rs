@@ -300,8 +300,20 @@ pub fn fill_job(job: &str) -> Result<(), String> {
     }
     let mut input = Vec::new();
     std::io::stdin().read_to_end(&mut input).map_err(|e| e.to_string())?;
-    let out = data_fill::job::run(job, &input)?;
+    let out = self::job(job, &input)?;
     std::io::stdout().write_all(&out).map_err(|e| e.to_string())
+}
+
+/// Run job `job` on `input`: the engine's jobs (`data_fill::job::run`) and the package check
+/// (`worlds::package`), the one list of the jobs a child process takes.
+///
+/// # Errors
+/// What the job refuses, or a job that is not one.
+pub(crate) fn job(job: &str, input: &[u8]) -> Result<Vec<u8>, String> {
+    if job == crate::worlds::package::JOB {
+        return crate::worlds::package::job(input);
+    }
+    data_fill::job::run(job, input)
 }
 
 /// Run `argv` (program first) with `input` on its stdin, and return its stdout (at most
