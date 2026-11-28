@@ -17,6 +17,80 @@ use crate::meta::{FILE, Meta};
 /// The package's file extension (a working name, doc 19 section 3).
 pub const EXT: &str = "randopack";
 
+/// Where a package's files come from: a world folder, or a package's own entries (the
+/// server's rebuild, doc 19 section 5.3).
+pub trait Folder: Files {
+    /// The bytes of `path` (relative to the world folder), at most `max`: `None` when it does
+    /// not exist.
+    fn read_bytes(&self, path: &str, max: usize) -> Option<Result<Vec<u8>, String>>;
+    /// The folder as an error message names it.
+    fn shown(&self) -> String;
+}
+
+impl Folder for Dir {
+    fn read_bytes(&self, path: &str, max: usize) -> Option<Result<Vec<u8>, String>> {
+        Dir::read_bytes(self, path, max)
+    }
+
+    fn shown(&self) -> String {
+        self.0.display().to_string()
+    }
+}
+
+/// A package's `source/` and `assets/` in memory, at their paths in the world folder.
+#[derive(Debug, Clone, Default)]
+pub struct Unpacked(pub BTreeMap<String, Vec<u8>>);
+
+impl Unpacked {
+    /// The world folder a package's entries came from.
+    ///
+    /// # Errors
+    /// A folder path that is both a source file and an asset, with other bytes.
+    pub fn from_entries(entries: &BTreeMap<String, Vec<u8>>) -> Result<Self, String> {
+        let mut out = BTreeMap::new();
+        let inner = entries.iter().filter_map(|(p, b)| {
+            p.strip_prefix("source/").or_else(|| p.strip_prefix("assets/")).map(|p| (p, b))
+        });
+        for (path, bytes) in inner {
+            if out.insert(path.to_owned(), bytes.clone()).is_some_and(|was| was != *bytes) {
+                return Err(format!("{path} is in both source/ and assets/ with other bytes"));
+            }
+        }
+        Ok(Self(out))
+    }
+}
+
+impl Files for Unpacked {
+    fn read(&self, path: &str) -> Option<Result<String, String>> {
+        Some(
+            self.read_bytes(path, rando_limits::WORLD_SOURCE_MAX_BYTES)?
+                .and_then(|b| String::from_utf8(b).map_err(|e| format!("{path}: {e}"))),
+        )
+    }
+}
+
+impl Folder for Unpacked {
+    fn read_bytes(&self, path: &str, max: usize) -> Option<Result<Vec<u8>, String>> {
+        let b = self.0.get(path)?;
+        Some(if b.len() > max { Err(format!("{path} is over {max} bytes")) } else { Ok(b.clone()) })
+    }
+
+    fn shown(&self) -> String {
+        "the package".to_owned()
+    }
+}
+
+/// A package's entries, before they are zipped.
+#[derive(Debug, Clone)]
+pub struct Layout {
+    /// `<name>-<version>.randopack`.
+    pub file_name: String,
+    /// Path to bytes, `sha256.txt` included.
+    pub entries: BTreeMap<String, Vec<u8>>,
+    /// The lock after this build, its ids marked published.
+    pub lock: String,
+}
+
 /// A package made in memory.
 #[derive(Debug, Clone)]
 pub struct Packed {
@@ -63,14 +137,36 @@ fn text(b: &[u8]) -> bool {
 ///
 /// # Errors
 /// Every reason it was refused, one line each, printed as `rando check` prints them.
-pub fn pack(dir: &Dir, source: bool, l: &rando_limits::Limits) -> Result<Packed, Vec<String>> {
+pub fn pack(
+    dir: &dyn Folder,
+    source: bool,
+    l: &rando_limits::Limits,
+) -> Result<Packed, Vec<String>> {
+    let Layout { file_name, entries, lock } = layout(dir, source, l)?;
+    let bytes = zip(&entries).map_err(|e| vec![format!("error: writing the package: {e}")])?;
+    if bytes.len() > l.package_max_bytes {
+        return Err(vec![format!("error: the package is over {} bytes", l.package_max_bytes)]);
+    }
+    Ok(Packed { file_name, bytes, lock })
+}
+
+/// The entries [`pack`] zips: the world in `dir` built with the publish rules, and its source
+/// when `source`. The server's rebuild calls it on a package's [`Unpacked`] entries.
+///
+/// # Errors
+/// As [`pack`].
+pub fn layout(
+    dir: &dyn Folder,
+    source: bool,
+    l: &rando_limits::Limits,
+) -> Result<Layout, Vec<String>> {
     if dir.read(FILE).is_none() {
         return Err(vec![format!(
             "rando pack requires a {FILE} in {}; see design doc 19 section 2",
-            dir.0.display()
+            dir.shown()
         )]);
     }
-    let files = Recording { inner: dir, read: RefCell::new(BTreeMap::new()) };
+    let files = Recording { inner: dir as &dyn Files, read: RefCell::new(BTreeMap::new()) };
     let opts = Options { publish: true, ..Options::default() };
     let built = crate::build(&files, &opts)
         .map_err(|e| e.iter().map(|e| format!("error: {e}")).collect::<Vec<_>>())?;
@@ -129,17 +225,13 @@ pub fn pack(dir: &Dir, source: bool, l: &rando_limits::Limits) -> Result<Packed,
     if !errs.is_empty() {
         return Err(errs.into_iter().map(|e| format!("error: {e}")).collect());
     }
-    let bytes = zip(&entries).map_err(|e| vec![format!("error: writing the package: {e}")])?;
-    if bytes.len() > l.package_max_bytes {
-        return Err(vec![format!("error: the package is over {} bytes", l.package_max_bytes)]);
-    }
-    Ok(Packed { file_name: format!("{}-{}.{EXT}", meta.name, meta.version), bytes, lock })
+    Ok(Layout { file_name: format!("{}-{}.{EXT}", meta.name, meta.version), entries, lock })
 }
 
 /// The icon, the `[assets]` files and a `LICENSE` for a `LicenseRef-` license, each checked,
 /// into `assets/`; returns the `LICENSE` entry when there is one.
 fn assets(
-    dir: &Dir,
+    dir: &dyn Folder,
     meta: &Meta,
     l: &rando_limits::Limits,
     entries: &mut BTreeMap<String, Vec<u8>>,
