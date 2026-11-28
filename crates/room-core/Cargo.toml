@@ -11,6 +11,11 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+# Goes to the public repo with the SDK (D-145): may depend on, and read files of, public crates
+# only (tools/public-boundary/check.sh).
+[package.metadata.rando]
+public = true
+
 [features]
 # A room built from a v2 seed file (`seed` module). Off by default so the room stays no_std;
 # the server and the edge turn it on.
@@ -18,8 +23,8 @@ seed = ["dep:seed-bundle"]
 
 [dependencies]
 bits = { path = "../bits" }
-config = { path = "../config", default-features = false }
 proto = { path = "../proto" }
+rando-limits = { path = "../rando-limits" }
 seed-bundle = { path = "../seed-bundle", optional = true }
 serde.workspace = true
 serde_json.workspace = true

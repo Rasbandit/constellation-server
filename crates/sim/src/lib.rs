@@ -45,7 +45,10 @@ impl core::error::Error for SimFailure {}
 /// # Errors
 /// [`SimFailure`] naming the broken invariant.
 pub fn run_seed(seed: u64, limits: &Limits) -> Result<Stats, SimFailure> {
-    let limits = if seed % 2 == 1 { Limits { dedupe_window_secs: 50, ..*limits } } else { *limits };
+    let mut limits = *limits;
+    if seed % 2 == 1 {
+        limits.room.dedupe_window_secs = 50;
+    }
     let fail = |step, message| SimFailure { seed, step, message };
     let mut w = World::new(seed, limits).map_err(|m| fail(0, m))?;
     for step in 0..STEPS {

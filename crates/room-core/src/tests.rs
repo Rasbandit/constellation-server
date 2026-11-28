@@ -1,13 +1,12 @@
 // Hand-calculated expectations: the placement table below is the oracle for who receives what.
 use super::{CoreError, Ctx, Reply, RoomState, SlotCursor, apply, fold};
-use config::Limits;
 use proto::{Cid, Command, Event, EventKind, ItemSeq, Seq, SlotNo, Timestamp};
+use rando_limits::RoomLimits as Limits;
 use std::{collections::BTreeMap, vec, vec::Vec};
 
 const NO_EVENTS: [Event; 0] = [];
 
-const LIM: Limits =
-    Limits { conn_mem_bytes: 0, dedupe_window_secs: 100, sim_seeds: 0, ..Limits::DESIGN };
+const LIM: Limits = Limits { dedupe_window_secs: 100, ..Limits::DESIGN };
 
 /// Slots 1 and 2. Slot 1's location 10 -> slot 1 item 500, 11 -> slot 2 item 501, 12 -> slot 2
 /// item 502. Slot 2's location 10 (the same id in another world) -> slot 1 item 503.

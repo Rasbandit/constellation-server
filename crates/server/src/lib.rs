@@ -404,7 +404,7 @@ async fn start_room<S: LogStore>(
     };
     let tail = store.read_tail(room, from, usize::MAX).await.map_err(|e| format!("{e:?}"))?;
     let events = tail.len();
-    let mut state = room_core::fold(state, limits, tail).map_err(|e| e.to_string())?;
+    let mut state = room_core::fold(state, &limits.room, tail).map_err(|e| e.to_string())?;
     for c in store.read_cursors(room).await.map_err(|e| format!("{e:?}"))? {
         state.restore_applied(c.slot, c.applied).map_err(|e| e.to_string())?;
     }
