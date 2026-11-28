@@ -1,7 +1,7 @@
 //! The settings language (design doc 20): player and preset files (`.randoset`) parsed into a
 //! tree with spans ([`ast`]), checked against a world's settings schema ([`schema`],
 //! [`check`]), layered with presets into canonical JSON and the settings hash ([`canon`]),
-//! formatted ([`fmt`]) and edited by byte span ([`edit`]).
+//! formatted ([`fmt`]), edited by byte span ([`edit`]) and rolled for a seed ([`roll`]).
 //!
 //! `no_std` with `alloc`, no IO and no unsafe code (doc 20 section 8.1, doc 05 section 6), so
 //! the client SDK can embed it and it builds for WebAssembly. Files, worlds and presets come in
@@ -23,6 +23,7 @@ pub mod canon;
 pub mod check;
 pub mod edit;
 pub mod fmt;
+pub mod roll;
 pub mod schema;
 #[cfg(test)]
 mod testdata;

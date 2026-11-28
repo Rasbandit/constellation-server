@@ -10,15 +10,20 @@
 //!   and `rando.lock` back into `dir` (warning loudly when it had none); `--instance` also writes the per-seed instance at the
 //!   options' defaults.
 //! - `rando generate [dir] [--seed N] [--players N] [--option name=value ...] [--options file]
-//!   [-o out/] [--format text|json] [--check-seeds K]`: build in memory with the checks of
-//!   `build`, fill a room of N copies with the engine's fill and write `<world>-<seed>.seed` and
-//!   a spoiler log into `out/`; `--check-seeds K` fills K seeds instead and reports how it went.
+//!   [--settings FILE.randoset [--seat N]] [-o out/] [--format text|json] [--check-seeds K]`:
+//!   build in memory with the checks of `build`, fill a room of N copies with the engine's fill
+//!   and write `<world>-<seed>.seed` and a spoiler log into `out/`; `--check-seeds K` fills K
+//!   seeds instead and reports how it went. `--settings` takes the options from a settings file
+//!   instead, rolled from the seed per seat (player K is seat K; `--seat` names the seat of a
+//!   room of one), and writes what was drawn into the spoiler and the seed.
 //! - `rando pack [dir] [-o file] [--no-source]`: check and build with the rules of `build
 //!   --publish`, require `rando.toml`'s publish fields, and write `<name>-<version>.randopack`
 //!   (design doc 19), then `rando.lock` with its ids marked published.
 //! - `rando check FILE.randoset [--world PATH]` and `rando settings json FILE [--world PATH]`:
 //!   check a settings file against its world, layered with its presets; `json` also prints its
 //!   canonical JSON and, on the next line, its settings hash (design doc 20 section 8.2).
+//!   `rando settings roll FILE --seed N [--seat N] [--world PATH]` prints the file rolled for
+//!   that seat of that seed: every option resolved and every draw (section 2.10).
 //!   `rando fmt` formats `.randoset` files beside `.rando` ones.
 //! - `rando stamp FILE --tool "NAME VERSION" [--source PATH ...] [--expect TABLE>=N ...]`:
 //!   write or refresh the `generated` header of FILE (a generator's output in any language),
@@ -36,7 +41,7 @@ use world_build::{Error, build};
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: rando check|fmt|build|generate|pack [dir] [options], rando check FILE.randoset [--world PATH], rando settings json FILE [--world PATH], or rando stamp FILE --tool NAME [--source PATH] [--expect TABLE>=N]; see docs/world-build.md"
+        "usage: rando check|fmt|build|generate|pack [dir] [options], rando check FILE.randoset [--world PATH], rando settings json FILE [--world PATH], rando settings roll FILE --seed N [--seat N] [--world PATH], or rando stamp FILE --tool NAME [--source PATH] [--expect TABLE>=N]; see docs/world-build.md"
     );
     ExitCode::from(2)
 }
@@ -210,11 +215,21 @@ fn main() -> ExitCode {
     let settings_file = |a: Option<&String>| {
         a.is_some_and(|a| Path::new(a).extension().is_some_and(|x| x == settings_cmd::EXT))
     };
-    let json = verb == "settings" && args.get(1).is_some_and(|a| a == "json");
-    if json || (verb == "check" && settings_file(args.get(1))) {
-        let from = if json { 2 } else { 1 };
-        let Some((file, world)) = settings_cmd::args(&args[from..]) else { return usage() };
-        return settings_cmd::run(&file, world.as_deref(), json);
+    let sub = |s: &str| verb == "settings" && args.get(1).is_some_and(|a| a == s);
+    let (json, roll) = (sub("json"), sub("roll"));
+    if json || roll || (verb == "check" && settings_file(args.get(1))) {
+        let from = if json || roll { 2 } else { 1 };
+        return match settings_cmd::args(&args[from..], roll) {
+            Ok(Some((file, world, mode))) => {
+                let mode = if json { settings_cmd::Mode::Json } else { mode };
+                settings_cmd::run(&file, world.as_deref(), mode)
+            }
+            Ok(None) => usage(),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(2)
+            }
+        };
     }
     if verb == "generate" && !cfg!(feature = "engine") {
         eprintln!(
@@ -233,7 +248,8 @@ fn main() -> ExitCode {
     while let Some(a) = rest.next() {
         match a.as_str() {
             #[cfg(feature = "engine")]
-            "--seed" | "--players" | "--option" | "--options" | "--format" | "--check-seeds" => {
+            "--seed" | "--players" | "--option" | "--options" | "--format" | "--check-seeds"
+            | "--settings" | "--seat" => {
                 let Some(v) = rest.next() else { return usage() };
                 gen_flags = true;
                 if let Err(e) = g.set(a, v) {
@@ -311,7 +327,7 @@ fn main() -> ExitCode {
     }
     #[cfg(feature = "engine")]
     if verb == "generate" {
-        return generate(&built, &g, out.as_deref());
+        return generate(&built, &g, out.as_deref(), &dir);
     }
     let write = |p: &Path, text: &str| write_file(p, text.as_bytes());
     let mut steps = Vec::new();
@@ -392,6 +408,10 @@ struct Gen {
     options: Vec<(String, String)>,
     json: bool,
     check_seeds: Option<u64>,
+    /// `--settings FILE`: a settings file in place of `--option` and `--options`.
+    settings: Option<PathBuf>,
+    /// `--seat N`: the seat of a room of one, for `--settings`.
+    seat: Option<u32>,
 }
 
 #[cfg(feature = "engine")]
@@ -401,15 +421,9 @@ impl Gen {
             v.parse::<u64>().map_err(|_| format!("{what} takes a whole number, not `{v}`"))
         };
         match flag {
-            "--seed" => {
-                let n = Some(num("--seed")?).filter(|n| *n <= rando_limits::SEED_NUMBER_MAX);
-                self.seed = Some(n.ok_or_else(|| {
-                    format!(
-                        "--seed takes a whole number from 0 to {}",
-                        rando_limits::SEED_NUMBER_MAX
-                    )
-                })?);
-            }
+            "--seed" => self.seed = Some(settings_cmd::seed_number(v)?),
+            "--seat" => self.seat = Some(settings_cmd::seat_number(v)?),
+            "--settings" => self.settings = Some(PathBuf::from(v)),
             "--players" => {
                 let n = u32::try_from(num("--players")?).ok().filter(|n| {
                     *n >= 1
@@ -463,8 +477,30 @@ fn random_seed() -> u64 {
 }
 
 #[cfg(feature = "engine")]
-fn generate(built: &world_build::Built, g: &Gen, out: Option<&Path>) -> ExitCode {
-    use world_build::generate::{Generator, spoiler_text};
+fn generate(built: &world_build::Built, g: &Gen, out: Option<&Path>, dir: &Path) -> ExitCode {
+    use world_build::generate::{Ask, Generator, spoiler_text};
+    if g.settings.is_some() && !g.options.is_empty() {
+        eprintln!(
+            "error: --settings takes every option from the file; drop --option and --options"
+        );
+        return ExitCode::from(2);
+    }
+    if g.seat.is_some() && (g.settings.is_none() || g.players.is_some_and(|n| n > 1)) {
+        eprintln!(
+            "error: --seat names the seat of a room of one, with --settings; in a bigger room player K is seat K"
+        );
+        return ExitCode::from(2);
+    }
+    let settled = match &g.settings {
+        None => None,
+        Some(f) => match settings_cmd::for_world(f, built, dir) {
+            Ok(x) => Some(x),
+            Err(list) => {
+                list.iter().for_each(|e| eprintln!("error: {e}"));
+                return ExitCode::FAILURE;
+            }
+        },
+    };
     let mut options = std::collections::HashMap::new();
     for (k, v) in &g.options {
         match built.option_value(k, v) {
@@ -485,9 +521,15 @@ fn generate(built: &world_build::Built, g: &Gen, out: Option<&Path>) -> ExitCode
         }
     };
     let players = g.players.unwrap_or(1);
+    let ask = match &settled {
+        Some((schema, settled)) => {
+            Ask::Settings { settled, schema, seat: g.seat, limits: &rando_limits::Limits::DESIGN }
+        }
+        None => Ask::Options(&options),
+    };
     if let Some(count) = g.check_seeds {
         let from = g.seed.unwrap_or(1);
-        let c = match generator.check_seeds(&options, players, from, count) {
+        let c = match generator.check_seeds(ask, players, from, count) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("error: {e}");
@@ -521,7 +563,7 @@ fn generate(built: &world_build::Built, g: &Gen, out: Option<&Path>) -> ExitCode
         };
     }
     let seed = g.seed.unwrap_or_else(random_seed);
-    let made = match generator.run(&options, players, seed) {
+    let made = match generator.run(ask, players, seed) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("error: seed {seed}: {e}");

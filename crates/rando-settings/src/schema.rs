@@ -505,6 +505,25 @@ impl Schema {
         })
     }
 
+    /// The names `name` stands for in a list of `of`: itself, a group's members, or every item
+    /// or place for the built-in groups (doc 20 section 2.13). `None` for a name it does not
+    /// take; `early_places` and `later_places`, known only per seed, stand for no name here.
+    #[must_use]
+    pub fn members(&self, of: &Of, name: &str) -> Option<Vec<String>> {
+        let one = || Some(Vec::from([name.to_owned()]));
+        match of {
+            Of::Links => one(),
+            Of::Words(w) => w.iter().any(|x| x == name).then(|| Vec::from([name.to_owned()])),
+            Of::Items if self.items.contains_key(name) => one(),
+            Of::Items if name == EVERY_ITEM => Some(self.items.keys().cloned().collect()),
+            Of::Items => self.item_groups.get(name).cloned(),
+            Of::Places if self.places.contains(name) => one(),
+            Of::Places if name == EVERY_PLACE => Some(self.places.iter().cloned().collect()),
+            Of::Places if name == EARLY_PLACES || name == LATER_PLACES => Some(Vec::new()),
+            Of::Places => self.place_groups.get(name).cloned(),
+        }
+    }
+
     /// An option's label, or its key in quotes when it has none.
     #[must_use]
     pub fn label(&self, key: &str) -> String {

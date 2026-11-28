@@ -298,9 +298,8 @@ pub const STEPS: [&str; 6] = ["draws", "layout", "world", "plan", "check", "tabl
 /// message names the shuffles, the attempts and what the last attempt failed on.
 pub fn stage(w: &World, inst: &Instance, seed: u64, player: u32) -> R<Option<Staged>> {
     let Some(bound) = w.shuffles() else { return Ok(None) };
-    let mut root = [0u8; 32];
-    root[..8].copy_from_slice(&seed.to_le_bytes());
-    let of_world = spec_rng::derive(&root, b"shuffles", player).ok_or("no random stream")?;
+    let of_world =
+        spec_rng::derive(&spec_rng::root(seed), b"shuffles", player).ok_or("no random stream")?;
     let mut inst = Cow::Borrowed(inst);
     let mut last = (String::new(), String::new());
     let cap = rando_limits::SHUFFLE_MAX_ATTEMPTS;
@@ -338,6 +337,15 @@ pub fn unshuffled(w: &World, inst: &Instance) -> R<Option<Staged>> {
     let world = w.staged(&[]);
     let plan = Plan::new(&world, inst)?;
     Ok(Some(Staged { world, plan, table: Table::new(), attempts: 0, nanos: [0; STEPS.len()] }))
+}
+
+/// Whether `inst` on `w` with every exit where the manifest has it is whole: every region and
+/// check that exists this seed reached and the goal held, with every item held (doc 17 section
+/// 4.5). `None` when it cannot say: no shuffles, or `none` shuffles whose draws rules read.
+#[must_use]
+pub fn whole(w: &World, inst: &Instance) -> Option<bool> {
+    let staged = unshuffled(w, inst).ok()??;
+    Some(whole_world(&staged.world, &staged.plan).is_ok())
 }
 
 /// A room staged: per player their world (player `p` plays

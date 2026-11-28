@@ -913,14 +913,7 @@ impl C<'_> {
             if !self.count_expanded(n, pos) {
                 return None;
             }
-            return Some(match of {
-                Of::Items if name == EVERY_ITEM => s.items.keys().cloned().collect(),
-                Of::Items if !s.items.contains_key(name) => s.item_groups[name].clone(),
-                Of::Places if name == EVERY_PLACE => s.places.iter().cloned().collect(),
-                Of::Places if name == EARLY_PLACES || name == LATER_PLACES => Vec::new(),
-                Of::Places if !s.places.contains(name) => s.place_groups[name].clone(),
-                _ => Vec::from([name.to_owned()]),
-            });
+            return s.members(of, name);
         }
         let (what, pool): (&str, Vec<&str>) = match of {
             Of::Items => (
