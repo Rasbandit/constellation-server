@@ -948,7 +948,7 @@ version = "0.1.0"
 dependencies = [
  "config",
  "proto",
- "seed-bundle",
+ "rando-content-key",
  "serde_json",
  "sqlx",
  "tokio",
@@ -1270,6 +1270,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rando-content-key"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "rando-limits"
 version = "0.1.0"
 
@@ -1516,6 +1523,7 @@ dependencies = [
  "bits",
  "flate2",
  "proto",
+ "rando-content-key",
  "rando-limits",
  "serde",
  "serde_json",

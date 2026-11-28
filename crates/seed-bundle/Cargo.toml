@@ -20,6 +20,8 @@ public = true
 # The one source of limits (the CLI uses the bundle cap).
 rando-limits = { path = "../rando-limits" }
 bits = { path = "../bits" }
+# Package keys: the content address shared with the server's blob store.
+rando-content-key = { path = "../rando-content-key" }
 # Raw deflate for game packages and slot_data (already in the tree through yawc).
 flate2 = "1"
 proto = { path = "../proto" }
