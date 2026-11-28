@@ -3,7 +3,7 @@
 //! (`data_fill::seed::encode_on`), plus a spoiler log read back from the seed bundle. Nothing
 //! here places an item: this module only asks the engine and reports what it did.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use data_fill::FillError;
@@ -103,39 +103,70 @@ impl<'b> Generator<'b> {
             return Err(format!("a seed is a number from 0 to {}", config::SEED_NUMBER_MAX));
         }
         let name_of = |k: u32| format!("P{k}");
-        let (options, players, seats) = match ask.into() {
-            Ask::Options(options) => {
-                let instance = self.built.instance(options)?;
-                let players: Vec<Player> = (1..=players)
-                    .map(|k| Player { name: name_of(k), instance: instance.clone() })
-                    .collect();
-                (options.clone(), players, Vec::new())
-            }
-            Ask::Settings { settled, schema, seat } => {
-                let (mut first, mut list, mut seats) = (None, Vec::new(), Vec::new());
-                for k in 1..=players {
-                    let at = if players == 1 { seat.unwrap_or(1) } else { k };
-                    let mut rolled = rando_settings::roll::roll(&settled.json, schema, seed, at)?;
-                    let s = crate::settings::seat(self.built, schema, &mut rolled)?;
-                    first.get_or_insert(s.options);
-                    list.push(Player { name: name_of(k), instance: s.instance });
-                    seats.push(s.record);
+        let name = format!("{}-{seed}", self.prepared.game());
+        let ask = ask.into();
+        let options = if let Ask::Options(o) = ask { Some(o) } else { None };
+        // Per seat, the soft lines dropped because the seed could not be finished with them.
+        let mut unfinishable: Vec<BTreeSet<usize>> =
+            (0..players).map(|_| BTreeSet::new()).collect();
+        let (mut soft, mut tried) = (Vec::new(), 0);
+        let (players, seats, mut bundle, report) = loop {
+            let (list, seats) = match ask {
+                Ask::Options(options) => {
+                    let instance = self.built.instance(options)?;
+                    let list: Vec<Player> = (1..=players)
+                        .map(|k| Player { name: name_of(k), instance: instance.clone() })
+                        .collect();
+                    (list, Vec::new())
                 }
-                (first.unwrap_or_default(), list, seats)
+                Ask::Settings { settled, schema, seat } => {
+                    let (mut list, mut seats) = (Vec::new(), Vec::new());
+                    for (k, drop) in (1..=players).zip(&unfinishable) {
+                        let at = if players == 1 { seat.unwrap_or(1) } else { k };
+                        let mut rolled =
+                            rando_settings::roll::roll(&settled.json, schema, seed, at)?;
+                        let s = crate::settings::seat(self.built, schema, &mut rolled, drop)?;
+                        if tried == 0 {
+                            soft.extend(s.soft.iter().map(|n| (list.len(), *n)));
+                        }
+                        list.push(Player { name: name_of(k), instance: s.instance });
+                        seats.push((s.record, s.client));
+                    }
+                    (list, seats)
+                }
+            };
+            match generate_on(&self.prepared, &name, &list, seed) {
+                Ok((bundle, report)) => break (list, seats, bundle, report),
+                // A soft line that leaves the game unfinishable is dropped, in order, and the
+                // seed made again (doc 20 section 2.11); each try is one more fill.
+                Err(_) if tried < soft.len() => {
+                    let (k, n) = soft[tried];
+                    unfinishable[k].insert(n);
+                    tried += 1;
+                }
+                Err(e) => {
+                    let why = explain(e, &list);
+                    return Err(if soft.is_empty() {
+                        why
+                    } else {
+                        format!(
+                            "{why}\n  note: the seed was also tried without its {} `if_possible` placements",
+                            soft.len()
+                        )
+                    });
+                }
             }
         };
-        let name = format!("{}-{seed}", self.prepared.game());
-        let (mut bundle, report) =
-            generate_on(&self.prepared, &name, &players, seed).map_err(|e| explain(e, &players))?;
-        // What was drawn and placed goes into the bundle per seat, beside the shuffle results
-        // (doc 20 section 2.10, "Where the results go").
-        for (slot, record) in bundle.slots.iter_mut().zip(&seats) {
-            slot.slot_data["settings"] = record.clone();
+        // Only what each seat's game needs goes into the bundle: `slot_data` reaches the client
+        // and other players, so draws, rule results and placements stay in the spoiler (doc 20
+        // section 2.10, "Where the results go").
+        for (slot, (_, client)) in bundle.slots.iter_mut().zip(&seats) {
+            slot.slot_data["settings"] = client.clone();
         }
-        let mut spoiler = self.spoiler(&bundle, &options, seed, &report);
+        let mut spoiler = self.spoiler(&bundle, options, seed, &report);
         if !seats.is_empty() {
             let by_player: BTreeMap<&str, &Value> =
-                players.iter().map(|p| p.name.as_str()).zip(&seats).collect();
+                players.iter().map(|p| p.name.as_str()).zip(seats.iter().map(|s| &s.0)).collect();
             spoiler["settings"] = json!(by_player);
         }
         let file = encode_on(&self.prepared, &mut bundle, SEED_MAX_BYTES)?;
@@ -146,7 +177,7 @@ impl<'b> Generator<'b> {
     fn spoiler(
         &self,
         bundle: &SeedBundle,
-        options: &HashMap<String, i64>,
+        options: Option<&HashMap<String, i64>>,
         seed: u64,
         r: &FillReport,
     ) -> Value {
@@ -183,9 +214,10 @@ impl<'b> Generator<'b> {
             .filter(|s| !s.slot_data["shuffles"].is_null())
             .map(|s| (s.name.as_str(), &s.slot_data["shuffles"]))
             .collect();
-        let options: BTreeMap<String, String> =
-            self.built.option_texts(options).into_iter().collect();
-        json!({
+        // From a settings file each seat has options of its own, shown under `settings`.
+        let options: Option<BTreeMap<String, String>> =
+            options.map(|o| self.built.option_texts(o).into_iter().collect());
+        let mut out = json!({
             "seed": seed,
             "name": bundle.seed_name,
             "world": self.prepared.game(),
@@ -202,7 +234,11 @@ impl<'b> Generator<'b> {
                 // In thousandths, as the engine counts it: canonical JSON holds integers only.
                 "lowest_early_capacity_milli": (r.capacity_milli != u32::MAX).then_some(r.capacity_milli),
             },
-        })
+        });
+        if options.is_none() {
+            out.as_object_mut().map(|o| o.remove("options"));
+        }
+        out
     }
 }
 
@@ -247,9 +283,12 @@ pub fn spoiler_text(s: &Value) -> String {
         &mut out,
         format!("World: {}, players: {}", s["world"].as_str().unwrap_or(""), s["players"]),
     );
-    line(&mut out, "\nOptions".into());
-    for (k, v) in s["options"].as_object().into_iter().flatten() {
-        line(&mut out, format!("  {k}: {}", v.as_str().unwrap_or("")));
+    // From a settings file, each seat's options are under "Drawn for you".
+    if let Some(o) = s["options"].as_object() {
+        line(&mut out, "\nOptions".into());
+        for (k, v) in o {
+            line(&mut out, format!("  {k}: {}", v.as_str().unwrap_or("")));
+        }
     }
     let all: Vec<&Value> = s["placements"].as_array().into_iter().flatten().collect();
     let str_of = |p: &Value, k: &str| p[k].as_str().unwrap_or("").to_owned();
@@ -328,7 +367,10 @@ pub fn spoiler_text(s: &Value) -> String {
         }
     }
     if let Some(set) = s["settings"].as_object().filter(|m| !m.is_empty()) {
-        line(&mut out, "\nDrawn for you (settings file)".into());
+        line(
+            &mut out,
+            "\nDrawn for you (settings file: options, draws, rules and placements)".into(),
+        );
         let pad = if multi { "    " } else { "  " };
         let mut set: Vec<(&String, &Value)> = set.iter().collect();
         set.sort_by_key(|(player, _)| rank(player));
@@ -337,8 +379,11 @@ pub fn spoiler_text(s: &Value) -> String {
             if multi {
                 line(&mut out, format!("  {player} (seat {})", r["seat"]));
             }
-            for (k, v) in r["drawn"].as_object().into_iter().flatten() {
+            for (k, v) in r["options"].as_object().into_iter().flatten() {
                 line(&mut out, format!("{pad}{k}: {}", shown(v)));
+            }
+            for (k, v) in r["drawn"].as_object().into_iter().flatten() {
+                line(&mut out, format!("{pad}drawn: {k} = {}", shown(v)));
             }
             for (i, b) in r["rules"].as_array().into_iter().flatten().enumerate() {
                 let done = if b["applied"] == true { "applied" } else { "did not apply" };

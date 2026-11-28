@@ -24,9 +24,20 @@ pub struct Seat {
     pub options: HashMap<String, i64>,
     /// The seat's instance, with its settings applied.
     pub instance: Instance,
-    /// What was drawn and placed, for the spoiler and the seed bundle ("Drawn for you").
+    /// What was drawn and placed, for the spoiler only ("Drawn for you").
     pub record: Value,
+    /// What the seat's game reads from its `slot_data`: its own world options, resolved, and
+    /// the cosmetic surprises its device draws. No draw, rule result or placement, since
+    /// `slot_data` reaches the client and other players (doc 20 section 2.10).
+    pub client: Value,
+    /// The `if_possible` lines that placed something, by line number: the ones a seed that
+    /// cannot be finished is made again without, in order (2.11).
+    pub soft: Vec<usize>,
 }
+
+/// Why a soft line dropped for an unfinishable seed was dropped.
+pub const UNFINISHABLE: &str =
+    "the seed could not be finished with it, so it was made again without it";
 
 /// The common keys the generator reads; any other at a value other than its default is
 /// refused as not supported yet.
@@ -59,22 +70,46 @@ fn take(pool: &mut Vec<String>, item: &str) -> bool {
     pool.iter().position(|x| x == item).map(|i| pool.remove(i)).is_some()
 }
 
-/// `rolled` made into a seat of `built`, whose settings schema is `s`.
+/// `rolled` made into a seat of `built`, whose settings schema is `s`, leaving out the
+/// `if_possible` lines in `unfinishable` (by line number).
 ///
 /// # Errors
 /// A setting the engine does not read yet, an option value the world refuses, or a strict
 /// placement that cannot be kept (`settings.placement`).
-pub fn seat(built: &Built, s: &Schema, rolled: &mut Rolled) -> Result<Seat, String> {
+pub fn seat(
+    built: &Built,
+    s: &Schema,
+    rolled: &mut Rolled,
+    unfinishable: &BTreeSet<usize>,
+) -> Result<Seat, String> {
     let world: BTreeSet<&str> = built.model.options.iter().map(|o| o.key.as_str()).collect();
+    let shown = rolled.json();
+    let looks = &shown["looks"];
     let mut options = HashMap::new();
-    for (k, v) in &rolled.options {
+    let mut resolved = serde_json::Map::new();
+    // Cosmetic plain values are world options too: they reach the engine (D-121).
+    let plain = rolled.options.iter().chain(looks["options"].as_object().into_iter().flatten());
+    for (k, v) in plain {
         if world.contains(k.as_str()) {
             options.insert(k.clone(), built.option_value(k, &text(v))?);
+            resolved.insert(k.clone(), v.clone());
         } else if !READ.contains(&k.as_str()) && s.options.get(k).is_some_and(|o| o.default != *v) {
             return Err(not_yet(&format!("`{k}`, other than its default,")));
         }
     }
-    let shown = rolled.json();
+    // A cosmetic surprise is drawn on the device: the engine fills at its default, and the
+    // seat's game gets the spec.
+    let device: serde_json::Map<String, Value> = looks["surprise"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| world.contains(k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut client = json!({"options": resolved});
+    if !device.is_empty() {
+        client["device"] = json!(device);
+    }
     if shown["connect"].as_array().is_some_and(|a| !a.is_empty()) {
         return Err(not_yet("`connect` (the engine has no fixed exit links)"));
     }
@@ -122,20 +157,32 @@ pub fn seat(built: &Built, s: &Schema, rolled: &mut Rolled) -> Result<Seat, Stri
             inst.excluded.push(p);
         }
     }
-    let mut placed = Vec::new();
+    let (mut placed, mut soft) = (Vec::new(), Vec::new());
     for (n, p) in rolled.place.iter_mut().enumerate() {
-        placed.push(place(&mut inst, p, n + 1, &exists, &excluded, &fill)?);
+        let n = n + 1;
+        if p.applies && p.if_possible() && unfinishable.contains(&n) {
+            placed.push(json!({"line": n, "applied": true, "placed": [], "dropped": UNFINISHABLE}));
+            continue;
+        }
+        let line = place(&mut inst, p, n, &exists, &excluded, &fill)?;
+        if p.if_possible() && line["placed"].as_array().is_some_and(|a| !a.is_empty()) {
+            soft.push(n);
+        }
+        placed.push(line);
     }
     inst.pool.sort_unstable();
+    let texts: serde_json::Map<String, Value> =
+        built.option_texts(&options).into_iter().map(|(k, v)| (k, json!(v))).collect();
     let record = json!({
         "seat": rolled.seat,
         "hash": shown["hash"],
-        "options": rolled.options,
+        "options": texts,
+        "resolved": client["options"],
         "drawn": rolled.drawn,
         "rules": shown["rules"],
         "place": placed,
     });
-    Ok(Seat { options, instance: inst, record })
+    Ok(Seat { options, instance: inst, record, client, soft })
 }
 
 /// Place line `n`, `p`, into `inst`: each copy at a place drawn uniformly from its candidates
@@ -159,6 +206,8 @@ fn place(
     }
     let mut at = Vec::new();
     let mut dropped = None;
+    // A soft line is all or nothing: what it took goes back when it cannot be kept in full.
+    let before = p.if_possible().then(|| (inst.pool.clone(), inst.locked.clone()));
     'items: for (item, count) in p.items.clone() {
         let copies = count.unwrap_or_else(|| {
             i64::try_from(inst.pool.iter().filter(|x| **x == item).count()).unwrap_or(0)
@@ -203,6 +252,10 @@ fn place(
     }
     let mut out = json!({"line": n, "applied": true, "placed": at});
     if let Some(why) = dropped {
+        if let Some((pool, locked)) = before {
+            (inst.pool, inst.locked) = (pool, locked);
+        }
+        out["placed"] = json!([]);
         out["dropped"] = json!(why);
     }
     Ok(out)

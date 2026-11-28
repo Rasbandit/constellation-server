@@ -264,7 +264,7 @@ fn generate_with_settings_rolls_places_and_records_the_draws() {
         v => v.to_string(),
     };
     for k in ["difficulty", "relics_needed", "sunken_vault"] {
-        assert_eq!(s["options"][k].as_str().unwrap(), shown(&drawn[k]), "{k}");
+        assert_eq!(mine["options"][k].as_str().unwrap(), shown(&drawn[k]), "{k}");
     }
     assert_eq!(mine["place"][0]["placed"], serde_json::json!([["lantern", "well_bucket"]]));
     let at_well: Vec<&serde_json::Value> = s["placements"]
@@ -304,32 +304,136 @@ fn generate_with_settings_rolls_places_and_records_the_draws() {
     assert!(spoiler.contains("place 1: lantern at well_bucket"), "{spoiler}");
 }
 
-/// The seed bundle carries what was drawn, per seat, beside the shuffle results.
-#[test]
-fn the_seed_bundle_carries_the_draws() {
+/// Settled and generated in the library, for the tests that read the seed bundle.
+fn generated(
+    world: &Path,
+    src: &str,
+    players: u32,
+) -> (world_build::generate::Seed, Vec<seed_bundle::Slot>) {
     use world_build::front::{Dir, Options};
     use world_build::generate::{Ask, Generator};
-    let built = world_build::build(&Dir(fixture()), &Options::default()).unwrap();
+    let built = world_build::build(&Dir(world.to_path_buf()), &Options::default()).unwrap();
     let l = config::Limits::DESIGN;
     let schema =
         rando_settings::schema::Schema::parse(&built.settings_schema().unwrap(), &l).unwrap();
     let settled = rando_settings::canon::settle(
-        ROLLED,
+        src,
         "mira.randoset",
         &schema,
         &rando_settings::canon::NoPresets,
         &l,
     )
-    .unwrap();
+    .unwrap_or_else(|e| panic!("{e:#?}"));
     let g = Generator::new(&built).unwrap();
-    let made =
-        g.run(Ask::Settings { settled: &settled, schema: &schema, seat: None }, 1, 11).unwrap();
+    let made = g
+        .run(Ask::Settings { settled: &settled, schema: &schema, seat: None }, players, 11)
+        .unwrap_or_else(|e| panic!("{e}"));
     let (file, _) = data_fill::prepared::build(&built.manifest).unwrap();
     let game = data_fill::prepared::seed_game(&file).unwrap().to_vec();
-    let bundle = seed_bundle::v2::decode(made.file, |_| Ok(game.clone()), u64::MAX).unwrap();
-    let rec = &bundle.slots[0].slot_data["settings"];
-    assert_eq!(rec["drawn"], made.spoiler["settings"]["P1"]["drawn"]);
-    assert_eq!(rec["seat"], 1);
+    let bundle =
+        seed_bundle::v2::decode(made.file.clone(), |_| Ok(game.clone()), u64::MAX).unwrap();
+    (made, bundle.slots)
+}
+
+/// The seed bundle reaches the game client (`slot_data` is the slot's own, or public), so it
+/// holds only the seat's own resolved option values: no draw, no rule result and no hand
+/// placement, which stay in the spoiler (doc 20 section 2.10).
+#[test]
+fn the_seed_bundle_carries_no_draws_rules_or_placements() {
+    let (made, slots) = generated(&fixture(), ROLLED, 2);
+    for (k, slot) in slots.iter().enumerate() {
+        let rec = &slot.slot_data["settings"];
+        let keys: Vec<&String> = rec.as_object().unwrap().keys().collect();
+        assert!(keys.iter().all(|k| *k == "options" || *k == "device"), "{keys:?}");
+        let text = rec.to_string();
+        for leak in ["drawn", "rules", "place", "well_bucket", "seat"] {
+            assert!(!text.contains(leak), "slot_data holds {leak}: {text}");
+        }
+        let world = ["difficulty", "relics_needed", "start_lantern", "sunken_vault"];
+        let opts = rec["options"].as_object().unwrap();
+        assert_eq!(opts.keys().map(String::as_str).collect::<Vec<_>>(), world);
+        let seat = &made.spoiler["settings"][format!("P{}", k + 1)];
+        for key in world {
+            assert_eq!(opts[key], seat["resolved"][key], "{key}");
+        }
+    }
+}
+
+/// A copy of cinderfall with a cosmetic option, for the tests of D-121 (no setting dropped).
+fn with_lamp(t: &Temp) -> PathBuf {
+    let w = t.0.join("world");
+    copy_dir(&fixture(), &w);
+    let f = w.join("world.rando");
+    let mut text = std::fs::read_to_string(&f).unwrap();
+    text.push_str("option lamp_color: choice(teal, red) = teal \"Lamp color\" cosmetic\n");
+    std::fs::write(&f, text).unwrap();
+    w
+}
+
+/// A cosmetic value reaches the engine and the seat; a cosmetic surprise goes to the device
+/// as its spec. Nothing is dropped (D-121).
+#[test]
+fn cosmetic_values_reach_the_engine_and_the_seat() {
+    let t = Temp::new("cosmetic");
+    let w = with_lamp(&t);
+    let (made, slots) = generated(&w, "settings for cinderfall\nlamp_color = red\n", 1);
+    assert_eq!(made.spoiler["settings"]["P1"]["options"]["lamp_color"], "red");
+    assert_eq!(slots[0].slot_data["settings"]["options"]["lamp_color"], "red");
+    let (made, slots) = generated(&w, "settings for cinderfall\nlamp_color = any\n", 1);
+    assert_eq!(made.spoiler["settings"]["P1"]["options"]["lamp_color"], "teal");
+    assert_eq!(
+        slots[0].slot_data["settings"]["device"]["lamp_color"],
+        serde_json::json!({"any": {}})
+    );
+}
+
+/// A room of more than one seat shows each seat's options, never seat 1's as the room's.
+#[test]
+fn a_room_of_seats_shows_options_per_seat() {
+    let (made, _) = generated(&fixture(), ROLLED, 2);
+    let s = &made.spoiler;
+    assert!(s.get("options").is_none(), "{}", s["options"]);
+    for p in ["P1", "P2"] {
+        assert!(s["settings"][p]["options"]["difficulty"].is_string(), "{p}");
+    }
+    let text = world_build::generate::spoiler_text(s);
+    assert!(text.contains("P2 (seat 2)") && text.contains("    difficulty: "), "{text}");
+}
+
+/// `if_possible` is all or nothing: a line that cannot be kept in full places none of its
+/// copies and gives back what it took.
+#[test]
+fn a_soft_line_that_cannot_be_kept_in_full_places_nothing() {
+    let src = "settings for cinderfall\nplace bombs at well_bucket\nplace [grapple, lantern] at [well_bucket, fountain_coin] if_possible\n";
+    let (made, _) = generated(&fixture(), src, 1);
+    let line = &made.spoiler["settings"]["P1"]["place"][1];
+    assert_eq!(line["placed"], serde_json::json!([]), "{line}");
+    assert!(line["dropped"].as_str().unwrap().contains("no place is left"), "{line}");
+    let count = |item: &str| {
+        made.spoiler["placements"].as_array().unwrap().iter().filter(|p| p["item"] == item).count()
+    };
+    assert_eq!((count("grapple"), count("lantern")), (1, 1));
+}
+
+/// A soft line that leaves the game unfinishable is dropped and the seed made again without it
+/// (doc 20 section 2.11); a strict one refuses the seed.
+#[test]
+fn a_soft_line_that_breaks_the_seed_is_dropped_and_the_seed_made_again() {
+    let src = "settings for cinderfall\nplace bombs at cliff_cave if_possible\n";
+    let (made, _) = generated(&fixture(), src, 1);
+    let line = &made.spoiler["settings"]["P1"]["place"][0];
+    assert_eq!(line["placed"], serde_json::json!([]), "{line}");
+    assert!(line["dropped"].as_str().unwrap().contains("could not be finished"), "{line}");
+    assert!(
+        made.spoiler["placements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| !(p["location"] == "cliff_cave" && p["item"] == "bombs"))
+    );
+    let t = Temp::new("strict-breaks");
+    let r = generate_with(&t, "settings for cinderfall\nplace bombs at cliff_cave\n", "out", &[]);
+    assert!(!r.status.success());
 }
 
 #[test]
