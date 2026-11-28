@@ -797,7 +797,6 @@ mod tests {
         assert_eq!((l.ws_read_buffer_bytes, l.ws_write_buffer_bytes), (4096, 4096));
         assert_eq!((l.compat_max_frame_bytes, l.compat_max_message_bytes), (1 << 20, 1 << 20));
         assert_eq!((l.room_mailbox, l.session_queue, l.ws_deflate_pool), (1024, 256, 256));
-        assert_eq!(l.format.bundle_max_bytes, 64 << 20);
         assert_eq!((l.max_rooms, l.max_resident_rooms), (1000, 250));
         assert_eq!(l.rooms_scan_ms, 2_000);
         assert_eq!((l.room_idle_secs, l.room_abandon_secs), (900, 2_592_000));
@@ -1079,88 +1078,14 @@ mod tests {
     #[test]
     fn settings_language_caps_are_doc_20_design_values() {
         let l = Limits::DESIGN;
-        assert_eq!(
-            (l.format.settings_max_bytes, l.format.settings_max_statements),
-            (64 << 10, 2000)
-        );
-        assert_eq!(
-            (l.format.settings_max_list_entries, l.format.settings_max_total_copies),
-            (1000, 20_000)
-        );
-        assert_eq!(
-            (l.format.settings_max_expanded_names, l.format.settings_max_placements),
-            (50_000, 256)
-        );
-        assert_eq!((l.format.settings_max_blocks, l.format.settings_max_conditions), (64, 8));
-        assert_eq!(
-            (l.format.settings_max_combinations, l.format.settings_max_comments),
-            (4096, 1000)
-        );
-        assert_eq!(
-            (l.format.settings_max_name_bytes, l.format.settings_max_string_bytes),
-            (64, 1024)
-        );
-        assert_eq!(
-            (l.format.settings_int_min, l.format.settings_int_max),
-            (-(1 << 31), (1 << 31) - 1)
-        );
-        assert_eq!(l.format.settings_max_copies, 65_535);
-        assert_eq!(
-            (l.format.settings_max_edits_per_frame, l.format.settings_max_value_bytes),
-            (64, 4096)
-        );
-        assert_eq!(l.format.settings_max_rules_bytes, 32 << 10);
         assert_eq!((l.settings_writes_per_sec, l.settings_writes_burst), (10, 20));
         assert_eq!(l.settings_cosmetic_persist_secs, 5);
-        assert_eq!(l.format.settings_max_presets, 2);
-        assert_eq!(l.format.settings_max_depth, 2);
-        assert_eq!(
-            (l.format.settings_player_max_chars, l.format.settings_player_max_bytes),
-            (64, 256)
-        );
     }
 
     #[test]
     fn upload_and_generation_limits_are_design_values() {
         let l = Limits::DESIGN;
         assert_eq!((l.apworld_max_bytes, l.yaml_max_bytes), (64 << 20, 1 << 20));
-        assert_eq!(l.format.manifest_max_bytes, 8 << 20);
-        assert_eq!(
-            (
-                l.format.world_toml_max_bytes,
-                l.format.world_name_max_bytes,
-                l.format.world_version_max_bytes
-            ),
-            (64 << 10, 64, 64)
-        );
-        assert_eq!(
-            (
-                l.format.world_authors_max,
-                l.format.world_author_max_chars,
-                l.format.world_description_max_chars
-            ),
-            (16, 128, 1000)
-        );
-        assert_eq!((l.format.world_license_max_bytes, l.format.world_url_max_bytes), (256, 2048));
-        assert_eq!(
-            (
-                l.format.world_assets_max,
-                l.format.world_asset_max_bytes,
-                l.format.world_assets_max_bytes
-            ),
-            (64, 2 << 20, 16 << 20)
-        );
-        assert_eq!(l.format.world_icon_max_bytes, 256 << 10);
-        assert_eq!(
-            (
-                l.format.package_max_source_bytes,
-                l.format.package_max_bytes,
-                l.format.package_max_entries
-            ),
-            (16 << 20, 40 << 20, 512)
-        );
-        assert_eq!(l.format.package_max_path_bytes, 255);
-        assert_eq!(l.format.package_max_settings_bytes, 4 << 20);
         assert_eq!((l.gen_concurrency, l.gen_queue_max), (1, 64));
         assert_eq!(
             (l.fill_memory_bytes, l.fill_cpu_secs, l.fill_timeout_ms),

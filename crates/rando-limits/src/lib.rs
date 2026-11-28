@@ -360,3 +360,60 @@ pub const SEED_CHECK_POINTS: u32 = 1;
 
 /// Most players one room's fill takes (a design value; player numbers are 16 bits).
 pub const ROOM_MAX_PLAYERS: usize = 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_and_settings_caps_are_their_design_values() {
+        let l = Limits::DESIGN;
+        assert_eq!(l.bundle_max_bytes, 64 << 20);
+        assert_eq!((l.settings_max_bytes, l.settings_max_statements), (64 << 10, 2000));
+        assert_eq!((l.settings_max_list_entries, l.settings_max_total_copies), (1000, 20_000));
+        assert_eq!((l.settings_max_expanded_names, l.settings_max_placements), (50_000, 256));
+        assert_eq!((l.settings_max_blocks, l.settings_max_conditions), (64, 8));
+        assert_eq!((l.settings_max_combinations, l.settings_max_comments), (4096, 1000));
+        assert_eq!((l.settings_max_name_bytes, l.settings_max_string_bytes), (64, 1024));
+        assert_eq!((l.settings_int_min, l.settings_int_max), (-(1 << 31), (1 << 31) - 1));
+        assert_eq!(l.settings_max_copies, 65_535);
+        assert_eq!((l.settings_max_edits_per_frame, l.settings_max_value_bytes), (64, 4096));
+        assert_eq!(l.settings_max_rules_bytes, 32 << 10);
+        assert_eq!(l.settings_max_presets, 2);
+        assert_eq!(l.settings_max_depth, 2);
+        assert_eq!((l.settings_player_max_chars, l.settings_player_max_bytes), (64, 256));
+        assert_eq!(l.manifest_max_bytes, 8 << 20);
+        assert_eq!(
+            (l.world_toml_max_bytes, l.world_name_max_bytes, l.world_version_max_bytes),
+            (64 << 10, 64, 64)
+        );
+        assert_eq!(
+            (l.world_authors_max, l.world_author_max_chars, l.world_description_max_chars),
+            (16, 128, 1000)
+        );
+        assert_eq!((l.world_license_max_bytes, l.world_url_max_bytes), (256, 2048));
+        assert_eq!(
+            (l.world_assets_max, l.world_asset_max_bytes, l.world_assets_max_bytes),
+            (64, 2 << 20, 16 << 20)
+        );
+        assert_eq!(l.world_icon_max_bytes, 256 << 10);
+        assert_eq!(
+            (l.package_max_source_bytes, l.package_max_bytes, l.package_max_entries),
+            (16 << 20, 40 << 20, 512)
+        );
+        assert_eq!(l.package_max_path_bytes, 255);
+        assert_eq!(l.package_max_settings_bytes, 4 << 20);
+        assert_eq!(Limits::default(), l);
+    }
+
+    #[test]
+    fn engine_caps_are_their_design_values() {
+        assert_eq!((MAX_ERRORS, RULES_MAX_DEPTH, RULE_MAX_PARTS), (200, 256, 255));
+        assert_eq!((ID_MAX, SEED_NUMBER_MAX), ((1 << 53) - 1, (1 << 53) - 1));
+        assert_eq!(
+            (WORLD_TABLE_MAX, ROOM_MAX_PLAYERS, MANIFEST_NAME_MAX_BYTES),
+            (65_536, 1024, 128)
+        );
+        assert_eq!(SEED_GENERATOR_VERSION, (0, 6, 8));
+    }
+}
