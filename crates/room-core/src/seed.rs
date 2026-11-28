@@ -81,10 +81,35 @@ mod tests {
         "start_hints": [{"finding": 2, "location": 101, "status": 30}]
     }"#;
 
+    fn open(text: &str) -> Seed {
+        seed_bundle::import_v1(text.as_bytes(), 1 << 26).unwrap().0
+    }
+
+    #[test]
+    fn the_room_reads_the_placements_of_the_seed() {
+        let seed = open(BUNDLE);
+        let w: &dyn World = &seed;
+        assert_eq!(w.slots(), [SlotNo(1), SlotNo(2)]);
+        assert_eq!((w.placed(0), w.placed(1), w.placed(2)), (1, 2, 0));
+        // Slot 2 (position 1): location 101 is index 1 and sends item 7 to slot 1 (position 0).
+        assert_eq!((w.find(1, 101), w.find(1, 999), w.find(2, 101)), (Some(1), None, None));
+        assert_eq!((w.target(1, 1), w.target(1, 2), w.target(2, 0)), (Some((0, 7)), None, None));
+        assert_eq!((w.location(1, 1), w.location(1, 2)), (Some(101), None));
+    }
+
+    #[test]
+    fn an_item_resolves_against_the_receivers_game() {
+        let seed = open(include_str!("../../seed-bundle/fixtures/cross-games.json"));
+        let w: &dyn World = &seed;
+        // Slot 1's location 11 (index 0) sends B's item 202 (index 2 in B, beyond A's 2 items).
+        assert_eq!(w.target(0, 0), Some((1, 202)));
+        assert_eq!(w.target(1, 0), Some((0, 2)));
+        assert_eq!(w.placed(2), 0, "slot 3 places nothing");
+    }
+
     #[test]
     fn start_hints_and_the_hint_economy_reach_the_fresh_room() {
-        let (seed, _) = seed_bundle::import_v1(BUNDLE.as_bytes(), 1 << 26).unwrap();
-        let s = room_state(&Arc::new(seed)).unwrap();
+        let s = room_state(&Arc::new(open(BUNDLE))).unwrap();
         let hints = s.hints_of(SlotNo(1));
         assert_eq!(hints.len(), 1);
         assert_eq!((hints[0].finding, hints[0].location, hints[0].status), (SlotNo(2), 101, 30));
