@@ -22,6 +22,8 @@ pub mod pack;
 mod presence;
 pub mod rule;
 mod schema;
+#[cfg(feature = "engine")]
+pub mod settings;
 mod world;
 
 use rando_syntax::suggest;

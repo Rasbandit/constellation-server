@@ -3,16 +3,58 @@
 //! (`data_fill::seed::encode_on`), plus a spoiler log read back from the seed bundle. Nothing
 //! here places an item: this module only asks the engine and reports what it did.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use data_fill::FillError;
 use data_fill::prepared::{self, Prepared, SEED_MAX_BYTES};
 use data_fill::seed::{FillReport, GenerateError, Player, encode_on, generate_on};
+use rando_settings::canon::Settled;
+use rando_settings::schema::Schema;
 use seed_bundle::SeedBundle;
 use serde_json::{Value, json};
 
 use crate::Built;
+
+/// What a seed's players are filled with.
+#[derive(Debug, Clone, Copy)]
+pub enum Ask<'a> {
+    /// The same option values for every player (the rest at their defaults).
+    Options(&'a HashMap<String, i64>),
+    /// A settings file (design doc 20), settled against the world's schema and rolled per
+    /// seat from the seed: player `k` is seat `k`, or `seat` in a room of one.
+    Settings {
+        /// The file, layered with its presets.
+        settled: &'a Settled,
+        /// The world's settings schema.
+        schema: &'a Schema,
+        /// The seat of a room of one; 1 when not given.
+        seat: Option<u32>,
+        /// The caps: `settings_max_soft_retries` bounds the extra fills.
+        limits: &'a rando_limits::Limits,
+    },
+}
+
+/// The soft lines left out of a try, by `(seat, line)`, each with the reason the spoiler gives.
+type LeftOut = BTreeMap<(usize, usize), &'static str>;
+
+/// One try at a room, filled or not: `B` is what a fill gives (a stand-in in tests).
+struct Tried<B = (SeedBundle, FillReport)> {
+    list: Vec<Player>,
+    /// Per seat: the spoiler record and the seat's `slot_data`.
+    seats: Vec<(Value, Value)>,
+    /// `(seat, line)` of each `if_possible` line that placed something, in order.
+    soft: Vec<(usize, usize)>,
+    /// `(seat, line)` of each strict `place` line that placed something.
+    hard: Vec<(usize, usize)>,
+    result: Result<B, GenerateError>,
+}
+
+impl<'a> From<&'a HashMap<String, i64>> for Ask<'a> {
+    fn from(o: &'a HashMap<String, i64>) -> Self {
+        Ask::Options(o)
+    }
+}
 
 /// A built world, prepared once for the engine: what every seed of it starts from.
 pub struct Generator<'b> {
@@ -56,14 +98,16 @@ impl<'b> Generator<'b> {
         Ok(Self { built, prepared, regions })
     }
 
-    /// Fill a room of `players` copies of the world with `options` (defaults for the rest)
-    /// at random stream `seed`. The same arguments always give the same seed and spoiler.
+    /// Fill a room of `players` copies of the world, asked for by option values or a
+    /// settings file ([`Ask`]), at random stream `seed`. The same arguments always give the
+    /// same seed and spoiler.
     ///
     /// # Errors
-    /// A bad instance, or a seed the engine cannot make, said for an author ([`explain`]).
-    pub fn run(
+    /// A bad instance, a settings file the engine cannot follow yet, or a seed the engine
+    /// cannot make, said for an author ([`explain`]).
+    pub fn run<'a>(
         &self,
-        options: &HashMap<String, i64>,
+        ask: impl Into<Ask<'a>>,
         players: u32,
         seed: u64,
     ) -> Result<Seed, String> {
@@ -77,23 +121,88 @@ impl<'b> Generator<'b> {
         if seed > rando_limits::SEED_NUMBER_MAX {
             return Err(format!("a seed is a number from 0 to {}", rando_limits::SEED_NUMBER_MAX));
         }
-        let instance = self.built.instance(options)?;
-        let players: Vec<Player> = (1..=players)
-            .map(|k| Player { name: format!("P{k}"), instance: instance.clone() })
-            .collect();
         let name = format!("{}-{seed}", self.prepared.game());
-        let (mut bundle, report) =
-            generate_on(&self.prepared, &name, &players, seed).map_err(|e| explain(e, &players))?;
-        let spoiler = self.spoiler(&bundle, options, seed, &report);
+        let ask = ask.into();
+        let options = if let Ask::Options(o) = ask { Some(o) } else { None };
+        let none = LeftOut::new();
+        let first = self.attempt(ask, players, seed, &name, &none)?;
+        let budget = match ask {
+            Ask::Settings { limits, .. } => Some(limits.settings_max_soft_retries),
+            Ask::Options(_) => None,
+        };
+        let done = soft_search(first, budget, &mut |out: &LeftOut| {
+            self.attempt(ask, players, seed, &name, out)
+        })?;
+        let Tried { list: players, seats, result, .. } = done;
+        let Ok((mut bundle, report)) = result else {
+            return Err("a seed search ended without a seed".into());
+        };
+        // Only what each seat's game needs goes into the bundle: `slot_data` reaches the client
+        // and other players, so draws, rule results and placements stay in the spoiler (doc 20
+        // section 2.10, "Where the results go").
+        for (slot, (_, client)) in bundle.slots.iter_mut().zip(&seats) {
+            slot.slot_data["settings"] = client.clone();
+        }
+        let mut spoiler = self.spoiler(&bundle, options, seed, &report);
+        if !seats.is_empty() {
+            let by_player: BTreeMap<&str, &Value> =
+                players.iter().map(|p| p.name.as_str()).zip(seats.iter().map(|s| &s.0)).collect();
+            spoiler["settings"] = json!(by_player);
+        }
         let file = encode_on(&self.prepared, &mut bundle, SEED_MAX_BYTES)?;
         Ok(Seed { seed, name, file, spoiler, report })
+    }
+
+    /// One try at a room: every seat rolled and made, `left_out` (per seat, soft line to the
+    /// reason) left out, then the fill.
+    ///
+    /// # Errors
+    /// What fails before the fill: a roll, or a seat the engine cannot follow.
+    fn attempt(
+        &self,
+        ask: Ask<'_>,
+        players: u32,
+        seed: u64,
+        name: &str,
+        left_out: &LeftOut,
+    ) -> Result<Tried, String> {
+        let name_of = |k: u32| format!("P{k}");
+        let (mut list, mut seats, mut soft, mut hard) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        match ask {
+            Ask::Options(options) => {
+                let instance = self.built.instance(options)?;
+                list = (1..=players)
+                    .map(|k| Player { name: name_of(k), instance: instance.clone() })
+                    .collect();
+            }
+            Ask::Settings { settled, schema, seat, .. } => {
+                for k in 1..=players {
+                    let i = list.len();
+                    let at = if players == 1 { seat.unwrap_or(1) } else { k };
+                    let mine: BTreeMap<usize, &str> = left_out
+                        .iter()
+                        .filter(|((s, _), _)| *s == i)
+                        .map(|((_, n), why)| (*n, *why))
+                        .collect();
+                    let mut rolled = rando_settings::roll::roll(&settled.json, schema, seed, at)?;
+                    let s = crate::settings::seat(self.built, schema, &mut rolled, &mine)?;
+                    soft.extend(s.soft.iter().map(|n| (i, *n)));
+                    hard.extend(s.hard.iter().map(|n| (i, *n)));
+                    list.push(Player { name: name_of(k), instance: s.instance });
+                    seats.push((s.record, s.client));
+                }
+            }
+        }
+        let result = generate_on(&self.prepared, name, &list, seed);
+        Ok(Tried { list, seats, soft, hard, result })
     }
 
     /// The spoiler log of a filled `bundle`, as data.
     fn spoiler(
         &self,
         bundle: &SeedBundle,
-        options: &HashMap<String, i64>,
+        options: Option<&HashMap<String, i64>>,
         seed: u64,
         r: &FillReport,
     ) -> Value {
@@ -130,9 +239,10 @@ impl<'b> Generator<'b> {
             .filter(|s| !s.slot_data["shuffles"].is_null())
             .map(|s| (s.name.as_str(), &s.slot_data["shuffles"]))
             .collect();
-        let options: BTreeMap<String, String> =
-            self.built.option_texts(options).into_iter().collect();
-        json!({
+        // From a settings file each seat has options of its own, shown under `settings`.
+        let options: Option<BTreeMap<String, String>> =
+            options.map(|o| self.built.option_texts(o).into_iter().collect());
+        let mut out = json!({
             "seed": seed,
             "name": bundle.seed_name,
             "world": self.prepared.game(),
@@ -149,8 +259,105 @@ impl<'b> Generator<'b> {
                 // In thousandths, as the engine counts it: canonical JSON holds integers only.
                 "lowest_early_capacity_milli": (r.capacity_milli != u32::MAX).then_some(r.capacity_milli),
             },
-        })
+        });
+        if options.is_none() {
+            out.as_object_mut().map(|o| o.remove("options"));
+        }
+        out
     }
+}
+
+/// A try that failed with its `if_possible` lines (doc 20 section 2.11), searched again. Only a
+/// fill that reports the seed cannot be finished ([`GenerateError::cannot_finish`]) is searched,
+/// and only for a settings file (`budget` is its `settings_max_soft_retries`) with soft lines
+/// that placed something; any other error fails at once. The search: one fill with every soft
+/// line left out (when that fails too, the strict lines or the world are at fault, and it is an
+/// error naming them), then each soft line added back in line order, kept when the seed still
+/// finishes. At most `budget` extra fills; past them the soft lines left are dropped as over
+/// the budget. `fill` makes one try with the given lines left out.
+///
+/// # Errors
+/// The first error when it is not searched; the seed cannot be finished without its soft lines
+/// either; the budget allows no try; or a try fails for another reason.
+fn soft_search<B>(
+    first: Tried<B>,
+    budget: Option<usize>,
+    fill: &mut dyn FnMut(&LeftOut) -> Result<Tried<B>, String>,
+) -> Result<Tried<B>, String> {
+    use crate::settings::{BUDGET, SEARCHING, UNFINISHABLE};
+    let e = match first.result {
+        Ok(b) => return Ok(Tried { result: Ok(b), ..first }),
+        Err(e) => e,
+    };
+    let soft = first.soft.clone();
+    let Some(budget) = budget.filter(|_| e.cannot_finish() && !soft.is_empty()) else {
+        return Err(explain(e, &first.list));
+    };
+    let many = |n: usize| if n == 1 { "" } else { "s" };
+    if budget == 0 {
+        return Err(format!(
+            "{}\n  note: it was not tried without its {} `if_possible` placement{}: the retry budget (settings_max_soft_retries) is 0",
+            explain(e, &first.list),
+            soft.len(),
+            many(soft.len())
+        ));
+    }
+    let all_out: LeftOut = soft.iter().map(|x| (*x, SEARCHING)).collect();
+    let mut best = fill(&all_out)?;
+    let mut used = 1;
+    if let Err(e) = best.result {
+        let strict: Vec<String> =
+            best.hard.iter().map(|(k, n)| format!("P{} line {n}", k + 1)).collect();
+        let blame = if strict.is_empty() {
+            "it has no strict `place` lines, so the rest of the file or the world leaves it unfinishable".to_owned()
+        } else {
+            format!("the strict `place` lines: {}", strict.join(", "))
+        };
+        return Err(format!(
+            "{}\n  note: it cannot be finished without its {} `if_possible` placement{} either; {blame}",
+            explain(e, &best.list),
+            soft.len(),
+            many(soft.len())
+        ));
+    }
+    let (mut kept, mut why) = (BTreeSet::new(), BTreeMap::new());
+    for line in &soft {
+        if used >= budget {
+            why.insert(*line, BUDGET);
+            continue;
+        }
+        used += 1;
+        let out: LeftOut = soft
+            .iter()
+            .filter(|x| *x != line && !kept.contains(*x))
+            .map(|x| (*x, SEARCHING))
+            .collect();
+        let t = fill(&out)?;
+        if t.result.is_ok() {
+            kept.insert(*line);
+            best = t;
+            continue;
+        }
+        if let Err(e) = t.result
+            && !e.cannot_finish()
+        {
+            return Err(explain(e, &t.list));
+        }
+        // shortcut: a fill that sticks by bad luck (`FillError::Stuck` after the engine's own
+        // restarts) is blamed on the line just added back, so a line the seed could finish with
+        // can be dropped as unfinishable. Deterministic and bounded; when the server makes seeds
+        // from players' files, retry that add-back on another fill stream before dropping it.
+        why.insert(*line, UNFINISHABLE);
+    }
+    // The seed kept was made with every line not kept left out; say why each was.
+    for ((k, n), reason) in why {
+        if let Some(p) =
+            best.seats.get_mut(k).and_then(|s| s.0.pointer_mut(&format!("/place/{}", n - 1)))
+        {
+            p["dropped"] = json!(reason);
+        }
+    }
+    Ok(best)
 }
 
 /// A seed the engine could not make, said for an author: what went wrong, and what to try.
@@ -173,6 +380,7 @@ pub fn explain(e: GenerateError, players: &[Player]) -> String {
             "the filled world leaves {}goal unreachable\n  help: the goal needs something the world never gives; check the goal's rule and that every item it needs is in the pool",
             if players.len() > 1 { whose(player) } else { "the ".to_owned() }
         ),
+        GenerateError::Unfinishable(m) => format!("the seed cannot be finished: {m}"),
         GenerateError::Fill(FillError::Instance(m)) | GenerateError::Message(m) => m,
         GenerateError::Fill(FillError::Unstaged(what)) => {
             format!("the engine did not stage the world's shuffles: {what}")
@@ -194,9 +402,12 @@ pub fn spoiler_text(s: &Value) -> String {
         &mut out,
         format!("World: {}, players: {}", s["world"].as_str().unwrap_or(""), s["players"]),
     );
-    line(&mut out, "\nOptions".into());
-    for (k, v) in s["options"].as_object().into_iter().flatten() {
-        line(&mut out, format!("  {k}: {}", v.as_str().unwrap_or("")));
+    // From a settings file, each seat's options are under "Drawn for you".
+    if let Some(o) = s["options"].as_object() {
+        line(&mut out, "\nOptions".into());
+        for (k, v) in o {
+            line(&mut out, format!("  {k}: {}", v.as_str().unwrap_or("")));
+        }
     }
     let all: Vec<&Value> = s["placements"].as_array().into_iter().flatten().collect();
     let str_of = |p: &Value, k: &str| p[k].as_str().unwrap_or("").to_owned();
@@ -274,6 +485,43 @@ pub fn spoiler_text(s: &Value) -> String {
             }
         }
     }
+    if let Some(set) = s["settings"].as_object().filter(|m| !m.is_empty()) {
+        line(
+            &mut out,
+            "\nDrawn for you (settings file: options, draws, rules and placements)".into(),
+        );
+        let pad = if multi { "    " } else { "  " };
+        let mut set: Vec<(&String, &Value)> = set.iter().collect();
+        set.sort_by_key(|(player, _)| rank(player));
+        let shown = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+        for (player, r) in set {
+            if multi {
+                line(&mut out, format!("  {player} (seat {})", r["seat"]));
+            }
+            for (k, v) in r["options"].as_object().into_iter().flatten() {
+                line(&mut out, format!("{pad}{k}: {}", shown(v)));
+            }
+            for (k, v) in r["drawn"].as_object().into_iter().flatten() {
+                line(&mut out, format!("{pad}drawn: {k} = {}", shown(v)));
+            }
+            for (i, b) in r["rules"].as_array().into_iter().flatten().enumerate() {
+                let done = if b["applied"] == true { "applied" } else { "did not apply" };
+                line(&mut out, format!("{pad}rule {}: {done}", i + 1));
+            }
+            for p in r["place"].as_array().into_iter().flatten() {
+                let n = &p["line"];
+                if p["applied"] != true {
+                    line(&mut out, format!("{pad}place {n}: did not apply (its chance)"));
+                }
+                for x in p["placed"].as_array().into_iter().flatten() {
+                    line(&mut out, format!("{pad}place {n}: {} at {}", shown(&x[0]), shown(&x[1])));
+                }
+                if let Some(why) = p["dropped"].as_str() {
+                    line(&mut out, format!("{pad}place {n}: dropped, {why}"));
+                }
+            }
+        }
+    }
     let f = &s["fill"];
     line(&mut out, "\nFill".into());
     line(&mut out, format!("  attempts: {} (restarts {})", f["attempts"], f["restarts"]));
@@ -300,6 +548,66 @@ pub fn spoiler_text(s: &Value) -> String {
 mod tests {
     use super::*;
 
+    /// A try with soft lines `soft` that failed with `e`, as a stand-in for a fill.
+    fn tried(soft: &[(usize, usize)], result: Result<(), GenerateError>) -> Tried<()> {
+        Tried { list: Vec::new(), seats: Vec::new(), soft: soft.to_vec(), hard: Vec::new(), result }
+    }
+
+    /// Only a seed that cannot be finished is searched without its soft lines: any other first
+    /// error fails at once, with no extra fill.
+    #[test]
+    fn another_first_error_fails_at_once() {
+        let mut calls = 0;
+        let e = soft_search(
+            tried(&[(0, 1)], Err(GenerateError::Message("bad".into()))),
+            Some(8),
+            &mut |_| {
+                calls += 1;
+                Ok(tried(&[], Ok(())))
+            },
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!((e.as_str(), calls), ("bad", 0));
+        // A seed that cannot be finished is searched: one fill without the soft line.
+        let mut calls = 0;
+        let r = soft_search(
+            tried(&[(0, 1)], Err(GenerateError::Unbeatable { player: 0 })),
+            Some(8),
+            &mut |_| {
+                calls += 1;
+                Ok(tried(&[], Ok(())))
+            },
+        );
+        assert!(r.is_ok());
+        assert_eq!(calls, 2);
+    }
+
+    /// An add-back that fails for another reason fails the seed at once: it is not taken for
+    /// the line's fault, and no later line is tried.
+    #[test]
+    fn another_error_while_adding_back_fails_at_once() {
+        let mut calls = 0;
+        let e = soft_search(
+            tried(&[(0, 1), (0, 2)], Err(GenerateError::Unbeatable { player: 0 })),
+            Some(8),
+            &mut |out| {
+                calls += 1;
+                Ok(tried(
+                    &[],
+                    if out.len() == 2 {
+                        Ok(())
+                    } else {
+                        Err(GenerateError::Message("other".into()))
+                    },
+                ))
+            },
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!((e.as_str(), calls), ("other", 2));
+    }
+
     /// Every engine refusal reads as words, never as a type's debug form.
     #[test]
     fn engine_refusals_read_as_words() {
@@ -314,6 +622,8 @@ mod tests {
         let c = one(GenerateError::Fill(FillError::Count { items: 3, locations: 2 }));
         assert!(c.starts_with("3 items to place and 2 free checks"), "{c}");
         assert!(one(GenerateError::Unbeatable { player: 0 }).contains("the goal unreachable"));
+        let f = one(GenerateError::Unfinishable("check `x` is not reached".into()));
+        assert_eq!(f, "the seed cannot be finished: check `x` is not reached");
     }
 }
 
@@ -339,13 +649,14 @@ impl Generator<'_> {
     ///
     /// # Errors
     /// No seeds, or a range that goes past the largest seed number.
-    pub fn check_seeds(
+    pub fn check_seeds<'a>(
         &self,
-        options: &HashMap<String, i64>,
+        ask: impl Into<Ask<'a>>,
         players: u32,
         from: u64,
         count: u64,
     ) -> Result<SeedCheck, String> {
+        let ask = ask.into();
         let after = count.checked_sub(1).ok_or("checking seeds takes at least 1 seed")?;
         let last = from
             .checked_add(after)
@@ -359,7 +670,7 @@ impl Generator<'_> {
         let mut c = SeedCheck::default();
         for seed in from..=last {
             let t = Instant::now();
-            let r = self.run(options, players, seed);
+            let r = self.run(ask, players, seed);
             c.times.push(t.elapsed());
             c.tried += 1;
             match r {

@@ -1,7 +1,7 @@
 // Golden vectors. Expected values were produced by an independent Python implementation of
 // `ChaCha8`, the sampling rules and HKDF-SHA256 (`ref.py`, standard library only). The zero-seed
 // first word also matches the well-known `ChaCha8` zero-key keystream (bytes 3e 00 ef 2f 89 5f 40 d6).
-use super::{SpecRng, derive};
+use super::{SpecRng, derive, named, root};
 use std::{format, string::String, vec::Vec};
 
 const ZERO: [u8; 32] = [0; 32];
@@ -186,4 +186,39 @@ fn from_u64_packs_the_seed_little_endian_then_zeros() {
     // Untagged is the tagged form with nothing set.
     let mut c = SpecRng::from_u64_tagged(9, &[0; 8], 0);
     assert_eq!(c.next_u64(), SpecRng::from_u64(9).next_u64());
+}
+
+/// Named sub-streams (design doc 20 section 2.10, `settings/<seat>/<key>`): HKDF with the
+/// name as the whole info, of any length, pinned by `ref.py`.
+#[test]
+fn named_sub_streams_match_the_reference() {
+    assert_eq!(
+        hex(&named(&inc(), b"settings/1/goal")),
+        "22b6ccedfbfcb3acf3ad43a24f6d740cefc119252d4560f29b8fa4109e519722"
+    );
+    assert_eq!(
+        hex(&named(&root(7), b"settings/1/file/block/1")),
+        "33fbad22aff0269e1b5cbb50d7ea4365ae6ed96ba856d633221a68e282028eaa"
+    );
+    // Longer than `derive`'s label buffer: still a stream, and a different one per name.
+    let long = [b'k'; 200];
+    assert_ne!(named(&inc(), &long), named(&inc(), &long[..199]));
+    // The root is the seed's 8 little-endian bytes, then zeros, as the shuffles' root.
+    let mut want = [0u8; 32];
+    want[0] = 7;
+    assert_eq!(root(7), want);
+}
+
+/// A uniform integer in a closed range, pinned by `ref.py`, and the edges.
+#[test]
+fn between_draws_in_the_closed_range() {
+    let mut r = SpecRng::from_seed(inc());
+    let got: Vec<i64> = (0..8).map(|_| r.between(-3, 4).unwrap()).collect();
+    assert_eq!(got, [-3, -2, 4, -1, 4, 4, 4, 0]);
+    let mut r = SpecRng::from_seed(inc());
+    assert_eq!(r.between(5, 5), Some(5));
+    assert_eq!(r.between(6, 5), None);
+    let x = r.between(i64::MIN, i64::MAX).unwrap();
+    let _ = x; // the whole range is one plain 64-bit draw: any value is in range
+    assert!((0..1000).all(|_| r.between(-1, 1).is_some_and(|v| (-1..=1).contains(&v))));
 }

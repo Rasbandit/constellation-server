@@ -58,6 +58,26 @@ pub struct Settled {
     pub hash: String,
 }
 
+/// The sub-stream name, under `settings/<seat>/`, of each entry of canonical JSON's `rules`
+/// and `place` (doc 20 section 2.10): `<layer>/block/<n>` and `<layer>/place/<n>`, where
+/// `<layer>` is `file` for the player's file and the token hash for a preset, and `<n>` counts
+/// from 1 inside that layer, so a change to one layer never moves another layer's draws.
+/// Canonical JSON holds them as `streams` (left out when there are none), so it reproduces a
+/// roll with the seed alone, and the hash covers them: the hash says what generation will do,
+/// and the same block in a preset or in the file draws from another stream.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Streams {
+    /// One per entry of `rules`.
+    rules: Vec<String>,
+    /// One per entry of `place`.
+    place: Vec<String>,
+}
+
+/// A layer's name in a stream: `file`, or the preset's token hash.
+fn layer_name(hash: Option<&String>) -> &str {
+    hash.map_or("file", String::as_str)
+}
+
 struct Load<'a> {
     s: &'a Schema,
     presets: &'a dyn Presets,
@@ -208,7 +228,7 @@ pub fn hash(v: &Value, sidecar: bool) -> String {
 }
 
 /// A list or counts value with `delta` added or removed (2.12, `+=` and `-=`).
-fn apply(cur: &Value, op: Op, delta: &Value) -> Value {
+pub(crate) fn apply(cur: &Value, op: Op, delta: &Value) -> Value {
     match (cur, delta) {
         (Value::Array(a), Value::Array(d)) => {
             // Names, or `[name, count]` pairs.
@@ -298,10 +318,11 @@ fn settle_layers(
     let mut maybe_surprise: BTreeSet<String> =
         eff.iter().filter(|(_, v)| matches!(v, Val::Surprise(_))).map(|(k, _)| k.clone()).collect();
     let (mut rules, mut looks_rules) = (Vec::new(), Vec::new());
+    let mut streams = Streams::default();
     let mut folding = true;
-    for (i, (layer, _)) in layers.iter().enumerate() {
+    for (i, (layer, hash)) in layers.iter().enumerate() {
         let file = layer.file.as_str();
-        for b in &layer.blocks {
+        for (n, b) in layer.blocks.iter().enumerate() {
             let mut ok = true;
             for c in &b.changes {
                 let label = s.label(&c.key);
@@ -379,6 +400,7 @@ fn settle_layers(
             }
             folding = false;
             rules.push(rule(b, &changes));
+            streams.rules.push(format!("{}/block/{}", layer_name(hash.as_ref()), n + 1));
         }
     }
     places(s, layers, &eff, &set_by, errs);
@@ -396,9 +418,11 @@ fn settle_layers(
     }
     let mut legacy = Map::new();
     let (mut place, mut connect, mut pin) = (Vec::new(), Vec::new(), Vec::new());
-    for (layer, _) in layers {
+    for (layer, hash) in layers {
         legacy.extend(layer.legacy.clone());
         place.extend(layer.place.iter().map(|p| p.json.clone()));
+        let name = layer_name(hash.as_ref());
+        streams.place.extend((1..=layer.place.len()).map(|n| format!("{name}/place/{n}")));
         connect.extend(layer.connect.iter().map(|c| c.0.clone()));
         pin.extend(layer.pin.iter().map(|p| p.0.clone()));
     }
@@ -417,6 +441,9 @@ fn settle_layers(
         "looks": {"options": looks_o, "surprise": looks_s, "rules": looks_rules},
         "legacy": legacy,
     });
+    if !streams.rules.is_empty() || !streams.place.is_empty() {
+        out["streams"] = json!({"rules": streams.rules, "place": streams.place});
+    }
     if let Some(p) = layers.last().and_then(|l| l.0.player.as_ref()) {
         out["player"] = json!(p);
     }
@@ -812,6 +839,26 @@ mod tests {
         assert_eq!(s.json["rules"], json!([]));
         let plain = settle_ok("settings for lanternfall\n", &presets());
         assert_eq!(s.hash, plain.hash);
+    }
+
+    /// Two files that roll apart never share a hash: the same block in a preset and in the
+    /// file draws from different streams (doc 20 section 2.10), so the hash covers `streams`.
+    #[test]
+    fn files_that_roll_apart_hash_apart() {
+        let block = "with 50% {\n  bombs = 7\n}\n";
+        let mut m = presets().0;
+        m.insert("blocky".to_owned(), alloc::format!("preset blocky for lanternfall\n{block}"));
+        let p = Map(m);
+        let a = settle_ok("settings for lanternfall\npreset blocky\n", &p);
+        let b = settle_ok(&alloc::format!("settings for lanternfall\n{block}"), &p);
+        assert_eq!(a.json["rules"], b.json["rules"]);
+        let s = lanternfall();
+        let differ = (0..20).any(|seed| {
+            crate::roll::roll(&a.json, &s, seed, 1).unwrap().options
+                != crate::roll::roll(&b.json, &s, seed, 1).unwrap().options
+        });
+        assert!(differ);
+        assert_ne!(a.hash, b.hash);
     }
 
     /// Review of PR 233, medium 7: `x all` takes what is left after `from_shuffle` (2.11).

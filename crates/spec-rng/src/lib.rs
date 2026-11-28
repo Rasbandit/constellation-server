@@ -75,6 +75,22 @@ impl SpecRng {
         }
     }
 
+    /// Uniform integer in the closed range `[lo, hi]`, or `None` when `lo > hi`: `lo` plus
+    /// [`SpecRng::below`] of the range's size, so it moves the stream as `below` does. The
+    /// whole `i64` range is one plain 64-bit draw.
+    pub fn between(&mut self, lo: i64, hi: i64) -> Option<i64> {
+        if lo > hi {
+            return None;
+        }
+        // `hi - lo` fits u64 for any lo <= hi; the size overflows only for the whole range.
+        let span = hi.abs_diff(lo);
+        let off = match span.checked_add(1) {
+            Some(n) => self.below(n)?,
+            None => self.next_u64(),
+        };
+        Some(lo.wrapping_add_unsigned(off))
+    }
+
     /// Index chosen by integer weights, or `None` if the weights are empty, sum to zero or
     /// overflow `u64`. A zero weight is never chosen.
     pub fn weighted_choice(&mut self, weights: &[u64]) -> Option<usize> {
@@ -111,6 +127,29 @@ pub fn derive(parent: &[u8; 32], label: &[u8], index: u32) -> Option<[u8; 32]> {
     let mut out = [0_u8; 32];
     Hkdf::<Sha256>::new(Some(DERIVE_SALT), parent).expand(info.get(..tail_end)?, &mut out).ok()?;
     Some(out)
+}
+
+/// The root seed of seed number `seed`: its 8 little-endian bytes, then zeros. Streams of a
+/// seed derive from it ([`derive`], [`named`]).
+#[must_use]
+pub fn root(seed: u64) -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[..8].copy_from_slice(&seed.to_le_bytes());
+    b
+}
+
+/// Child seed for a sub-stream named by a whole path, such as `settings/1/goal` (design doc 20
+/// section 2.10): `HKDF-SHA256(salt = "cwp-rng-v1", ikm = parent, info = name)`, 32 bytes. Any
+/// length, unlike [`derive`]'s labels. Names hold no zero byte, so they never meet a `derive`
+/// info, which has one.
+#[must_use]
+pub fn named(parent: &[u8; 32], name: &[u8]) -> [u8; 32] {
+    let mut out = [0_u8; 32];
+    // 32 bytes is far below HKDF-SHA256's 8160-byte limit, so the expand cannot fail.
+    if Hkdf::<Sha256>::new(Some(DERIVE_SALT), parent).expand(name, &mut out).is_err() {
+        unreachable!("HKDF-SHA256 expands 32 bytes");
+    }
+    out
 }
 
 #[cfg(test)]
