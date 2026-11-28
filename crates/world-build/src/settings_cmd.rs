@@ -1,5 +1,6 @@
-//! The settings side of `rando` (design doc 20 section 8.2): `rando check FILE.randoset` and
-//! `rando settings json FILE`, each with `--world PATH`. The world is found as section 5 says:
+//! The settings side of `rando` (design doc 20 section 8.2): `rando check FILE.randoset`,
+//! `rando settings json FILE` and `rando settings roll FILE --seed N [--seat N]`, each with
+//! `--world PATH`, and the settings file of `rando generate --settings FILE`. The world is found as section 5 says:
 //! the `--world` flag (a folder holding `rando.toml`, or a `.randopack`), then the header's
 //! `from` (relative to the settings file's folder), then the nearest folder above the file
 //! with a `rando.toml`. The cache and the registry, the fourth place, are not built yet.
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use config::Limits;
-use rando_settings::canon::{Presets, settle};
+use rando_settings::canon::{Presets, Settled, settle};
 use rando_settings::schema::Schema;
 use world_build::front::{Dir, Options};
 use world_build::meta::FILE;
@@ -112,16 +113,61 @@ fn find(file: &Path, text: &str, flag: Option<&Path>) -> Result<(Schema, Source)
     }
 }
 
-/// `rando check FILE.randoset` (`json` false) or `rando settings json FILE` (`json` true).
-pub fn run(file: &Path, world: Option<&Path>, json: bool) -> ExitCode {
-    let l = Limits::DESIGN;
+/// What to do with a settings file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// `rando check FILE.randoset`.
+    Check,
+    /// `rando settings json FILE`: canonical JSON, then the hash.
+    Json,
+    /// `rando settings roll FILE --seed N [--seat N]`: the file rolled for one seat.
+    Roll {
+        /// The seed number.
+        seed: u64,
+        /// The seat, 1 when not given.
+        seat: u32,
+    },
+}
+
+/// A settings file's name for messages, and its text.
+fn read(file: &Path) -> Result<(String, String), String> {
     let name = file
         .file_name()
         .map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
-    let text = match read_capped(file, l.settings_max_bytes) {
+    let text = read_capped(file, Limits::DESIGN.settings_max_bytes)
+        .map_err(|e| format!("{e} (settings_max_bytes)"))?;
+    Ok((name, text))
+}
+
+/// `rando generate --settings FILE`: the file settled against `built`, the world in `dir`,
+/// with that world's presets.
+///
+/// # Errors
+/// Every message, as printed.
+pub fn for_world(
+    file: &Path,
+    built: &world_build::Built,
+    dir: &Path,
+) -> Result<(Schema, Settled), Vec<String>> {
+    let l = Limits::DESIGN;
+    let (name, text) = read(file).map_err(|e| Vec::from([e]))?;
+    let schema = built
+        .settings_schema()
+        .and_then(|t| Schema::parse(&t, &l))
+        .map_err(|e| Vec::from([format!("{name}: {e}")]))?;
+    let found = Found(Source::Folder(dir.to_path_buf()));
+    let settled = settle(&text, &name, &schema, &found, &l)
+        .map_err(|list| list.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+    Ok((schema, settled))
+}
+
+/// `rando check FILE.randoset`, `rando settings json FILE` or `rando settings roll FILE`.
+pub fn run(file: &Path, world: Option<&Path>, mode: Mode) -> ExitCode {
+    let l = Limits::DESIGN;
+    let (name, text) = match read(file) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("error: {e} (settings_max_bytes)");
+            eprintln!("error: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -133,13 +179,28 @@ pub fn run(file: &Path, world: Option<&Path>, json: bool) -> ExitCode {
         }
     };
     match settle(&text, &name, &schema, &Found(source), &l) {
-        Ok(s) => {
-            if json {
+        Ok(s) => match mode {
+            Mode::Check => ExitCode::SUCCESS,
+            Mode::Json => {
                 print!("{}", s.canonical);
                 println!("{}", s.hash);
+                ExitCode::SUCCESS
             }
-            ExitCode::SUCCESS
-        }
+            Mode::Roll { seed, seat } => {
+                let shown = rando_settings::roll::roll(&s, &schema, seed, seat)
+                    .and_then(|r| world_build::canon::to_string(&r.json()));
+                match shown {
+                    Ok(t) => {
+                        print!("{t}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("error: {name}: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+        },
         Err(list) => {
             for e in &list {
                 eprintln!("error: {e}");
@@ -149,17 +210,55 @@ pub fn run(file: &Path, world: Option<&Path>, json: bool) -> ExitCode {
     }
 }
 
-/// `rando check`'s or `rando settings json`'s arguments: the file and `--world PATH`.
-pub fn args(rest: &[String]) -> Option<(PathBuf, Option<PathBuf>)> {
-    let (mut file, mut world) = (None, None);
+/// The arguments of `rando check`, `rando settings json` (`roll` false) or `rando settings
+/// roll` (`roll` true): the file, `--world PATH`, and for `roll` `--seed N` (required) and
+/// `--seat N`. `Err` is the message for a bad number; `Ok(None)` means show the usage.
+pub fn args(
+    rest: &[String],
+    roll: bool,
+) -> Result<Option<(PathBuf, Option<PathBuf>, Mode)>, String> {
+    let (mut file, mut world, mut seed, mut seat) = (None, None, None, None);
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--world" => world = Some(PathBuf::from(it.next()?)),
-            s if s.starts_with('-') => return None,
+            "--world" => match it.next() {
+                Some(p) => world = Some(PathBuf::from(p)),
+                None => return Ok(None),
+            },
+            "--seed" | "--seat" if roll => {
+                let Some(v) = it.next() else { return Ok(None) };
+                if a == "--seed" {
+                    seed = Some(seed_number(v)?);
+                } else {
+                    seat = Some(seat_number(v)?);
+                }
+            }
+            s if s.starts_with('-') => return Ok(None),
             s if file.is_none() => file = Some(PathBuf::from(s)),
-            _ => return None,
+            _ => return Ok(None),
         }
     }
-    Some((file?, world))
+    let Some(file) = file else { return Ok(None) };
+    let mode = match (roll, seed) {
+        (false, _) => Mode::Check,
+        (true, Some(seed)) => Mode::Roll { seed, seat: seat.unwrap_or(1) },
+        (true, None) => return Err("`rando settings roll` takes `--seed N`".into()),
+    };
+    Ok(Some((file, world, mode)))
+}
+
+/// `--seed`'s number: 0 to [`config::SEED_NUMBER_MAX`], as `rando generate` takes it.
+pub fn seed_number(v: &str) -> Result<u64, String> {
+    v.parse::<u64>()
+        .ok()
+        .filter(|n| *n <= config::SEED_NUMBER_MAX)
+        .ok_or_else(|| format!("--seed takes a whole number from 0 to {}", config::SEED_NUMBER_MAX))
+}
+
+/// `--seat`'s number: the lobby's seat, from 1 (design doc 20 section 2.10).
+pub fn seat_number(v: &str) -> Result<u32, String> {
+    v.parse::<u32>()
+        .ok()
+        .filter(|n| *n >= 1 && usize::try_from(*n).is_ok_and(|n| n <= config::ROOM_MAX_PLAYERS))
+        .ok_or_else(|| format!("--seat takes a number from 1 to {}", config::ROOM_MAX_PLAYERS))
 }

@@ -173,3 +173,212 @@ fn fmt_formats_settings_files_too() {
     let o = rando(&["fmt", t.0.to_str().unwrap(), "--check"]);
     assert!(text(&o.stderr).contains("broken.randoset:2:"), "{}", text(&o.stderr));
 }
+
+/// A settings file with a surprise of each kind the cinderfall world takes, a block, a start
+/// item and a hand placement.
+const ROLLED: &str = "settings for cinderfall\nplayer \"Mira\"\ndifficulty = any\nrelics_needed = between(1, 4, high)\nsunken_vault = chance(on 30%, off 70%)\nstart_with = { items = [bombs] }\n\nwhen difficulty = expert {\n  start_lantern = on\n}\n\nplace lantern at well_bucket\n";
+
+#[test]
+fn settings_roll_prints_the_rolled_file_the_same_every_time() {
+    let t = Temp::new("roll");
+    let f = t.write("mira.randoset", ROLLED);
+    let world = fixture();
+    let w = world.to_str().unwrap();
+    let a = rando(&["settings", "roll", &f, "--seed", "7", "--world", w]);
+    assert!(a.status.success(), "{}", text(&a.stderr));
+    let b = rando(&["settings", "roll", &f, "--seed", "7", "--world", w]);
+    assert_eq!(a.stdout, b.stdout);
+    // Golden: pinned within one engine version (seed stability across versions is not
+    // required, D-140).
+    assert_eq!(text(&a.stdout), GOLDEN_ROLL);
+    let v: serde_json::Value = serde_json::from_slice(&a.stdout).unwrap();
+    assert_eq!((v["seed"].as_u64(), v["seat"].as_u64()), (Some(7), Some(1)));
+    for k in ["difficulty", "relics_needed", "sunken_vault"] {
+        assert_eq!(v["drawn"][k], v["options"][k], "{k}");
+    }
+    assert_eq!(v["rules"][0]["applied"], v["options"]["difficulty"] == "expert");
+    // Another seat or seed draws from other streams.
+    let others: Vec<Vec<u8>> = (1..6)
+        .map(|n| {
+            rando(&["settings", "roll", &f, "--seed", "7", "--seat", &n.to_string(), "--world", w])
+                .stdout
+        })
+        .collect();
+    assert_eq!(others[0], a.stdout);
+    assert!(others[1..].iter().any(|o| *o != a.stdout));
+    let r = rando(&["settings", "roll", &f, "--world", w]);
+    assert!(!r.status.success() && text(&r.stderr).contains("takes `--seed N`"));
+    let r = rando(&["settings", "roll", &f, "--seed", "7", "--seat", "0", "--world", w]);
+    assert!(!r.status.success() && text(&r.stderr).contains("--seat takes a number from 1"));
+}
+
+const GOLDEN_ROLL: &str = concat!(
+    r#"{"connect":[],"drawn":{"difficulty":"standard","relics_needed":3,"sunken_vault":false},"format":"rolled/1","hash":"45937e3d32d102b572307b1c478ee5903629a9b3f1b109f4d6e01ba4b8600b00","looks":{"options":{},"rules":[],"surprise":{}},"options":{"difficulty":"standard","important_at":[],"keep_home":[],"keep_moving":"gentle","must_reach":"everything","no_important_at":[],"relics_needed":3,"reveal_items":[],"reveal_places":[],"send_away":[],"shared_items":[],"start_lantern":false,"start_with":{"from_shuffle":[],"items":[["bombs",1]]},"sunken_vault":false},"pin":[],"place":[{"applies":true,"at":["well_bucket"],"chance":100,"copy":false,"if_possible":false,"items":[["lantern",1]],"places":["well_bucket"],"take":[["lantern",1]]}],"player":"Mira","rules":[{"add":{},"applied":false,"chance":100,"remove":{},"set":{"start_lantern":true},"when":[["difficulty","expert"]]}],"seat":1,"seed":7,"version":"1.0.0","world":"cinderfall"}"#,
+    "\n"
+);
+
+fn generate_with(t: &Temp, settings: &str, out: &str, extra: &[&str]) -> Output {
+    let f = t.write("mira.randoset", settings);
+    let world = fixture();
+    let o = t.0.join(out);
+    rando(
+        &[
+            &[
+                "generate",
+                world.to_str().unwrap(),
+                "--settings",
+                &f,
+                "--seed",
+                "11",
+                "--format",
+                "json",
+            ],
+            extra,
+            &["-o", o.to_str().unwrap()],
+        ]
+        .concat(),
+    )
+}
+
+#[test]
+fn generate_with_settings_rolls_places_and_records_the_draws() {
+    let t = Temp::new("generate");
+    let a = generate_with(&t, ROLLED, "a", &[]);
+    assert!(a.status.success(), "{}", text(&a.stderr));
+    let b = generate_with(&t, ROLLED, "b", &[]);
+    assert!(b.status.success(), "{}", text(&b.stderr));
+    let read = |d: &str, f: &str| {
+        let p = t.0.join(d).join(f);
+        std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    };
+    assert_eq!(read("a", "cinderfall-11.seed"), read("b", "cinderfall-11.seed"));
+    let spoiler = read("a", "cinderfall-11-spoiler.json");
+    assert_eq!(spoiler, read("b", "cinderfall-11-spoiler.json"));
+    let s: serde_json::Value = serde_json::from_slice(&spoiler).unwrap();
+    let mine = &s["settings"]["P1"];
+    let drawn = &mine["drawn"];
+    // The spoiler's options are the drawn ones, as the author writes them.
+    let shown = |v: &serde_json::Value| match v {
+        serde_json::Value::Bool(b) => if *b { "on" } else { "off" }.to_owned(),
+        serde_json::Value::String(x) => x.clone(),
+        v => v.to_string(),
+    };
+    for k in ["difficulty", "relics_needed", "sunken_vault"] {
+        assert_eq!(s["options"][k].as_str().unwrap(), shown(&drawn[k]), "{k}");
+    }
+    assert_eq!(mine["place"][0]["placed"], serde_json::json!([["lantern", "well_bucket"]]));
+    let at_well: Vec<&serde_json::Value> = s["placements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["location"] == "well_bucket")
+        .collect();
+    assert_eq!(at_well[0]["item"], "lantern");
+    // The same file rolled alone agrees with what the seed drew.
+    let f = t.0.join("mira.randoset");
+    let world = fixture();
+    let r = rando(&[
+        "settings",
+        "roll",
+        f.to_str().unwrap(),
+        "--seed",
+        "11",
+        "--world",
+        world.to_str().unwrap(),
+    ]);
+    let v: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(&v["drawn"], drawn);
+    // A room of two rolls each seat apart, and the text spoiler says what was drawn.
+    let two = generate_with(&t, ROLLED, "two", &["--players", "2"]);
+    assert!(two.status.success(), "{}", text(&two.stderr));
+    let s: serde_json::Value =
+        serde_json::from_slice(&read("two", "cinderfall-11-spoiler.json")).unwrap();
+    assert_eq!(
+        (s["settings"]["P1"]["seat"].as_u64(), s["settings"]["P2"]["seat"].as_u64()),
+        (Some(1), Some(2))
+    );
+    let txt = generate_with(&t, ROLLED, "txt", &["--format", "text"]);
+    assert!(txt.status.success(), "{}", text(&txt.stderr));
+    let spoiler = String::from_utf8(read("txt", "cinderfall-11-spoiler.txt")).unwrap();
+    assert!(spoiler.contains("Drawn for you"), "{spoiler}");
+    assert!(spoiler.contains("place 1: lantern at well_bucket"), "{spoiler}");
+}
+
+/// The seed bundle carries what was drawn, per seat, beside the shuffle results.
+#[test]
+fn the_seed_bundle_carries_the_draws() {
+    use world_build::front::{Dir, Options};
+    use world_build::generate::{Ask, Generator};
+    let built = world_build::build(&Dir(fixture()), &Options::default()).unwrap();
+    let l = config::Limits::DESIGN;
+    let schema =
+        rando_settings::schema::Schema::parse(&built.settings_schema().unwrap(), &l).unwrap();
+    let settled = rando_settings::canon::settle(
+        ROLLED,
+        "mira.randoset",
+        &schema,
+        &rando_settings::canon::NoPresets,
+        &l,
+    )
+    .unwrap();
+    let g = Generator::new(&built).unwrap();
+    let made =
+        g.run(Ask::Settings { settled: &settled, schema: &schema, seat: None }, 1, 11).unwrap();
+    let (file, _) = data_fill::prepared::build(&built.manifest).unwrap();
+    let game = data_fill::prepared::seed_game(&file).unwrap().to_vec();
+    let bundle = seed_bundle::v2::decode(made.file, |_| Ok(game.clone()), u64::MAX).unwrap();
+    let rec = &bundle.slots[0].slot_data["settings"];
+    assert_eq!(rec["drawn"], made.spoiler["settings"]["P1"]["drawn"]);
+    assert_eq!(rec["seat"], 1);
+}
+
+#[test]
+fn what_the_engine_does_not_read_yet_is_refused_by_name() {
+    let t = Temp::new("not-yet");
+    let cases = [
+        ("keep_moving = strong\n", "`keep_moving`, other than its default, is not supported yet"),
+        (
+            "connect chapel_door to inn_door\n",
+            "`connect` (the engine has no fixed exit links) is not supported yet",
+        ),
+        ("place lantern at early_places\n", "`early_places` and `later_places`"),
+    ];
+    for (body, want) in cases {
+        let r = generate_with(&t, &format!("settings for cinderfall\n{body}"), "out", &[]);
+        assert!(!r.status.success(), "{body}");
+        assert!(text(&r.stderr).contains(want), "{body}: {}", text(&r.stderr));
+    }
+    // A strict placement that cannot be kept refuses the seed; `if_possible` drops it.
+    let r = generate_with(
+        &t,
+        "settings for cinderfall\nplace lantern x 2 at [well_bucket, fountain_coin] copy\nplace lantern at well_bucket\n",
+        "out",
+        &[],
+    );
+    assert!(
+        text(&r.stderr).contains("settings.placement: `place` line 2 cannot be kept"),
+        "{}",
+        text(&r.stderr)
+    );
+    let r = generate_with(
+        &t,
+        "settings for cinderfall\nplace bombs at well_bucket\nplace lantern at well_bucket if_possible\n",
+        "soft",
+        &[],
+    );
+    assert!(r.status.success(), "{}", text(&r.stderr));
+    let s: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(t.0.join("soft/cinderfall-11-spoiler.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        s["settings"]["P1"]["place"][1]["dropped"].as_str().unwrap().contains("no place is left")
+    );
+    // One source of options.
+    let r =
+        generate_with(&t, "settings for cinderfall\n", "out", &["--option", "difficulty=expert"]);
+    assert!(
+        !r.status.success()
+            && text(&r.stderr).contains("--settings takes every option from the file")
+    );
+}

@@ -9,10 +9,35 @@ use std::time::{Duration, Instant};
 use data_fill::FillError;
 use data_fill::prepared::{self, Prepared, SEED_MAX_BYTES};
 use data_fill::seed::{FillReport, GenerateError, Player, encode_on, generate_on};
+use rando_settings::canon::Settled;
+use rando_settings::schema::Schema;
 use seed_bundle::SeedBundle;
 use serde_json::{Value, json};
 
 use crate::Built;
+
+/// What a seed's players are filled with.
+#[derive(Debug, Clone, Copy)]
+pub enum Ask<'a> {
+    /// The same option values for every player (the rest at their defaults).
+    Options(&'a HashMap<String, i64>),
+    /// A settings file (design doc 20), settled against the world's schema and rolled per
+    /// seat from the seed: player `k` is seat `k`, or `seat` in a room of one.
+    Settings {
+        /// The file, layered with its presets.
+        settled: &'a Settled,
+        /// The world's settings schema.
+        schema: &'a Schema,
+        /// The seat of a room of one; 1 when not given.
+        seat: Option<u32>,
+    },
+}
+
+impl<'a> From<&'a HashMap<String, i64>> for Ask<'a> {
+    fn from(o: &'a HashMap<String, i64>) -> Self {
+        Ask::Options(o)
+    }
+}
 
 /// A built world, prepared once for the engine: what every seed of it starts from.
 pub struct Generator<'b> {
@@ -56,14 +81,16 @@ impl<'b> Generator<'b> {
         Ok(Self { built, prepared, regions })
     }
 
-    /// Fill a room of `players` copies of the world with `options` (defaults for the rest)
-    /// at random stream `seed`. The same arguments always give the same seed and spoiler.
+    /// Fill a room of `players` copies of the world, asked for by option values or a
+    /// settings file ([`Ask`]), at random stream `seed`. The same arguments always give the
+    /// same seed and spoiler.
     ///
     /// # Errors
-    /// A bad instance, or a seed the engine cannot make, said for an author ([`explain`]).
-    pub fn run(
+    /// A bad instance, a settings file the engine cannot follow yet, or a seed the engine
+    /// cannot make, said for an author ([`explain`]).
+    pub fn run<'a>(
         &self,
-        options: &HashMap<String, i64>,
+        ask: impl Into<Ask<'a>>,
         players: u32,
         seed: u64,
     ) -> Result<Seed, String> {
@@ -75,14 +102,42 @@ impl<'b> Generator<'b> {
         if seed > config::SEED_NUMBER_MAX {
             return Err(format!("a seed is a number from 0 to {}", config::SEED_NUMBER_MAX));
         }
-        let instance = self.built.instance(options)?;
-        let players: Vec<Player> = (1..=players)
-            .map(|k| Player { name: format!("P{k}"), instance: instance.clone() })
-            .collect();
+        let name_of = |k: u32| format!("P{k}");
+        let (options, players, seats) = match ask.into() {
+            Ask::Options(options) => {
+                let instance = self.built.instance(options)?;
+                let players: Vec<Player> = (1..=players)
+                    .map(|k| Player { name: name_of(k), instance: instance.clone() })
+                    .collect();
+                (options.clone(), players, Vec::new())
+            }
+            Ask::Settings { settled, schema, seat } => {
+                let (mut first, mut list, mut seats) = (None, Vec::new(), Vec::new());
+                for k in 1..=players {
+                    let at = if players == 1 { seat.unwrap_or(1) } else { k };
+                    let mut rolled = rando_settings::roll::roll(settled, schema, seed, at)?;
+                    let s = crate::settings::seat(self.built, schema, &mut rolled)?;
+                    first.get_or_insert(s.options);
+                    list.push(Player { name: name_of(k), instance: s.instance });
+                    seats.push(s.record);
+                }
+                (first.unwrap_or_default(), list, seats)
+            }
+        };
         let name = format!("{}-{seed}", self.prepared.game());
         let (mut bundle, report) =
             generate_on(&self.prepared, &name, &players, seed).map_err(|e| explain(e, &players))?;
-        let spoiler = self.spoiler(&bundle, options, seed, &report);
+        // What was drawn and placed goes into the bundle per seat, beside the shuffle results
+        // (doc 20 section 2.10, "Where the results go").
+        for (slot, record) in bundle.slots.iter_mut().zip(&seats) {
+            slot.slot_data["settings"] = record.clone();
+        }
+        let mut spoiler = self.spoiler(&bundle, &options, seed, &report);
+        if !seats.is_empty() {
+            let by_player: BTreeMap<&str, &Value> =
+                players.iter().map(|p| p.name.as_str()).zip(&seats).collect();
+            spoiler["settings"] = json!(by_player);
+        }
         let file = encode_on(&self.prepared, &mut bundle, SEED_MAX_BYTES)?;
         Ok(Seed { seed, name, file, spoiler, report })
     }
@@ -272,6 +327,37 @@ pub fn spoiler_text(s: &Value) -> String {
             }
         }
     }
+    if let Some(set) = s["settings"].as_object().filter(|m| !m.is_empty()) {
+        line(&mut out, "\nDrawn for you (settings file)".into());
+        let pad = if multi { "    " } else { "  " };
+        let mut set: Vec<(&String, &Value)> = set.iter().collect();
+        set.sort_by_key(|(player, _)| rank(player));
+        let shown = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+        for (player, r) in set {
+            if multi {
+                line(&mut out, format!("  {player} (seat {})", r["seat"]));
+            }
+            for (k, v) in r["drawn"].as_object().into_iter().flatten() {
+                line(&mut out, format!("{pad}{k}: {}", shown(v)));
+            }
+            for (i, b) in r["rules"].as_array().into_iter().flatten().enumerate() {
+                let done = if b["applied"] == true { "applied" } else { "did not apply" };
+                line(&mut out, format!("{pad}rule {}: {done}", i + 1));
+            }
+            for p in r["place"].as_array().into_iter().flatten() {
+                let n = &p["line"];
+                if p["applied"] != true {
+                    line(&mut out, format!("{pad}place {n}: did not apply (its chance)"));
+                }
+                for x in p["placed"].as_array().into_iter().flatten() {
+                    line(&mut out, format!("{pad}place {n}: {} at {}", shown(&x[0]), shown(&x[1])));
+                }
+                if let Some(why) = p["dropped"].as_str() {
+                    line(&mut out, format!("{pad}place {n}: dropped, {why}"));
+                }
+            }
+        }
+    }
     let f = &s["fill"];
     line(&mut out, "\nFill".into());
     line(&mut out, format!("  attempts: {} (restarts {})", f["attempts"], f["restarts"]));
@@ -337,13 +423,14 @@ impl Generator<'_> {
     ///
     /// # Errors
     /// No seeds, or a range that goes past the largest seed number.
-    pub fn check_seeds(
+    pub fn check_seeds<'a>(
         &self,
-        options: &HashMap<String, i64>,
+        ask: impl Into<Ask<'a>>,
         players: u32,
         from: u64,
         count: u64,
     ) -> Result<SeedCheck, String> {
+        let ask = ask.into();
         let after = count.checked_sub(1).ok_or("checking seeds takes at least 1 seed")?;
         let last =
             from.checked_add(after).filter(|l| *l <= config::SEED_NUMBER_MAX).ok_or_else(|| {
@@ -355,7 +442,7 @@ impl Generator<'_> {
         let mut c = SeedCheck::default();
         for seed in from..=last {
             let t = Instant::now();
-            let r = self.run(options, players, seed);
+            let r = self.run(ask, players, seed);
             c.times.push(t.elapsed());
             c.tried += 1;
             match r {
