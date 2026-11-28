@@ -1781,19 +1781,20 @@ impl crate::PackageStore for PgLogStore {
         self.isolated(move |c| {
             Box::pin(async move {
                 let e = |e: sqlx::Error| db::<StoreError>(&e);
-                // The name's row first, then its lock: publishes of one name take turns, so
-                // the count read under it is the one the insert lands on (READ COMMITTED: each
-                // statement after the lock reads afresh).
+                // The name is claimed, then locked, in the one transaction: publishes of one
+                // name take turns, so the count read under the lock is the one the insert lands
+                // on (READ COMMITTED: each statement after the lock reads afresh), and a
+                // failure claims nothing.
+                let mut tx = c.begin().await.map_err(e)?;
                 sqlx::query(
                     "INSERT INTO world_packages (name, owner) VALUES ($1, $2) \
                      ON CONFLICT (name) DO NOTHING",
                 )
                 .bind(&v.name)
                 .bind(&v.owner)
-                .execute(&mut *c)
+                .execute(&mut *tx)
                 .await
                 .map_err(e)?;
-                let mut tx = c.begin().await.map_err(e)?;
                 let owner: String = sqlx::query_scalar(
                     "SELECT owner FROM world_packages WHERE name = $1 FOR UPDATE",
                 )

@@ -465,9 +465,9 @@ pub(super) async fn put_package(State(w): State<Arc<Worlds>>, who: Identity, bod
     upload_package(&w, &who.name, &body).await
 }
 
-/// Check a package in a capped child process, then the version rules, then the manifest's
-/// engine check, then store the manifest and publish the version. A refused upload stores
-/// nothing.
+/// Check a package in a capped child process, then the manifest's engine check, store the
+/// manifest, then check the version rules and publish the version under the name's lock. A
+/// refused upload publishes nothing.
 pub(super) async fn upload_package(w: &Worlds, owner: &str, body: &[u8]) -> Reply {
     let Ok(_check) = w.checks.try_acquire() else {
         return Ok(busy(w, "too many packages are being checked"));
@@ -494,7 +494,22 @@ pub(super) async fn upload_package(w: &Worlds, owner: &str, body: &[u8]) -> Repl
         manifest: id,
         sums,
     };
-    let mut prepared = None;
+    // The engine's check, then the manifest stored, before any version names it: a version's
+    // manifest always exists (the store's foreign key). A refusal below leaves only this
+    // content-addressed manifest, which `PUT /api/manifests` would store for anyone: a refused
+    // upload publishes nothing.
+    let (found, prepared) = prepare_manifest(w, manifest).await.map_err(failure_reply)?;
+    if found["game"].as_str() != Some(p.name.as_str()) {
+        return Err(refused(format!(
+            "meta.json names {}, the manifest's game is {}",
+            p.name, found["game"]
+        )));
+    }
+    let file = format!("{}-{}.{}", p.name, p.version, world_build::pack::EXT);
+    w.manifests.put(&file, manifest, &found).await.map_err(store_error)?;
+    if let Err(e) = w.manifests.put_prepared(&hex(&id), prepared).await {
+        tracing::warn!(error = ?e, "the prepared world was not stored; a generation will");
+    }
     // A version published since the read below makes the publish stale: read and check again.
     for _ in 0..w.limits.package_publish_tries {
         let published = w.store.package_versions(&p.name).await.map_err(store_error)?;
@@ -512,59 +527,20 @@ pub(super) async fn upload_package(w: &Worlds, owner: &str, body: &[u8]) -> Repl
             let old: Value = serde_json::from_slice(&old).map_err(internal)?;
             ids_kept(&old, &new, &v.version).map_err(refused)?;
         }
-        if prepared.is_none() {
-            let (found, file) = prepare_manifest(w, manifest).await.map_err(failure_reply)?;
-            if found["game"].as_str() != Some(p.name.as_str()) {
-                return Err(refused(format!(
-                    "meta.json names {}, the manifest's game is {}",
-                    p.name, found["game"]
-                )));
-            }
-            prepared = Some((found, file));
-        }
-        let (found, file) = prepared.as_ref().ok_or_else(|| internal("no prepared world"))?;
-        let stored = Stored { manifest, found, prepared: file };
-        let reply = match publish(w, &version, published.len(), &stored).await? {
-            log::PackagePut::Added => StatusCode::CREATED,
-            log::PackagePut::Same => StatusCode::OK,
-            log::PackagePut::Taken => return Err(taken()),
-            log::PackagePut::NotOwner => return Err(not_owner()),
-            log::PackagePut::Stale => continue,
-        };
+        // `Same` answers with this upload's manifest id: equal to the stored one, since the
+        // stored `sums` covers `manifest.json`.
+        let reply =
+            match w.store.package_put(&version, published.len()).await.map_err(store_error)? {
+                log::PackagePut::Added => StatusCode::CREATED,
+                log::PackagePut::Same => StatusCode::OK,
+                log::PackagePut::Taken => return Err(taken()),
+                log::PackagePut::NotOwner => return Err(not_owner()),
+                log::PackagePut::Stale => continue,
+            };
         tracing::info!(name = p.name, version = p.version, "package published");
         return Ok(json_reply(reply, &package_json(&p, &id)));
     }
     Ok(busy(w, "other versions of this package are being published"))
-}
-
-/// What a published version stores: its manifest, what the engine check found, and the
-/// prepared world it compiled.
-pub(super) struct Stored<'a> {
-    pub(super) manifest: &'a [u8],
-    pub(super) found: &'a Value,
-    pub(super) prepared: &'a [u8],
-}
-
-/// Record version `v` (checked against `seen` published versions), then, only once it is
-/// recorded (or was already, a retry), store its manifest and prepared world: a refused
-/// version stores nothing. A retry stores the manifest again, which heals a version whose
-/// manifest store failed after it was recorded (the store keeps one copy per hash).
-pub(super) async fn publish(
-    w: &Worlds,
-    v: &log::PackageVersion,
-    seen: usize,
-    stored: &Stored<'_>,
-) -> Result<log::PackagePut, (StatusCode, String)> {
-    let put = w.store.package_put(v, seen).await.map_err(store_error)?;
-    if matches!(put, log::PackagePut::Added | log::PackagePut::Same) {
-        let file = format!("{}-{}.{}", v.name, v.version, world_build::pack::EXT);
-        w.manifests.put(&file, stored.manifest, stored.found).await.map_err(store_error)?;
-        if let Err(e) = w.manifests.put_prepared(&hex(&v.manifest), stored.prepared.to_vec()).await
-        {
-            tracing::warn!(error = ?e, "the prepared world was not stored; a generation will");
-        }
-    }
-    Ok(put)
 }
 
 fn package_json(p: &Checked, manifest: &log::BlobKey) -> Value {
@@ -581,6 +557,12 @@ pub(super) async fn package_manifest(
     let v = versions.iter().find(|v| v.version == version);
     v.map(|v| hex(&v.manifest))
         .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("package: no published {name} {version}")))
+}
+
+/// A package's entries, for the route tests.
+#[cfg(test)]
+pub(crate) fn tests_unzip(zip: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    unzip(zip, &Caps::of(&Limits::DESIGN)).unwrap()
 }
 
 #[cfg(test)]

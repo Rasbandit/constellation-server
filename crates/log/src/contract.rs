@@ -547,6 +547,7 @@ async fn two_publishes_over_one_base_store_one_and_the_other_is_stale<S: Store>(
         manifest: blob_key(b"manifest"),
         sums: blob_key(version.as_bytes()),
     };
+    s.manifest_put(&manifest("m.json", "race", b"manifest"), b"manifest").await.unwrap();
     assert_eq!(s.package_put(&v("1.0.0"), 0).await.unwrap(), Added);
     for round in 0..20 {
         let (a, b) = (format!("1.{}.1", round + 1), format!("1.{}.2", round + 1));
