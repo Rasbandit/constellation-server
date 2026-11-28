@@ -252,7 +252,10 @@ fn fill_on(
         crate::shuffle::room(&[on.0], &insts, rng_seed).map_err(|e| {
             let e = format!("world {:?}: {e}", on.1);
             // Typed by the world itself, not by the message: a player whose unshuffled world is
-            // not whole cannot be finished by any layout.
+            // not whole cannot be finished by any layout. shortcut: the unshuffled layout stands
+            // in for every layout, so a world whose vanilla layout is not whole but a shuffled one
+            // could be is typed unfinishable too (a bounded soft-line search, then this message);
+            // ask the layout solve itself once doc 17 lets a shuffle open what the options close.
             if insts.iter().any(|i| crate::shuffle::whole(on.0, i) == Some(false)) {
                 GenerateError::Unfinishable(e)
             } else {

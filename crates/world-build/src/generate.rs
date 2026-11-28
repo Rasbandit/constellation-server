@@ -35,8 +35,11 @@ pub enum Ask<'a> {
     },
 }
 
-/// One try at a room, filled or not.
-struct Tried {
+/// The soft lines left out of a try, by `(seat, line)`, each with the reason the spoiler gives.
+type LeftOut = BTreeMap<(usize, usize), &'static str>;
+
+/// One try at a room, filled or not: `B` is what a fill gives (a stand-in in tests).
+struct Tried<B = (SeedBundle, FillReport)> {
     list: Vec<Player>,
     /// Per seat: the spoiler record and the seat's `slot_data`.
     seats: Vec<(Value, Value)>,
@@ -44,7 +47,7 @@ struct Tried {
     soft: Vec<(usize, usize)>,
     /// `(seat, line)` of each strict `place` line that placed something.
     hard: Vec<(usize, usize)>,
-    result: Result<(SeedBundle, FillReport), GenerateError>,
+    result: Result<B, GenerateError>,
 }
 
 impl<'a> From<&'a HashMap<String, i64>> for Ask<'a> {
@@ -121,27 +124,15 @@ impl<'b> Generator<'b> {
         let name = format!("{}-{seed}", self.prepared.game());
         let ask = ask.into();
         let options = if let Ask::Options(o) = ask { Some(o) } else { None };
-        let none = BTreeMap::new();
+        let none = LeftOut::new();
         let first = self.attempt(ask, players, seed, &name, &none)?;
-        let soft = first.soft.clone();
-        let done = match first.result {
-            Ok(r) => Tried { result: Ok(r), ..first },
-            Err(e) => {
-                let limits = match ask {
-                    Ask::Settings { limits, .. } if e.cannot_finish() && !soft.is_empty() => limits,
-                    _ => return Err(explain(e, &first.list)),
-                };
-                if limits.settings_max_soft_retries == 0 {
-                    return Err(format!(
-                        "{}\n  note: it was not tried without its {} `if_possible` placement{}: the retry budget (settings_max_soft_retries) is 0",
-                        explain(e, &first.list),
-                        soft.len(),
-                        if soft.len() == 1 { "" } else { "s" }
-                    ));
-                }
-                self.without_soft(ask, players, seed, &name, &soft, limits)?
-            }
+        let budget = match ask {
+            Ask::Settings { limits, .. } => Some(limits.settings_max_soft_retries),
+            Ask::Options(_) => None,
         };
+        let done = soft_search(first, budget, &mut |out: &LeftOut| {
+            self.attempt(ask, players, seed, &name, out)
+        })?;
         let Tried { list: players, seats, result, .. } = done;
         let Ok((mut bundle, report)) = result else {
             return Err("a seed search ended without a seed".into());
@@ -173,7 +164,7 @@ impl<'b> Generator<'b> {
         players: u32,
         seed: u64,
         name: &str,
-        left_out: &BTreeMap<(usize, usize), &'static str>,
+        left_out: &LeftOut,
     ) -> Result<Tried, String> {
         let name_of = |k: u32| format!("P{k}");
         let (mut list, mut seats, mut soft, mut hard) =
@@ -205,78 +196,6 @@ impl<'b> Generator<'b> {
         }
         let result = generate_on(&self.prepared, name, &list, seed);
         Ok(Tried { list, seats, soft, hard, result })
-    }
-
-    /// A seed that cannot be finished with its `if_possible` lines (doc 20 section 2.11): one
-    /// fill with every soft line left out (when that fails too, the strict lines or the world
-    /// are at fault, and it is an error naming them), then each soft line added back in line
-    /// order, kept when the seed still finishes. At most `settings_max_soft_retries` extra
-    /// fills; past them the soft lines left are dropped as over the budget.
-    ///
-    /// # Errors
-    /// The seed cannot be finished without its soft lines either, the budget allows no try, or
-    /// a try fails for another reason.
-    fn without_soft(
-        &self,
-        ask: Ask<'_>,
-        players: u32,
-        seed: u64,
-        name: &str,
-        soft: &[(usize, usize)],
-        limits: &rando_limits::Limits,
-    ) -> Result<Tried, String> {
-        use crate::settings::{BUDGET, SEARCHING, UNFINISHABLE};
-        let budget = limits.settings_max_soft_retries;
-        let many = |n: usize| if n == 1 { "" } else { "s" };
-        let all_out: BTreeMap<(usize, usize), &'static str> =
-            soft.iter().map(|x| (*x, SEARCHING)).collect();
-        let mut best = self.attempt(ask, players, seed, name, &all_out)?;
-        let mut used = 1;
-        if let Err(e) = best.result {
-            let strict: Vec<String> =
-                best.hard.iter().map(|(k, n)| format!("P{} line {n}", k + 1)).collect();
-            let blame = if strict.is_empty() {
-                "it has no strict `place` lines, so the rest of the file or the world leaves it unfinishable".to_owned()
-            } else {
-                format!("the strict `place` lines: {}", strict.join(", "))
-            };
-            return Err(format!(
-                "{}\n  note: it cannot be finished without its {} `if_possible` placement{} either; {blame}",
-                explain(e, &best.list),
-                soft.len(),
-                many(soft.len())
-            ));
-        }
-        let (mut kept, mut why) = (BTreeSet::new(), BTreeMap::new());
-        for line in soft {
-            if used >= budget {
-                why.insert(*line, BUDGET);
-                continue;
-            }
-            used += 1;
-            let out: BTreeMap<(usize, usize), &'static str> = soft
-                .iter()
-                .filter(|x| *x != line && !kept.contains(*x))
-                .map(|x| (*x, SEARCHING))
-                .collect();
-            let t = self.attempt(ask, players, seed, name, &out)?;
-            if t.result.is_ok() {
-                kept.insert(*line);
-                best = t;
-                continue;
-            }
-            if let Err(e) = t.result
-                && !e.cannot_finish()
-            {
-                return Err(explain(e, &t.list));
-            }
-            why.insert(*line, UNFINISHABLE);
-        }
-        // The seed kept was made with every line not kept left out; say why each was.
-        for ((k, n), reason) in why {
-            best.seats[k].0["place"][n - 1]["dropped"] = json!(reason);
-        }
-        Ok(best)
     }
 
     /// The spoiler log of a filled `bundle`, as data.
@@ -346,6 +265,99 @@ impl<'b> Generator<'b> {
         }
         out
     }
+}
+
+/// A try that failed with its `if_possible` lines (doc 20 section 2.11), searched again. Only a
+/// fill that reports the seed cannot be finished ([`GenerateError::cannot_finish`]) is searched,
+/// and only for a settings file (`budget` is its `settings_max_soft_retries`) with soft lines
+/// that placed something; any other error fails at once. The search: one fill with every soft
+/// line left out (when that fails too, the strict lines or the world are at fault, and it is an
+/// error naming them), then each soft line added back in line order, kept when the seed still
+/// finishes. At most `budget` extra fills; past them the soft lines left are dropped as over
+/// the budget. `fill` makes one try with the given lines left out.
+///
+/// # Errors
+/// The first error when it is not searched; the seed cannot be finished without its soft lines
+/// either; the budget allows no try; or a try fails for another reason.
+fn soft_search<B>(
+    first: Tried<B>,
+    budget: Option<usize>,
+    fill: &mut dyn FnMut(&LeftOut) -> Result<Tried<B>, String>,
+) -> Result<Tried<B>, String> {
+    use crate::settings::{BUDGET, SEARCHING, UNFINISHABLE};
+    let e = match first.result {
+        Ok(b) => return Ok(Tried { result: Ok(b), ..first }),
+        Err(e) => e,
+    };
+    let soft = first.soft.clone();
+    let Some(budget) = budget.filter(|_| e.cannot_finish() && !soft.is_empty()) else {
+        return Err(explain(e, &first.list));
+    };
+    let many = |n: usize| if n == 1 { "" } else { "s" };
+    if budget == 0 {
+        return Err(format!(
+            "{}\n  note: it was not tried without its {} `if_possible` placement{}: the retry budget (settings_max_soft_retries) is 0",
+            explain(e, &first.list),
+            soft.len(),
+            many(soft.len())
+        ));
+    }
+    let all_out: LeftOut = soft.iter().map(|x| (*x, SEARCHING)).collect();
+    let mut best = fill(&all_out)?;
+    let mut used = 1;
+    if let Err(e) = best.result {
+        let strict: Vec<String> =
+            best.hard.iter().map(|(k, n)| format!("P{} line {n}", k + 1)).collect();
+        let blame = if strict.is_empty() {
+            "it has no strict `place` lines, so the rest of the file or the world leaves it unfinishable".to_owned()
+        } else {
+            format!("the strict `place` lines: {}", strict.join(", "))
+        };
+        return Err(format!(
+            "{}\n  note: it cannot be finished without its {} `if_possible` placement{} either; {blame}",
+            explain(e, &best.list),
+            soft.len(),
+            many(soft.len())
+        ));
+    }
+    let (mut kept, mut why) = (BTreeSet::new(), BTreeMap::new());
+    for line in &soft {
+        if used >= budget {
+            why.insert(*line, BUDGET);
+            continue;
+        }
+        used += 1;
+        let out: LeftOut = soft
+            .iter()
+            .filter(|x| *x != line && !kept.contains(*x))
+            .map(|x| (*x, SEARCHING))
+            .collect();
+        let t = fill(&out)?;
+        if t.result.is_ok() {
+            kept.insert(*line);
+            best = t;
+            continue;
+        }
+        if let Err(e) = t.result
+            && !e.cannot_finish()
+        {
+            return Err(explain(e, &t.list));
+        }
+        // shortcut: a fill that sticks by bad luck (`FillError::Stuck` after the engine's own
+        // restarts) is blamed on the line just added back, so a line the seed could finish with
+        // can be dropped as unfinishable. Deterministic and bounded; when the server makes seeds
+        // from players' files, retry that add-back on another fill stream before dropping it.
+        why.insert(*line, UNFINISHABLE);
+    }
+    // The seed kept was made with every line not kept left out; say why each was.
+    for ((k, n), reason) in why {
+        if let Some(p) =
+            best.seats.get_mut(k).and_then(|s| s.0.pointer_mut(&format!("/place/{}", n - 1)))
+        {
+            p["dropped"] = json!(reason);
+        }
+    }
+    Ok(best)
 }
 
 /// A seed the engine could not make, said for an author: what went wrong, and what to try.
@@ -535,6 +547,66 @@ pub fn spoiler_text(s: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A try with soft lines `soft` that failed with `e`, as a stand-in for a fill.
+    fn tried(soft: &[(usize, usize)], result: Result<(), GenerateError>) -> Tried<()> {
+        Tried { list: Vec::new(), seats: Vec::new(), soft: soft.to_vec(), hard: Vec::new(), result }
+    }
+
+    /// Only a seed that cannot be finished is searched without its soft lines: any other first
+    /// error fails at once, with no extra fill.
+    #[test]
+    fn another_first_error_fails_at_once() {
+        let mut calls = 0;
+        let e = soft_search(
+            tried(&[(0, 1)], Err(GenerateError::Message("bad".into()))),
+            Some(8),
+            &mut |_| {
+                calls += 1;
+                Ok(tried(&[], Ok(())))
+            },
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!((e.as_str(), calls), ("bad", 0));
+        // A seed that cannot be finished is searched: one fill without the soft line.
+        let mut calls = 0;
+        let r = soft_search(
+            tried(&[(0, 1)], Err(GenerateError::Unbeatable { player: 0 })),
+            Some(8),
+            &mut |_| {
+                calls += 1;
+                Ok(tried(&[], Ok(())))
+            },
+        );
+        assert!(r.is_ok());
+        assert_eq!(calls, 2);
+    }
+
+    /// An add-back that fails for another reason fails the seed at once: it is not taken for
+    /// the line's fault, and no later line is tried.
+    #[test]
+    fn another_error_while_adding_back_fails_at_once() {
+        let mut calls = 0;
+        let e = soft_search(
+            tried(&[(0, 1), (0, 2)], Err(GenerateError::Unbeatable { player: 0 })),
+            Some(8),
+            &mut |out| {
+                calls += 1;
+                Ok(tried(
+                    &[],
+                    if out.len() == 2 {
+                        Ok(())
+                    } else {
+                        Err(GenerateError::Message("other".into()))
+                    },
+                ))
+            },
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!((e.as_str(), calls), ("other", 2));
+    }
 
     /// Every engine refusal reads as words, never as a type's debug form.
     #[test]
