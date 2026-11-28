@@ -1,0 +1,31 @@
+[package]
+name = "sdk-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The client side of a CWP session for games: sans-IO, no_std with alloc (design doc 21)"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+# Goes to the public repo: may depend on, and read files of, public crates only
+# (tools/public-boundary/check.sh).
+[package.metadata.rando]
+public = true
+
+[dependencies]
+bits = { path = "../bits" }
+proto = { path = "../proto" }
+rando-limits = { path = "../rando-limits" }
+# Full-jitter reconnect waits from a seed the host passes, so the core has no OS rng.
+spec-rng = { path = "../spec-rng" }
+serde_json.workspace = true
+# Inflating a local save's seed with a cap (doc 21 section 2.6) without std; already in the
+# tree under flate2. MIT OR Zlib OR Apache-2.0.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+
+[lints]
+workspace = true

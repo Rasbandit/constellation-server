@@ -12,6 +12,7 @@ Deploy and operate (container image, compose file, reverse proxy, CI, releases, 
 - `crates/spec-rng`: the pinned random stream and sampling rules (doc 01 D3.2), with golden vectors from an independent Python reference.
 - `crates/config`: the only home of limits and the only crate that reads environment variables (doc 05 6.2 rule 5). `no_std` without the default `std` feature (only `load` needs std).
 - `crates/room-core`: the pure room state machine (`RoomState`, `apply`, `fold`), `no_std` + alloc. No clock, no rng, no IO.
+- `crates/sdk-core`: the client side of a CWP session for games (design doc 21, D-145), sans-IO and `no_std` + alloc: the given set and resume point, the checked bitset with paced resends, acks gated on `saved(gen)`, `Give::Later`, checks on untrusted frames, the save blob codec and the name map from `rando.lock`. Transcript tests cover each row of doc 21's crash table and replay `proto/golden/too-old.jsonl`.
 - `crates/log`: the `LogStore` seam with epoch-fenced append (doc 05 7.2), `MemLogStore` for tests and the simulator, and `PgLogStore` (feature `postgres`, sqlx, D-98). One contract suite (`src/contract.rs`) runs against both stores. Migrations are plain SQL in `migrations/`, applied by the server at start.
 - `crates/sim`: the deterministic simulator. `cargo test -p sim` runs `SIM_SEEDS` seeds (default 64); `SIM_SEED=<n> cargo test -p sim` replays one.
 - `crates/seed-bundle`: the JSON seed bundle schema (one room's slots, placements, data packages, `slot_data`, options) and its validation on load.
