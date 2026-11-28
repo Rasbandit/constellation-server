@@ -298,9 +298,8 @@ pub const STEPS: [&str; 6] = ["draws", "layout", "world", "plan", "check", "tabl
 /// message names the shuffles, the attempts and what the last attempt failed on.
 pub fn stage(w: &World, inst: &Instance, seed: u64, player: u32) -> R<Option<Staged>> {
     let Some(bound) = w.shuffles() else { return Ok(None) };
-    let mut root = [0u8; 32];
-    root[..8].copy_from_slice(&seed.to_le_bytes());
-    let of_world = spec_rng::derive(&root, b"shuffles", player).ok_or("no random stream")?;
+    let of_world =
+        spec_rng::derive(&spec_rng::root(seed), b"shuffles", player).ok_or("no random stream")?;
     let mut inst = Cow::Borrowed(inst);
     let mut last = (String::new(), String::new());
     let cap = config::SHUFFLE_MAX_ATTEMPTS;

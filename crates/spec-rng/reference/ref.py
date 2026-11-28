@@ -38,10 +38,13 @@ class Rng:
         for i,x in enumerate(w):
             c+=x
             if c>r: return i
+    def between(s,lo,hi): return lo+s.below(hi-lo+1)
 def hkdf(ikm,salt,info,l=32):
     prk=hmac.new(salt,ikm,hashlib.sha256).digest()
     return hmac.new(prk,info+b'\x01',hashlib.sha256).digest()[:l]
 def derive(parent,label,idx): return hkdf(parent,b'cwp-rng-v1',label+b'\x00'+idx.to_bytes(4,'big'))
+def named(parent,name): return hkdf(parent,b'cwp-rng-v1',name)
+def root(seed): return seed.to_bytes(8,'little')+bytes(24)
 z=bytes(32); inc=bytes(range(32))
 # sanity: RFC 7539-style ChaCha20 would differ; ChaCha8 zero-key block 0 first words
 out={}
@@ -57,4 +60,7 @@ out['derive_slot1']=derive(inc,b'slot',1).hex()
 out['derive_hook']=derive(derive(inc,b'slot',1),b'hook',7).hex()
 # crosses a 16-word block boundary: 40 u64 = 80 u32
 r=Rng(inc); v=[r.u64() for _ in range(40)]; out['inc_u64_idx39']=hex(v[39])
+out['named_goal']=named(inc,b'settings/1/goal').hex()
+out['named_root7']=named(root(7),b'settings/1/file/block/1').hex()
+r=Rng(inc); out['inc_between_m3_4']=[r.between(-3,4) for _ in range(8)]
 print(json.dumps(out,indent=1))
