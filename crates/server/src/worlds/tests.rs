@@ -1310,6 +1310,8 @@ const ROUTES: &[(&str, &[&str], Class)] = &[
     ("/api/apworlds", &["GET", "PUT"], Class::Global),
     ("/api/yamls", &["GET", "PUT"], Class::Global),
     ("/api/manifests", &["GET", "PUT"], Class::Global),
+    // An upload; a name's owner is held by `a_package_version_is_published_once_by_its_owner_and_keeps_its_ids`.
+    ("/api/packages", &["PUT"], Class::Global),
     ("/api/rooms", &["GET"], Class::Own),
     ("/api/worlds", &["POST"], Class::Own),
     ("/api/worlds/{id}", &["GET"], Class::Scoped),
