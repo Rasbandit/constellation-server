@@ -56,6 +56,26 @@ pub struct Settled {
     pub canonical: String,
     /// The settings hash, SHA-256 in hex.
     pub hash: String,
+    /// The sub-stream each draw of `rules` and `place` is made from.
+    pub streams: Streams,
+}
+
+/// The sub-stream name, under `settings/<seat>/`, of each entry of canonical JSON's `rules`
+/// and `place` (doc 20 section 2.10): `<layer>/block/<n>` and `<layer>/place/<n>`, where
+/// `<layer>` is `file` for the player's file and the token hash for a preset, and `<n>` counts
+/// from 1 inside that layer, so a change to one layer never moves another layer's draws.
+/// Canonical JSON leaves these out: they say where a line came from, not what it does.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Streams {
+    /// One per entry of `rules`.
+    pub rules: Vec<String>,
+    /// One per entry of `place`.
+    pub place: Vec<String>,
+}
+
+/// A layer's name in a stream: `file`, or the preset's token hash.
+fn layer_name(hash: Option<&String>) -> &str {
+    hash.map_or("file", String::as_str)
 }
 
 struct Load<'a> {
@@ -180,14 +200,14 @@ pub fn settle(
     load.errs.extend(e);
     load.layers.push((top, None));
     let Load { mut errs, layers, .. } = load;
-    let json = settle_layers(s, &layers, &mut errs);
+    let (json, streams) = settle_layers(s, &layers, &mut errs);
     if !errs.is_empty() {
         return Err(errs);
     }
     let canonical = rando_syntax::canon::to_string(&json)
         .map_err(|e| Vec::from([diag(file, "settings.syntax", None, e, None)]))?;
     let hash = hash(&json, s.sidecar);
-    Ok(Settled { json, canonical, hash })
+    Ok(Settled { json, canonical, hash, streams })
 }
 
 /// The settings hash of canonical JSON `v` (section 6): SHA-256 of it with `player`, `presets`
@@ -208,7 +228,7 @@ pub fn hash(v: &Value, sidecar: bool) -> String {
 }
 
 /// A list or counts value with `delta` added or removed (2.12, `+=` and `-=`).
-fn apply(cur: &Value, op: Op, delta: &Value) -> Value {
+pub(crate) fn apply(cur: &Value, op: Op, delta: &Value) -> Value {
     match (cur, delta) {
         (Value::Array(a), Value::Array(d)) => {
             // Names, or `[name, count]` pairs.
@@ -273,13 +293,13 @@ fn rule(b: &Block, changes: &[&Change]) -> Value {
     json!({"when": when, "chance": b.chance.unwrap_or(100), "set": set, "add": add, "remove": remove})
 }
 
-/// The layers' values in canonical JSON (doc 20 section 6), with the checks that need every
-/// layer pushed onto `errs`.
+/// The layers' values in canonical JSON (doc 20 section 6) and the streams of its draws, with
+/// the checks that need every layer pushed onto `errs`.
 fn settle_layers(
     s: &Schema,
     layers: &[(Layer, Option<String>)],
     errs: &mut Vec<Diagnostic>,
-) -> Value {
+) -> (Value, Streams) {
     let mut eff: BTreeMap<String, Val> = BTreeMap::new();
     for (k, o) in &s.options {
         if o.kind != Kind::Room && (!o.needs_offer || s.offers.contains(k)) {
@@ -298,10 +318,11 @@ fn settle_layers(
     let mut maybe_surprise: BTreeSet<String> =
         eff.iter().filter(|(_, v)| matches!(v, Val::Surprise(_))).map(|(k, _)| k.clone()).collect();
     let (mut rules, mut looks_rules) = (Vec::new(), Vec::new());
+    let mut streams = Streams::default();
     let mut folding = true;
-    for (i, (layer, _)) in layers.iter().enumerate() {
+    for (i, (layer, hash)) in layers.iter().enumerate() {
         let file = layer.file.as_str();
-        for b in &layer.blocks {
+        for (n, b) in layer.blocks.iter().enumerate() {
             let mut ok = true;
             for c in &b.changes {
                 let label = s.label(&c.key);
@@ -379,6 +400,7 @@ fn settle_layers(
             }
             folding = false;
             rules.push(rule(b, &changes));
+            streams.rules.push(format!("{}/block/{}", layer_name(hash.as_ref()), n + 1));
         }
     }
     places(s, layers, &eff, &set_by, errs);
@@ -396,9 +418,11 @@ fn settle_layers(
     }
     let mut legacy = Map::new();
     let (mut place, mut connect, mut pin) = (Vec::new(), Vec::new(), Vec::new());
-    for (layer, _) in layers {
+    for (layer, hash) in layers {
         legacy.extend(layer.legacy.clone());
         place.extend(layer.place.iter().map(|p| p.json.clone()));
+        let name = layer_name(hash.as_ref());
+        streams.place.extend((1..=layer.place.len()).map(|n| format!("{name}/place/{n}")));
         connect.extend(layer.connect.iter().map(|c| c.0.clone()));
         pin.extend(layer.pin.iter().map(|p| p.0.clone()));
     }
@@ -420,7 +444,7 @@ fn settle_layers(
     if let Some(p) = layers.last().and_then(|l| l.0.player.as_ref()) {
         out["player"] = json!(p);
     }
-    out
+    (out, streams)
 }
 
 /// The `place`, `connect` and `pin` checks that need every layer (2.11).

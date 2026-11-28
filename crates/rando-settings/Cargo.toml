@@ -22,6 +22,9 @@ rando-syntax = { path = "../rando-syntax" }
 # dtolnay's crate, MIT OR Apache-2.0; no std with default features off.
 semver = { version = "1", default-features = false }
 serde_json = { workspace = true }
+# The seed's stream for surprise draws (doc 20 section 2.10): named sub-streams and a
+# closed-range integer draw. `no_std`.
+spec-rng = { path = "../spec-rng" }
 # The settings hash (doc 20 section 6) and preset token hashes (2.6); the RustCrypto crate the
 # build tool already uses.
 sha2 = { version = "0.11", default-features = false }
