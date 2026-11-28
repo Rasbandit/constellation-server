@@ -19,12 +19,12 @@ fn job_message(head: &[u8], key: &[u8]) -> Vec<u8> {
     message(Kind::Job, &job::frame(head, key).unwrap())
 }
 
+/// How a scripted worker ended, and every message it answered.
+type Script = (Result<(), String>, Vec<(Kind, Vec<u8>)>);
+
 /// A worker over the scripted `input`, keeping its worlds in `worlds`: how it ended and
 /// every message it answered.
-fn scripted(
-    input: &[u8],
-    worlds: &mut Cache<Loaded>,
-) -> (Result<(), String>, Vec<(Kind, Vec<u8>)>) {
+fn scripted(input: &[u8], worlds: &mut Cache<Loaded>) -> Script {
     let mut out = Vec::new();
     let ended = serve_keeping(input, &mut out, worlds, MESSAGE_MAX);
     let (mut answers, mut rest) = (Vec::new(), &out[..]);

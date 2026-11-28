@@ -48,7 +48,7 @@ pub(crate) async fn role_on(
     if room.owner.as_deref() == Some(who.subject.as_str()) {
         return Ok(Some((room, Role::Owner)));
     }
-    let admin = db.room_admins(key).await?.iter().any(|a| *a == who.name);
+    let admin = db.room_admins(key).await?.contains(&who.name);
     Ok(admin.then_some((room, Role::Admin)))
 }
 

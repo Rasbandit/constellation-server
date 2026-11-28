@@ -1841,7 +1841,7 @@ async fn a_room_stream_fails_closed_on_an_error_a_gone_session_or_a_hang() {
     assert!(!still_allowed(&w, &HeaderMap::new(), &good).await, "no session is a no");
     let every = Duration::from_millis(20);
     let five = Duration::from_secs(5);
-    tokio::time::timeout(five, until_lost(every, || std::future::pending::<bool>()))
+    tokio::time::timeout(five, until_lost(every, std::future::pending::<bool>))
         .await
         .expect("a check that hangs ends the stream");
     let keeps =
