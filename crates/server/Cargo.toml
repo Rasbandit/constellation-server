@@ -61,6 +61,7 @@ allocation-counter = { version = "0.8", optional = true }
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 config = { path = "../config" }
+rando-limits = { path = "../rando-limits" }
 # Generation for a data-only manifest world, and its upload check (compile).
 data-fill = { path = "../data-fill" }
 edge-compat = { path = "../edge-compat" }
@@ -68,7 +69,7 @@ futures-util.workspace = true
 getrandom = { version = "0.4", default-features = false }
 log = { path = "../log", features = ["postgres"] }
 proto = { path = "../proto" }
-room-core = { path = "../room-core" }
+room-core = { path = "../room-core", features = ["seed"] }
 runtime = { path = "../runtime" }
 seed-bundle = { path = "../seed-bundle" }
 serde = { workspace = true, features = ["std"] }

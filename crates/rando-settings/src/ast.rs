@@ -15,7 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use config::Limits;
+use rando_limits::Limits;
 use rando_syntax::lex::{Comment, Kind, Tok, Token, lex};
 use rando_syntax::{Diagnostic, Pos};
 
@@ -399,7 +399,7 @@ pub fn parse(src: &str, file: &str, l: &Limits) -> (File, Vec<Diagnostic>) {
         );
         p.errs.push(diag(file, "settings.limit", None, msg, None));
     }
-    let errs = p.errs;
+    let errs = crate::capped(p.errs, file);
     out.toks = toks;
     out.comments = comments;
     (out, errs)
@@ -1473,6 +1473,38 @@ connect cave_mouth to mill_door one_way
         assert_eq!(e.len(), 1);
         assert!(e[0].starts_with("f.randoset:3:1: a `player` line belongs in the header"), "{e:?}");
         assert!(e[0].contains("help: move this line up"));
+    }
+
+    #[test]
+    fn errors_past_the_cap_are_counted_not_kept() {
+        let over = rando_limits::MAX_ERRORS + 50;
+        let src = format!("settings for w\n{}", "goal find\n".repeat(over));
+        let e = errs(&src);
+        assert_eq!(e.len(), rando_limits::MAX_ERRORS + 1, "{:?}", e.last());
+        assert!(e[rando_limits::MAX_ERRORS].contains("50 more errors not shown"), "{e:?}");
+        assert_eq!(errs(&format!("settings for w\n{}", "goal find\n".repeat(3))).len(), 3);
+    }
+
+    #[test]
+    fn limit_errors_survive_the_cap_and_come_first() {
+        let lines = L.settings_max_statements + 100;
+        let src = format!("settings for w\n{}", "goal find\n".repeat(lines));
+        let (_, e) = parse(&src, "f", &L);
+        assert_eq!(e.len(), rando_limits::MAX_ERRORS + 1, "{:?}", e.last());
+        assert_eq!(e[0].key.as_deref(), Some("settings.limit"), "{}", e[0]);
+        assert!(e[0].msg.contains("settings_max_statements"), "{}", e[0]);
+        let more = lines + 1 - rando_limits::MAX_ERRORS;
+        assert!(e[rando_limits::MAX_ERRORS].msg.contains(&format!("{more} more errors")), "{e:?}");
+    }
+
+    #[test]
+    fn limit_errors_are_capped_too() {
+        let max = rando_limits::LIMIT_ERRORS_MAX;
+        let long = "x".repeat(L.settings_max_string_bytes + 1);
+        let body: String = (0..max + 10).map(|i| format!("k{i} = \"{long}\"\n")).collect();
+        let (_, e) = parse(&format!("settings for w\n{body}"), "f", &L);
+        assert!(e[..max].iter().all(|d| d.msg.contains("settings_max_string_bytes")), "{e:?}");
+        assert!(e[max].msg.contains("10 more limit errors not shown"), "{:?}", e.get(max));
     }
 
     #[test]

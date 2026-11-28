@@ -11,9 +11,14 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+# Goes to the public repo: may depend on, and read files of, public crates only
+# (tools/public-boundary/check.sh).
+[package.metadata.rando]
+public = true
+
 [dependencies]
 # The one source of limits (rule nesting, error count, pool test size).
-config = { path = "../config", default-features = false }
+rando-limits = { path = "../rando-limits" }
 # The engine (feature `engine`, on by default): its per-seed instance type, and its compiler,
 # which every built manifest goes through as a last check. Without it the tool still checks
 # and builds canonical JSON (doc 18 section 5.2).

@@ -96,11 +96,13 @@ impl<'b> Generator<'b> {
     ) -> Result<Seed, String> {
         // Before any copy is made: a room has at most `ROOM_MAX_PLAYERS`, and a seed number
         // stays within what a JSON spoiler holds exactly.
-        if players == 0 || usize::try_from(players).is_ok_and(|n| n > config::ROOM_MAX_PLAYERS) {
-            return Err(format!("a room has 1 to {} players", config::ROOM_MAX_PLAYERS));
+        if players == 0
+            || usize::try_from(players).is_ok_and(|n| n > rando_limits::ROOM_MAX_PLAYERS)
+        {
+            return Err(format!("a room has 1 to {} players", rando_limits::ROOM_MAX_PLAYERS));
         }
-        if seed > config::SEED_NUMBER_MAX {
-            return Err(format!("a seed is a number from 0 to {}", config::SEED_NUMBER_MAX));
+        if seed > rando_limits::SEED_NUMBER_MAX {
+            return Err(format!("a seed is a number from 0 to {}", rando_limits::SEED_NUMBER_MAX));
         }
         let name_of = |k: u32| format!("P{k}");
         let name = format!("{}-{seed}", self.prepared.game());
@@ -477,11 +479,13 @@ impl Generator<'_> {
     ) -> Result<SeedCheck, String> {
         let ask = ask.into();
         let after = count.checked_sub(1).ok_or("checking seeds takes at least 1 seed")?;
-        let last =
-            from.checked_add(after).filter(|l| *l <= config::SEED_NUMBER_MAX).ok_or_else(|| {
+        let last = from
+            .checked_add(after)
+            .filter(|l| *l <= rando_limits::SEED_NUMBER_MAX)
+            .ok_or_else(|| {
                 format!(
                     "{count} seeds from {from} go past the largest seed number, {}",
-                    config::SEED_NUMBER_MAX
+                    rando_limits::SEED_NUMBER_MAX
                 )
             })?;
         let mut c = SeedCheck::default();

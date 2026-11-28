@@ -212,14 +212,14 @@ pub struct Loaded {
 }
 
 /// Import a v1 bundle file (`--bundle`, the `--rooms` folder), refusing files over
-/// `limits.bundle_max_bytes`. Seeds and packages then live in the store, never in files.
+/// `limits.format.bundle_max_bytes`. Seeds and packages then live in the store, never in files.
 ///
 /// # Errors
 /// A message for an unreadable, oversized or invalid file.
 pub fn load_bundle(path: &std::path::Path, limits: &Limits) -> Result<Loaded, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut bytes = Vec::new();
-    let cap = limits.bundle_max_bytes;
+    let cap = limits.format.bundle_max_bytes;
     file.take(cap.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -238,7 +238,7 @@ pub fn parse_bundle(file: &[u8], limits: &Limits) -> Result<Loaded, String> {
     if seed_bundle::v2::is_v2(file) {
         return Err("a v2 seed file is not imported from disk; seeds live in the store".into());
     }
-    let (seed, packages) = seed_bundle::import_v1(file, limits.bundle_max_bytes)?;
+    let (seed, packages) = seed_bundle::import_v1(file, limits.format.bundle_max_bytes)?;
     Ok(Loaded { hash: seed.hash().to_vec(), bundle: Arc::new(seed), packages })
 }
 
@@ -263,7 +263,7 @@ pub fn parse_seed(
 /// # Errors
 /// When the bundle does not make a valid room.
 pub fn fresh_state(loaded: &Loaded) -> Result<RoomState, String> {
-    seed_bundle::room_state(&loaded.bundle).map_err(|e| e.to_string())
+    room_core::seed::room_state(&loaded.bundle).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -986,9 +986,12 @@ mod tests {
     #[test]
     fn a_bundle_over_the_cap_or_missing_is_refused() {
         let fixture =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../e2e/fixtures/two-slot.json");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../seed-bundle/fixtures/two-slot.json");
         assert!(load_bundle(&fixture, &Limits::DESIGN).is_ok());
-        let small = Limits { bundle_max_bytes: 10, ..Limits::DESIGN };
+        let small = Limits {
+            format: rando_limits::Limits { bundle_max_bytes: 10, ..rando_limits::Limits::DESIGN },
+            ..Limits::DESIGN
+        };
         assert!(load_bundle(&fixture, &small).unwrap_err().contains("larger than 10 bytes"));
         assert!(load_bundle(std::path::Path::new("/nonexistent/b.json"), &small).is_err());
     }
@@ -996,11 +999,20 @@ mod tests {
     #[test]
     fn a_bundle_exactly_at_the_cap_loads_and_one_byte_over_does_not() {
         let fixture =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../e2e/fixtures/two-slot.json");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../seed-bundle/fixtures/two-slot.json");
         let len = std::fs::metadata(&fixture).unwrap().len();
-        let at = Limits { bundle_max_bytes: len, ..Limits::DESIGN };
+        let at = Limits {
+            format: rando_limits::Limits { bundle_max_bytes: len, ..rando_limits::Limits::DESIGN },
+            ..Limits::DESIGN
+        };
         assert!(load_bundle(&fixture, &at).is_ok(), "a file of exactly the cap is allowed");
-        let under = Limits { bundle_max_bytes: len - 1, ..Limits::DESIGN };
+        let under = Limits {
+            format: rando_limits::Limits {
+                bundle_max_bytes: len - 1,
+                ..rando_limits::Limits::DESIGN
+            },
+            ..Limits::DESIGN
+        };
         let e = load_bundle(&fixture, &under).unwrap_err();
         assert!(e.contains(&format!("larger than {} bytes", len - 1)), "{e}");
     }
@@ -1010,7 +1022,7 @@ mod tests {
     #[test]
     fn a_v2_seed_file_is_not_imported_from_disk() {
         let fixture =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../e2e/fixtures/two-slot.json");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../seed-bundle/fixtures/two-slot.json");
         let v1 = load_bundle(&fixture, &Limits::DESIGN).unwrap();
         assert_eq!(v1.packages.len(), 2, "the import hands its two package files to the host");
         let e = parse_bundle(v1.bundle.bytes(), &Limits::DESIGN).unwrap_err();
@@ -1033,7 +1045,7 @@ mod tests {
     #[test]
     fn the_bundle_hash_is_sha256_of_the_canonical_input_json() {
         let fixture =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../e2e/fixtures/two-slot.json");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../seed-bundle/fixtures/two-slot.json");
         let hex = hex(&load_bundle(&fixture, &Limits::DESIGN).unwrap().hash);
         assert_eq!(hex, "97cee53e7307b8ec357b4419cc1cfd89bfc52d72b57767297d22905ededb9275");
     }
@@ -1041,7 +1053,7 @@ mod tests {
     #[test]
     fn the_bundle_hash_ignores_formatting_and_key_order_and_sees_content() {
         let fixture =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../e2e/fixtures/two-slot.json");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../seed-bundle/fixtures/two-slot.json");
         let text = std::fs::read_to_string(&fixture).unwrap();
         let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
         let pretty = serde_json::to_string_pretty(&v).unwrap();
@@ -1532,7 +1544,7 @@ mod tests {
     async fn with_a_bundle_an_upgrade_on_any_path_joins_the_room_and_a_get_is_the_ui() {
         let (root, dist) = web_fixture("bundle");
         let fixture =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../e2e/fixtures/two-slot.json");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../seed-bundle/fixtures/two-slot.json");
         let addr = serve_ui(&Source::Bundle(fixture), &dist).await;
         for path in ["/", "/anything/at/all"] {
             let r = raw(addr, path, UPGRADE).await;

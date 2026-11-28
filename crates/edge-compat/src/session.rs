@@ -12,8 +12,8 @@ use crate::wire::{
 };
 use crate::{CompatRoom, NO_GAME_MIN_VERSION, NO_GAME_TAGS, PROTOCOL_VERSION, check_cid};
 use bits::{BitSet, Packed};
-use proto::{Command, ErrorCode, Event, EventKind, HintAsk, HintRequest, Seq, SlotNo};
-use room_core::{CoreError, Hint, HintRefusal, Hinted, RESERVED_KEY_PREFIX, Reply, hint_status};
+use proto::{Command, ErrorCode, Event, EventKind, HintAsk, HintRequest, Seq, SlotNo, hint_status};
+use room_core::{CoreError, Hint, HintRefusal, Hinted, RESERVED_KEY_PREFIX, Reply};
 use runtime::{Note, Published, Subscription};
 use seed_bundle::{Seed, SlotKind, SlotView};
 use serde::{Deserialize, Serialize};

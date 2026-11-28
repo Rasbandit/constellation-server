@@ -16,8 +16,8 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-/// A package's content address: the SHA-256 of its file ([`key_of`]).
-pub type Key = [u8; 32];
+/// A package's content address, and the function that makes it: the SHA-256 of its file.
+pub use rando_content_key::{Key, key_of};
 
 /// The first four bytes of a package file.
 pub const MAGIC: [u8; 4] = *b"CSPK";
@@ -538,9 +538,6 @@ pub fn inflate(bytes: &[u8], max: u64) -> Result<Vec<u8>, BundleError> {
     }
     Ok(out)
 }
-
-/// The key of a package file: the blob store's content address (one function for both).
-pub use log::blob_key as key_of;
 
 /// The game's name and data in a package file (its game section).
 ///

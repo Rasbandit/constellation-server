@@ -5,7 +5,7 @@ use alloc::string::ToString;
 use alloc::vec;
 use serde_json::json;
 
-const L: config::Limits = config::Limits::DESIGN;
+const L: rando_limits::Limits = rando_limits::Limits::DESIGN;
 
 fn settled(body: &str) -> Settled {
     let src = format!("settings for lanternfall\n{body}");

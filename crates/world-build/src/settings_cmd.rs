@@ -9,7 +9,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use config::Limits;
+use rando_limits::Limits;
 use rando_settings::canon::{Presets, Settled, settle};
 use rando_settings::schema::Schema;
 use world_build::front::{Dir, Options};
@@ -247,18 +247,21 @@ pub fn args(
     Ok(Some((file, world, mode)))
 }
 
-/// `--seed`'s number: 0 to [`config::SEED_NUMBER_MAX`], as `rando generate` takes it.
+/// `--seed`'s number: 0 to [`rando_limits::SEED_NUMBER_MAX`], as `rando generate` takes it.
 pub fn seed_number(v: &str) -> Result<u64, String> {
-    v.parse::<u64>()
-        .ok()
-        .filter(|n| *n <= config::SEED_NUMBER_MAX)
-        .ok_or_else(|| format!("--seed takes a whole number from 0 to {}", config::SEED_NUMBER_MAX))
+    v.parse::<u64>().ok().filter(|n| *n <= rando_limits::SEED_NUMBER_MAX).ok_or_else(|| {
+        format!("--seed takes a whole number from 0 to {}", rando_limits::SEED_NUMBER_MAX)
+    })
 }
 
 /// `--seat`'s number: the lobby's seat, from 1 (design doc 20 section 2.10).
 pub fn seat_number(v: &str) -> Result<u32, String> {
     v.parse::<u32>()
         .ok()
-        .filter(|n| *n >= 1 && usize::try_from(*n).is_ok_and(|n| n <= config::ROOM_MAX_PLAYERS))
-        .ok_or_else(|| format!("--seat takes a number from 1 to {}", config::ROOM_MAX_PLAYERS))
+        .filter(|n| {
+            *n >= 1 && usize::try_from(*n).is_ok_and(|n| n <= rando_limits::ROOM_MAX_PLAYERS)
+        })
+        .ok_or_else(|| {
+            format!("--seat takes a number from 1 to {}", rando_limits::ROOM_MAX_PLAYERS)
+        })
 }

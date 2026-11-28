@@ -313,7 +313,7 @@ fn generated(
     use world_build::front::{Dir, Options};
     use world_build::generate::{Ask, Generator};
     let built = world_build::build(&Dir(world.to_path_buf()), &Options::default()).unwrap();
-    let l = config::Limits::DESIGN;
+    let l = rando_limits::Limits::DESIGN;
     let schema =
         rando_settings::schema::Schema::parse(&built.settings_schema().unwrap(), &l).unwrap();
     let settled = rando_settings::canon::settle(

@@ -4,7 +4,7 @@ use crate::bundle_hash;
 use serde_json::{Value, json};
 
 fn fixture_text() -> String {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../e2e/fixtures/two-slot.json");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/two-slot.json");
     std::fs::read_to_string(path).unwrap()
 }
 
@@ -272,15 +272,9 @@ fn a_stored_seed_reads_back_on_its_packages_and_decodes_to_its_v1() {
 }
 
 #[test]
-fn the_world_view_matches_the_placements() {
+fn the_start_inventory_is_kept() {
+    // The room's reads of the placements are tested where they are: `room_core::seed`.
     let (seed, _) = opened(&small().to_string());
-    let w: &dyn World = &seed;
-    assert_eq!(w.slots(), [SlotNo(1), SlotNo(2)]);
-    assert_eq!((w.placed(0), w.placed(1), w.placed(2)), (1, 2, 0));
-    // Slot 2 (position 1): location 101 is index 1 and sends item 7 to slot 1 (position 0).
-    assert_eq!(w.find(1, 101), Some(1));
-    assert_eq!(w.target(1, 1), Some((0, 7)));
-    assert_eq!(w.target(1, 2), None);
     let start: Vec<i64> = seed.slot(2).unwrap().start_inventory().collect();
     assert_eq!(start, [8, 8, 7]);
 }
@@ -386,10 +380,10 @@ fn ordinals_and_indexes_round_trip_across_many_slots() {
 
 /// Review finding: no test crossed games. Games A and B with disjoint item ids and different
 /// item counts: slot 1 (A) finds an item of B for slot 2 (B), slot 2 one of A for slot 1, and
-/// slot 3 (A) places nothing (`crates/e2e/fixtures/cross-games.json`, shared with the edge
+/// slot 3 (A) places nothing (`crates/seed-bundle/fixtures/cross-games.json`, shared with the edge
 /// tests). Item indexes resolve against the receiver's game.
 fn cross_games() -> Value {
-    serde_json::from_str(include_str!("../../../e2e/fixtures/cross-games.json")).unwrap()
+    serde_json::from_str(include_str!("../../fixtures/cross-games.json")).unwrap()
 }
 
 #[test]
@@ -397,14 +391,10 @@ fn a_placement_across_games_resolves_against_the_receivers_game() {
     let text = cross_games().to_string();
     let (seed, data) = opened(&text);
     assert_eq!(seed.to_v1(&data).unwrap(), SeedBundle::from_json(&text).unwrap());
-    let w: &dyn World = &seed;
-    // Slot 1's location 11 (index 0) sends B's item 202 (index 2 in B, beyond A's 2 items).
-    assert_eq!(w.target(0, 0), Some((1, 202)));
-    assert_eq!(w.target(1, 0), Some((0, 2)));
+    // The room's reads (`room_core::seed`) check where each placement sends its item.
     let p = seed.slot(1).unwrap().placement(0).unwrap();
     assert_eq!((p.item, p.receiver, p.flags), (202, 2, 1));
     assert_eq!(seed.slot(3).unwrap().placements().count(), 0);
-    assert_eq!(w.placed(2), 0);
     // Item indexes up to 3 (B's b3 is unused; b2 is index 2): 2 bits.
     assert_eq!(seed.bit_widths().0, 2);
 }
@@ -1169,7 +1159,7 @@ fn a_repeated_slot_id_resolves_to_the_first_slot_of_that_id() {
 /// A receiver past 255 slots takes more than a byte: 300 slots, each sending to two others,
 /// round trip. The format's bound on slots is its 16-bit count in the header (`u16_of` in
 /// `encode_on`): 65,536 slots are refused there. (A room is capped far lower, at
-/// `config::ROOM_MAX_PLAYERS`, by the fill.)
+/// `rando_limits::ROOM_MAX_PLAYERS`, by the fill.)
 #[test]
 fn a_room_over_255_slots_round_trips_and_one_over_65535_is_refused() {
     let mut v: Value = serde_json::from_str(&wide(4, 300, 0)).unwrap();
