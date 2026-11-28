@@ -71,6 +71,11 @@ pub struct Limits {
     pub settings_max_placements: usize,
     /// Most `when` and `with` blocks in one settings file (doc 20 7.1, design value).
     pub settings_max_blocks: usize,
+    /// Most extra fills one seed spends on `if_possible` lines that leave it unfinishable
+    /// (doc 20 2.11): one with every soft line left out, then one per soft line added back.
+    /// Past it, the soft lines left are dropped as over the budget. Design value: each fill
+    /// costs a whole seed's fill time.
+    pub settings_max_soft_retries: usize,
     /// Most conditions on one `when` (doc 20 7.1, design value).
     pub settings_max_conditions: usize,
     /// Most value combinations the `requires` walk over surprises tries before leaving it to
@@ -137,6 +142,7 @@ impl Limits {
         settings_max_expanded_names: 50_000,
         settings_max_placements: 256,
         settings_max_blocks: 64,
+        settings_max_soft_retries: 8,
         settings_max_conditions: 8,
         settings_max_combinations: 4096,
         settings_max_comments: 1000,
@@ -386,6 +392,7 @@ mod tests {
         assert_eq!((l.settings_max_list_entries, l.settings_max_total_copies), (1000, 20_000));
         assert_eq!((l.settings_max_expanded_names, l.settings_max_placements), (50_000, 256));
         assert_eq!((l.settings_max_blocks, l.settings_max_conditions), (64, 8));
+        assert_eq!(l.settings_max_soft_retries, 8);
         assert_eq!((l.settings_max_combinations, l.settings_max_comments), (4096, 1000));
         assert_eq!((l.settings_max_name_bytes, l.settings_max_string_bytes), (64, 1024));
         assert_eq!((l.settings_int_min, l.settings_int_max), (-(1 << 31), (1 << 31) - 1));

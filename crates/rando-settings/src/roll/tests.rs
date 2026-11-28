@@ -43,7 +43,7 @@ fn a_roll_prints_pinned_resolved_settings() {
     assert_eq!(text.strip_suffix('\n'), Some(GOLDEN_ROLL), "{text}");
 }
 
-const GOLDEN_ROLL: &str = r#"{"connect":[],"drawn":{"bombs":54,"extra_tools":["rope"],"goal":"find_the_crown","hint_count":4,"shops":["bakery"],"shuffle_mine":true,"traps":"a_few"},"format":"rolled/1","hash":"d31afadf5a2e0994aa55a451e24d2151c5ff9edb5d8228a9b5f0c17f142f631b","looks":{"options":{"greeting":"","lamp_color":"amber"},"rules":[],"surprise":{"music":{"any":{}}}},"options":{"bombs":54,"door_shuffle":"off","extra_tools":["rope"],"goal":"find_the_crown","hint_count":4,"important_at":[],"item_pool":"standard","keep_home":[],"keep_moving":"gentle","key_shuffle":"original","lights":"on","logic_level":"normal","must_reach":"everything","no_important_at":[],"reveal_items":[],"reveal_places":[],"send_away":[],"shared_deaths":false,"shared_items":[],"shops":["bakery"],"shuffle_mine":true,"start_with":{"from_shuffle":[],"items":[]},"title":"hero","trap_mix":{"ice":50,"slow":50},"traps":"a_few"},"pin":[],"place":[{"applies":false,"at":["cave_chest","tower_chest"],"chance":50,"copy":false,"if_possible":false,"items":{"one_of":["boots","rope"]},"places":["cave_chest","tower_chest"],"take":[]},{"applies":true,"at":["cave_chest","mine_cart"],"chance":100,"copy":false,"if_possible":false,"items":[["potion",2]],"places":["cave_places"],"take":[["potion",2]]}],"rules":[{"add":{"keep_home":["lamp_oil"]},"applied":false,"chance":100,"remove":{},"set":{"hint_count":10},"when":[["goal","light_every_lamp"]]},{"add":{},"applied":false,"chance":30,"remove":{},"set":{"start_with":{"from_shuffle":[],"items":[["boots",1]]}},"when":[]}],"seat":1,"seed":7,"version":"0.1.3","world":"lanternfall"}"#;
+const GOLDEN_ROLL: &str = r#"{"connect":[],"drawn":{"bombs":54,"extra_tools":["rope"],"goal":"find_the_crown","hint_count":4,"shops":["bakery"],"shuffle_mine":true,"traps":"a_few"},"format":"rolled/1","hash":"0432c9c2cd8b7613f4eaa57110e57fadd879d143feeb0925ef96a29ad9c9c91c","looks":{"options":{"greeting":"","lamp_color":"amber"},"rules":[],"surprise":{"music":{"any":{}}}},"options":{"bombs":54,"door_shuffle":"off","extra_tools":["rope"],"goal":"find_the_crown","hint_count":4,"important_at":[],"item_pool":"standard","keep_home":[],"keep_moving":"gentle","key_shuffle":"original","lights":"on","logic_level":"normal","must_reach":"everything","no_important_at":[],"reveal_items":[],"reveal_places":[],"send_away":[],"shared_deaths":false,"shared_items":[],"shops":["bakery"],"shuffle_mine":true,"start_with":{"from_shuffle":[],"items":[]},"title":"hero","trap_mix":{"ice":50,"slow":50},"traps":"a_few"},"pin":[],"place":[{"applies":false,"at":["cave_chest","tower_chest"],"chance":50,"copy":false,"if_possible":false,"items":{"one_of":["boots","rope"]},"places":["cave_chest","tower_chest"],"take":[]},{"applies":true,"at":["cave_chest","mine_cart"],"chance":100,"copy":false,"if_possible":false,"items":[["potion",2]],"places":["cave_places"],"take":[["potion",2]]}],"rules":[{"add":{"keep_home":["lamp_oil"]},"applied":false,"chance":100,"remove":{},"set":{"hint_count":10},"when":[["goal","light_every_lamp"]]},{"add":{},"applied":false,"chance":30,"remove":{},"set":{"start_with":{"from_shuffle":[],"items":[["boots",1]]}},"when":[]}],"seat":1,"seed":7,"version":"0.1.3","world":"lanternfall"}"#;
 
 #[test]
 fn every_surprise_is_drawn_and_stays_in_bounds() {
@@ -158,10 +158,10 @@ fn streams_are_named_by_layer_and_position() {
     );
     assert_eq!(s.json["streams"]["rules"], json!(["file/block/1", "file/block/2"]));
     assert_eq!(s.json["streams"]["place"], json!(["file/place/1"]));
-    // Where a line came from says nothing about what it does: the hash leaves it out.
+    // The streams change what generation draws, so the hash covers them.
     let mut other = s.json.clone();
     other["streams"] = json!({"rules": ["x/block/1", "x/block/2"], "place": ["x/place/1"]});
-    assert_eq!(crate::canon::hash(&other, false), s.hash);
+    assert_ne!(crate::canon::hash(&other, false), s.hash);
 }
 
 #[test]

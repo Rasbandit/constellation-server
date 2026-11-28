@@ -522,7 +522,9 @@ fn generate(built: &world_build::Built, g: &Gen, out: Option<&Path>, dir: &Path)
     };
     let players = g.players.unwrap_or(1);
     let ask = match &settled {
-        Some((schema, settled)) => Ask::Settings { settled, schema, seat: g.seat },
+        Some((schema, settled)) => {
+            Ask::Settings { settled, schema, seat: g.seat, limits: &rando_limits::Limits::DESIGN }
+        }
         None => Ask::Options(&options),
     };
     if let Some(count) = g.check_seeds {

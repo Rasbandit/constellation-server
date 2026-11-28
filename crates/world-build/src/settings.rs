@@ -7,7 +7,7 @@
 //! has no fixed exit links), `pin` (doc 17's `pin` is refused by the engine's shuffles) and
 //! `early_places` or `later_places` (the engine does not expose its start sweep).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use data_fill::Instance;
 use rando_settings::roll::{Place, Rolled};
@@ -31,13 +31,22 @@ pub struct Seat {
     /// `slot_data` reaches the client and other players (doc 20 section 2.10).
     pub client: Value,
     /// The `if_possible` lines that placed something, by line number: the ones a seed that
-    /// cannot be finished is made again without, in order (2.11).
+    /// cannot be finished is made again without (2.11).
     pub soft: Vec<usize>,
+    /// The strict `place` lines that placed something, by line number.
+    pub hard: Vec<usize>,
 }
 
-/// Why a soft line dropped for an unfinishable seed was dropped.
+/// Why a soft line was dropped: the seed could not be finished with it.
 pub const UNFINISHABLE: &str =
     "the seed could not be finished with it, so it was made again without it";
+/// Why a soft line was dropped: the extra fills ran out (`settings_max_soft_retries`).
+pub const BUDGET: &str = "retry budget reached";
+/// A soft line left out while a finishable seed is searched for; replaced by the final reason.
+pub const SEARCHING: &str = "left out while a finishable seed was searched for";
+
+/// How the spoiler shows a cosmetic option the player's device draws.
+pub const ON_DEVICE: &str = "drawn on device";
 
 /// The common keys the generator reads; any other at a value other than its default is
 /// refused as not supported yet.
@@ -71,7 +80,7 @@ fn take(pool: &mut Vec<String>, item: &str) -> bool {
 }
 
 /// `rolled` made into a seat of `built`, whose settings schema is `s`, leaving out the
-/// `if_possible` lines in `unfinishable` (by line number).
+/// `if_possible` lines in `left_out` (line number to the reason the spoiler gives).
 ///
 /// # Errors
 /// A setting the engine does not read yet, an option value the world refuses, or a strict
@@ -80,7 +89,7 @@ pub fn seat(
     built: &Built,
     s: &Schema,
     rolled: &mut Rolled,
-    unfinishable: &BTreeSet<usize>,
+    left_out: &BTreeMap<usize, &str>,
 ) -> Result<Seat, String> {
     let world: BTreeSet<&str> = built.model.options.iter().map(|o| o.key.as_str()).collect();
     let shown = rolled.json();
@@ -157,22 +166,29 @@ pub fn seat(
             inst.excluded.push(p);
         }
     }
-    let (mut placed, mut soft) = (Vec::new(), Vec::new());
+    let (mut placed, mut soft, mut hard) = (Vec::new(), Vec::new(), Vec::new());
     for (n, p) in rolled.place.iter_mut().enumerate() {
         let n = n + 1;
-        if p.applies && p.if_possible() && unfinishable.contains(&n) {
-            placed.push(json!({"line": n, "applied": true, "placed": [], "dropped": UNFINISHABLE}));
+        if let Some(why) = left_out.get(&n).filter(|_| p.applies && p.if_possible()) {
+            placed.push(json!({"line": n, "applied": true, "placed": [], "dropped": why}));
             continue;
         }
         let line = place(&mut inst, p, n, &exists, &excluded, &fill)?;
-        if p.if_possible() && line["placed"].as_array().is_some_and(|a| !a.is_empty()) {
-            soft.push(n);
+        if line["placed"].as_array().is_some_and(|a| !a.is_empty()) {
+            if p.if_possible() { soft.push(n) } else { hard.push(n) }
         }
         placed.push(line);
     }
     inst.pool.sort_unstable();
-    let texts: serde_json::Map<String, Value> =
-        built.option_texts(&options).into_iter().map(|(k, v)| (k, json!(v))).collect();
+    // A cosmetic the device draws is not at its default in play: say so.
+    let texts: serde_json::Map<String, Value> = built
+        .option_texts(&options)
+        .into_iter()
+        .map(|(k, v)| {
+            let v = if device.contains_key(&k) { ON_DEVICE.to_owned() } else { v };
+            (k, json!(v))
+        })
+        .collect();
     let record = json!({
         "seat": rolled.seat,
         "hash": shown["hash"],
@@ -182,7 +198,7 @@ pub fn seat(
         "rules": shown["rules"],
         "place": placed,
     });
-    Ok(Seat { options, instance: inst, record, client, soft })
+    Ok(Seat { options, instance: inst, record, client, soft, hard })
 }
 
 /// Place line `n`, `p`, into `inst`: each copy at a place drawn uniformly from its candidates

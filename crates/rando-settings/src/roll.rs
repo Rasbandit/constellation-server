@@ -2,9 +2,9 @@
 //! placement draws, drawn for one seat of one seed.
 //!
 //! Canonical JSON is the input, so it reproduces a roll with the seed alone: it carries each
-//! rule's and placement's stream under `streams`. Two files with the same hash can still roll
-//! apart, since the hash leaves `streams` out and the same block written in a preset or in the
-//! file draws from a different stream (doc 20 section 2.10 names streams by layer). Every draw
+//! rule's and placement's stream under `streams`, which the hash covers, so two files that roll
+//! apart never share a hash (the same block in a preset or in the file draws from another
+//! stream; doc 20 section 2.10 names streams by layer). Every draw
 //! comes from a sub-stream of the seed named `settings/<seat>/<key>` for an option, and
 //! `settings/<seat>/<layer>/block/<n>` or `.../place/<n>` for a block or a placement
 //! ([`Streams`]). So adding a surprise to one option never moves another option's draw.

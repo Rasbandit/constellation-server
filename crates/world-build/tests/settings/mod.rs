@@ -213,7 +213,7 @@ fn settings_roll_prints_the_rolled_file_the_same_every_time() {
 }
 
 const GOLDEN_ROLL: &str = concat!(
-    r#"{"connect":[],"drawn":{"difficulty":"standard","relics_needed":3,"sunken_vault":false},"format":"rolled/1","hash":"45937e3d32d102b572307b1c478ee5903629a9b3f1b109f4d6e01ba4b8600b00","looks":{"options":{},"rules":[],"surprise":{}},"options":{"difficulty":"standard","important_at":[],"keep_home":[],"keep_moving":"gentle","must_reach":"everything","no_important_at":[],"relics_needed":3,"reveal_items":[],"reveal_places":[],"send_away":[],"shared_items":[],"start_lantern":false,"start_with":{"from_shuffle":[],"items":[["bombs",1]]},"sunken_vault":false},"pin":[],"place":[{"applies":true,"at":["well_bucket"],"chance":100,"copy":false,"if_possible":false,"items":[["lantern",1]],"places":["well_bucket"],"take":[["lantern",1]]}],"player":"Mira","rules":[{"add":{},"applied":false,"chance":100,"remove":{},"set":{"start_lantern":true},"when":[["difficulty","expert"]]}],"seat":1,"seed":7,"version":"1.0.0","world":"cinderfall"}"#,
+    r#"{"connect":[],"drawn":{"difficulty":"standard","relics_needed":3,"sunken_vault":false},"format":"rolled/1","hash":"4490661a4d0003a16ac42493315c292ec3a73d8c765636dbd359b84a7295b230","looks":{"options":{},"rules":[],"surprise":{}},"options":{"difficulty":"standard","important_at":[],"keep_home":[],"keep_moving":"gentle","must_reach":"everything","no_important_at":[],"relics_needed":3,"reveal_items":[],"reveal_places":[],"send_away":[],"shared_items":[],"start_lantern":false,"start_with":{"from_shuffle":[],"items":[["bombs",1]]},"sunken_vault":false},"pin":[],"place":[{"applies":true,"at":["well_bucket"],"chance":100,"copy":false,"if_possible":false,"items":[["lantern",1]],"places":["well_bucket"],"take":[["lantern",1]]}],"player":"Mira","rules":[{"add":{},"applied":false,"chance":100,"remove":{},"set":{"start_lantern":true},"when":[["difficulty","expert"]]}],"seat":1,"seed":7,"version":"1.0.0","world":"cinderfall"}"#,
     "\n"
 );
 
@@ -310,6 +310,17 @@ fn generated(
     src: &str,
     players: u32,
 ) -> (world_build::generate::Seed, Vec<seed_bundle::Slot>) {
+    try_generated(world, src, players, &rando_limits::Limits::DESIGN)
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`generated`] with limits of its own, its error kept.
+fn try_generated(
+    world: &Path,
+    src: &str,
+    players: u32,
+    limits: &rando_limits::Limits,
+) -> Result<(world_build::generate::Seed, Vec<seed_bundle::Slot>), String> {
     use world_build::front::{Dir, Options};
     use world_build::generate::{Ask, Generator};
     let built = world_build::build(&Dir(world.to_path_buf()), &Options::default()).unwrap();
@@ -325,14 +336,16 @@ fn generated(
     )
     .unwrap_or_else(|e| panic!("{e:#?}"));
     let g = Generator::new(&built).unwrap();
-    let made = g
-        .run(Ask::Settings { settled: &settled, schema: &schema, seat: None }, players, 11)
-        .unwrap_or_else(|e| panic!("{e}"));
+    let made = g.run(
+        Ask::Settings { settled: &settled, schema: &schema, seat: None, limits },
+        players,
+        11,
+    )?;
     let (file, _) = data_fill::prepared::build(&built.manifest).unwrap();
     let game = data_fill::prepared::seed_game(&file).unwrap().to_vec();
     let bundle =
         seed_bundle::v2::decode(made.file.clone(), |_| Ok(game.clone()), u64::MAX).unwrap();
-    (made, bundle.slots)
+    Ok((made, bundle.slots))
 }
 
 /// The seed bundle reaches the game client (`slot_data` is the slot's own, or public), so it
@@ -380,7 +393,10 @@ fn cosmetic_values_reach_the_engine_and_the_seat() {
     assert_eq!(made.spoiler["settings"]["P1"]["options"]["lamp_color"], "red");
     assert_eq!(slots[0].slot_data["settings"]["options"]["lamp_color"], "red");
     let (made, slots) = generated(&w, "settings for cinderfall\nlamp_color = any\n", 1);
-    assert_eq!(made.spoiler["settings"]["P1"]["options"]["lamp_color"], "teal");
+    assert_eq!(made.spoiler["settings"]["P1"]["options"]["lamp_color"], "drawn on device");
+    assert!(
+        world_build::generate::spoiler_text(&made.spoiler).contains("lamp_color: drawn on device")
+    );
     assert_eq!(
         slots[0].slot_data["settings"]["device"]["lamp_color"],
         serde_json::json!({"any": {}})
@@ -401,18 +417,87 @@ fn a_room_of_seats_shows_options_per_seat() {
 }
 
 /// `if_possible` is all or nothing: a line that cannot be kept in full places none of its
-/// copies and gives back what it took.
+/// copies and gives back what it took. Read off the seat's instance before the fill, where a
+/// partial line would show as a lock and a missing pool copy.
 #[test]
 fn a_soft_line_that_cannot_be_kept_in_full_places_nothing() {
+    use world_build::front::{Dir, Options};
     let src = "settings for cinderfall\nplace bombs at well_bucket\nplace [grapple, lantern] at [well_bucket, fountain_coin] if_possible\n";
-    let (made, _) = generated(&fixture(), src, 1);
-    let line = &made.spoiler["settings"]["P1"]["place"][1];
+    let built = world_build::build(&Dir(fixture()), &Options::default()).unwrap();
+    let l = rando_limits::Limits::DESIGN;
+    let schema =
+        rando_settings::schema::Schema::parse(&built.settings_schema().unwrap(), &l).unwrap();
+    let settled = rando_settings::canon::settle(
+        src,
+        "m.randoset",
+        &schema,
+        &rando_settings::canon::NoPresets,
+        &l,
+    )
+    .unwrap();
+    let mut rolled = rando_settings::roll::roll(&settled.json, &schema, 11, 1).unwrap();
+    let seat =
+        world_build::settings::seat(&built, &schema, &mut rolled, &Default::default()).unwrap();
+    let locked: Vec<(&String, &String)> = seat
+        .instance
+        .locked
+        .iter()
+        .filter(|(at, _)| ["well_bucket", "fountain_coin"].contains(&at.as_str()))
+        .collect();
+    assert_eq!(locked, [(&"well_bucket".to_owned(), &"bombs".to_owned())]);
+    let pool = |item: &str| seat.instance.pool.iter().filter(|x| *x == item).count();
+    assert_eq!((pool("grapple"), pool("lantern"), pool("bombs")), (1, 1, 0));
+    let line = &seat.record["place"][1];
     assert_eq!(line["placed"], serde_json::json!([]), "{line}");
     assert!(line["dropped"].as_str().unwrap().contains("no place is left"), "{line}");
-    let count = |item: &str| {
-        made.spoiler["placements"].as_array().unwrap().iter().filter(|p| p["item"] == item).count()
+}
+
+/// A soft line the seed can be finished with is kept, even when a later one is dropped.
+#[test]
+fn a_harmless_soft_line_is_kept_and_the_breaking_one_dropped() {
+    let src = "settings for cinderfall\nplace grapple at fountain_coin if_possible\nplace bombs at cliff_cave if_possible\n";
+    let (made, _) = generated(&fixture(), src, 1);
+    let lines = &made.spoiler["settings"]["P1"]["place"];
+    assert_eq!(lines[0]["placed"], serde_json::json!([["grapple", "fountain_coin"]]), "{lines}");
+    assert!(lines[0].get("dropped").is_none(), "{lines}");
+    assert!(lines[1]["dropped"].as_str().unwrap().contains("could not be finished"), "{lines}");
+    let at = |loc: &str| {
+        made.spoiler["placements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["location"] == loc)
+            .unwrap()["item"]
+            .clone()
     };
-    assert_eq!((count("grapple"), count("lantern")), (1, 1));
+    assert_eq!(at("fountain_coin"), "grapple");
+}
+
+/// The extra fills are capped (`settings_max_soft_retries`): past the cap the soft lines left
+/// are dropped as over the budget.
+#[test]
+fn soft_retries_stop_at_their_budget() {
+    let src = "settings for cinderfall\nplace bombs at cliff_cave if_possible\nplace grapple at fountain_coin if_possible\n";
+    let l = rando_limits::Limits { settings_max_soft_retries: 2, ..rando_limits::Limits::DESIGN };
+    let (made, _) = try_generated(&fixture(), src, 1, &l).unwrap();
+    let lines = &made.spoiler["settings"]["P1"]["place"];
+    assert!(lines[0]["dropped"].as_str().unwrap().contains("could not be finished"), "{lines}");
+    assert_eq!(lines[1]["dropped"], "retry budget reached", "{lines}");
+    let l = rando_limits::Limits { settings_max_soft_retries: 0, ..rando_limits::Limits::DESIGN };
+    let e = try_generated(&fixture(), src, 1, &l).map(|_| ()).unwrap_err();
+    assert!(e.contains("retry budget"), "{e}");
+}
+
+/// When the seed cannot be finished even with every soft line left out, it is a hard error
+/// that names the strict lines, after one extra fill.
+#[test]
+fn a_seed_unfinishable_without_its_soft_lines_names_the_strict_ones() {
+    let src = "settings for cinderfall\nplace bombs at cliff_cave\nplace grapple at fountain_coin if_possible\n";
+    let e =
+        try_generated(&fixture(), src, 1, &rando_limits::Limits::DESIGN).map(|_| ()).unwrap_err();
+    assert!(e.contains("cannot be finished"), "{e}");
+    assert!(e.contains("without its 1 `if_possible` placement"), "{e}");
+    assert!(e.contains("strict `place` lines: P1 line 1"), "{e}");
 }
 
 /// A soft line that leaves the game unfinishable is dropped and the seed made again without it

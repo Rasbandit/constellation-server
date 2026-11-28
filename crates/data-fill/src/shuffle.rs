@@ -339,6 +339,15 @@ pub fn unshuffled(w: &World, inst: &Instance) -> R<Option<Staged>> {
     Ok(Some(Staged { world, plan, table: Table::new(), attempts: 0, nanos: [0; STEPS.len()] }))
 }
 
+/// Whether `inst` on `w` with every exit where the manifest has it is whole: every region and
+/// check that exists this seed reached and the goal held, with every item held (doc 17 section
+/// 4.5). `None` when it cannot say: no shuffles, or `none` shuffles whose draws rules read.
+#[must_use]
+pub fn whole(w: &World, inst: &Instance) -> Option<bool> {
+    let staged = unshuffled(w, inst).ok()??;
+    Some(whole_world(&staged.world, &staged.plan).is_ok())
+}
+
 /// A room staged: per player their world (player `p` plays
 /// `worlds[p % worlds.len()]`, one each or one for all, as [`Compiled`] holds them) with its
 /// shuffles run and its plan, and each player's table. A world without shuffles is resolved

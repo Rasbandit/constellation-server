@@ -62,8 +62,9 @@ pub struct Settled {
 /// and `place` (doc 20 section 2.10): `<layer>/block/<n>` and `<layer>/place/<n>`, where
 /// `<layer>` is `file` for the player's file and the token hash for a preset, and `<n>` counts
 /// from 1 inside that layer, so a change to one layer never moves another layer's draws.
-/// Canonical JSON holds them as `streams`, so it reproduces a roll with the seed alone; the
-/// hash leaves them out, since they say where a line came from, not what it does.
+/// Canonical JSON holds them as `streams` (left out when there are none), so it reproduces a
+/// roll with the seed alone, and the hash covers them: the hash says what generation will do,
+/// and the same block in a preset or in the file draws from another stream.
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Streams {
     /// One per entry of `rules`.
@@ -209,13 +210,13 @@ pub fn settle(
     Ok(Settled { json, canonical, hash })
 }
 
-/// The settings hash of canonical JSON `v` (section 6): SHA-256 of it with `player`, `presets`,
-/// `looks` and `streams` removed, and `legacy` removed unless the world runs in the sidecar.
+/// The settings hash of canonical JSON `v` (section 6): SHA-256 of it with `player`, `presets`
+/// and `looks` removed, and `legacy` removed unless the world runs in the sidecar.
 #[must_use]
 pub fn hash(v: &Value, sidecar: bool) -> String {
     let mut v = v.clone();
     if let Some(o) = v.as_object_mut() {
-        for k in ["player", "presets", "looks", "streams"] {
+        for k in ["player", "presets", "looks"] {
             o.remove(k);
         }
         if !sidecar {
@@ -439,8 +440,10 @@ fn settle_layers(
         "pin": pin,
         "looks": {"options": looks_o, "surprise": looks_s, "rules": looks_rules},
         "legacy": legacy,
-        "streams": {"rules": streams.rules, "place": streams.place},
     });
+    if !streams.rules.is_empty() || !streams.place.is_empty() {
+        out["streams"] = json!({"rules": streams.rules, "place": streams.place});
+    }
     if let Some(p) = layers.last().and_then(|l| l.0.player.as_ref()) {
         out["player"] = json!(p);
     }
@@ -836,6 +839,26 @@ mod tests {
         assert_eq!(s.json["rules"], json!([]));
         let plain = settle_ok("settings for lanternfall\n", &presets());
         assert_eq!(s.hash, plain.hash);
+    }
+
+    /// Two files that roll apart never share a hash: the same block in a preset and in the
+    /// file draws from different streams (doc 20 section 2.10), so the hash covers `streams`.
+    #[test]
+    fn files_that_roll_apart_hash_apart() {
+        let block = "with 50% {\n  bombs = 7\n}\n";
+        let mut m = presets().0;
+        m.insert("blocky".to_owned(), alloc::format!("preset blocky for lanternfall\n{block}"));
+        let p = Map(m);
+        let a = settle_ok("settings for lanternfall\npreset blocky\n", &p);
+        let b = settle_ok(&alloc::format!("settings for lanternfall\n{block}"), &p);
+        assert_eq!(a.json["rules"], b.json["rules"]);
+        let s = lanternfall();
+        let differ = (0..20).any(|seed| {
+            crate::roll::roll(&a.json, &s, seed, 1).unwrap().options
+                != crate::roll::roll(&b.json, &s, seed, 1).unwrap().options
+        });
+        assert!(differ);
+        assert_ne!(a.hash, b.hash);
     }
 
     /// Review of PR 233, medium 7: `x all` takes what is left after `from_shuffle` (2.11).

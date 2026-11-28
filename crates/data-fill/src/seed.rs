@@ -88,8 +88,24 @@ pub enum GenerateError {
         /// The player's index.
         player: usize,
     },
+    /// The seed cannot be finished whatever is drawn: with every item held, a region, a check
+    /// that exists this seed or the goal is out of reach, in the unshuffled layout too.
+    Unfinishable(String),
     /// Anything else: a bad player, a shuffle that cannot stage, a seed that cannot assemble.
     Message(String),
+}
+
+impl GenerateError {
+    /// The seed cannot be finished as asked: no place was left for an item, a goal is out of
+    /// reach, or the world is not whole. What an instance holds can cause it (a hand placement,
+    /// doc 20 section 2.11), unlike a bad instance or a seed that cannot assemble.
+    #[must_use]
+    pub fn cannot_finish(&self) -> bool {
+        matches!(
+            self,
+            Self::Fill(FillError::Stuck { .. }) | Self::Unbeatable { .. } | Self::Unfinishable(_)
+        )
+    }
 }
 
 impl From<FillError> for GenerateError {
@@ -113,7 +129,7 @@ impl From<GenerateError> for String {
             GenerateError::Unbeatable { player } => {
                 format!("player {} cannot reach their goal", player + 1)
             }
-            GenerateError::Message(m) => m,
+            GenerateError::Unfinishable(m) | GenerateError::Message(m) => m,
         }
     }
 }
@@ -233,8 +249,16 @@ fn fill_on(
     // A world that declares shuffles is staged per player first: each gets their own layout,
     // and the fill below sees ordinary worlds.
     let (room, tables) = if on.0.has_shuffles() {
-        crate::shuffle::room(&[on.0], &insts, rng_seed)
-            .map_err(|e| format!("world {:?}: {e}", on.1))?
+        crate::shuffle::room(&[on.0], &insts, rng_seed).map_err(|e| {
+            let e = format!("world {:?}: {e}", on.1);
+            // Typed by the world itself, not by the message: a player whose unshuffled world is
+            // not whole cannot be finished by any layout.
+            if insts.iter().any(|i| crate::shuffle::whole(on.0, i) == Some(false)) {
+                GenerateError::Unfinishable(e)
+            } else {
+                GenerateError::Message(e)
+            }
+        })?
     } else {
         // The room owns its world: a copy of the loaded bytes, small beside a fill.
         (room::Compiled::shared(on.0.clone(), &insts)?, Vec::new())
@@ -374,6 +398,22 @@ pub(crate) fn game_data(w: &World) -> Result<GameData, String> {
 #[cfg(test)]
 mod tests {
     use crate::room::Compiled;
+
+    /// Only a seed that cannot be finished as asked is one a hand placement can cause, and the
+    /// only kind a settings file's `if_possible` lines are retried on (doc 20 section 2.11).
+    #[test]
+    fn cannot_finish_is_only_the_unfinishable_kinds() {
+        use super::GenerateError as G;
+        use crate::fill::FillError as F;
+        let stuck = G::Fill(F::Stuck { item: "a".into(), player: 0, attempts: 1 });
+        assert!(stuck.cannot_finish());
+        assert!(G::Unbeatable { player: 0 }.cannot_finish());
+        assert!(G::Unfinishable("x".into()).cannot_finish());
+        assert!(!G::Message("x".into()).cannot_finish());
+        assert!(!G::Fill(F::Count { items: 1, locations: 2 }).cannot_finish());
+        assert!(!G::Fill(F::Instance("x".into())).cannot_finish());
+        assert_eq!(String::from(G::Unfinishable("why".into())), "why");
+    }
     use crate::synth::{Hostile, Shape, world};
     use crate::world::World;
 
