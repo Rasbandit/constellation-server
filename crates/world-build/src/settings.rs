@@ -84,8 +84,10 @@ pub fn seat(built: &Built, s: &Schema, rolled: &mut Rolled) -> Result<Seat, Stri
     let mut inst = built.instance(&options)?;
     let fill = filler(built);
     let names = |k: &str| -> Vec<String> {
-        rolled.options[k]
-            .as_array()
+        rolled
+            .options
+            .get(k)
+            .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(|x| x.as_str().map(ToOwned::to_owned))
@@ -98,7 +100,7 @@ pub fn seat(built: &Built, s: &Schema, rolled: &mut Rolled) -> Result<Seat, Stri
             .map(|p| (p[0].as_str().unwrap_or("").to_owned(), p[1].as_i64().unwrap_or(0)))
             .collect()
     };
-    let start = &rolled.options["start_with"];
+    let start = rolled.options.get("start_with").cloned().unwrap_or_default();
     for (item, n) in pairs(&start["items"]) {
         inst.start_inventory.extend((0..n).map(|_| item.clone()));
     }

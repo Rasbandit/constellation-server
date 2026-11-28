@@ -250,7 +250,8 @@ impl R<'_> {
     /// A rolled value checked against its option's own limits (2.10 step 4 and 2.12 rule 3).
     fn limits(&self, key: &str, v: &Value) -> Result<(), String> {
         let label = self.s.label(key);
-        match (&self.s.options[key].kind, v) {
+        let Some(o) = self.s.options.get(key) else { return Ok(()) };
+        match (&o.kind, v) {
             (Kind::Set { count: Some((lo, hi)), .. }, Value::Array(a)) => {
                 let n = a.len() as u64;
                 if n < *lo || n > *hi {
