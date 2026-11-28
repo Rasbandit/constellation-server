@@ -187,6 +187,48 @@ impl Default for Limits {
     }
 }
 
+/// The room rules' limits (`room-core`), shared by the server and the room of one, so both
+/// apply one set of rules. The server's `config` holds these as `Limits::room`, and its
+/// environment may override `dedupe_window_secs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoomLimits {
+    /// Dedupe window for client message ids, 24 h (D-13).
+    pub dedupe_window_secs: u64,
+    /// Longest data storage key, bytes (estimate).
+    pub kv_max_key_bytes: usize,
+    /// Largest stored value, serialized as JSON, bytes (estimate).
+    pub kv_max_value_bytes: usize,
+    /// Largest key-value store per room: keys plus serialized values, bytes (estimate).
+    pub kv_max_room_bytes: u64,
+    /// Most operations in one `Set` (estimate).
+    pub kv_max_ops: usize,
+    /// Deepest JSON nesting of a stored value or operand, counting each list and object. The
+    /// same number as the frame depth cap of the reference server (`NetUtils.py:179-205`).
+    pub kv_max_depth: usize,
+    /// Most data storage bytes a room may ever log (the log is not compacted yet), bytes
+    /// (estimate; a room past it refuses writes with `room.storage_full`).
+    pub kv_max_room_log_bytes: u64,
+}
+
+impl RoomLimits {
+    /// The design values (see each field).
+    pub const DESIGN: Self = Self {
+        dedupe_window_secs: 24 * 60 * 60,
+        kv_max_key_bytes: 1024,
+        kv_max_value_bytes: 64 * 1024,
+        kv_max_room_bytes: 16 * 1024 * 1024,
+        kv_max_ops: 64,
+        kv_max_depth: 16,
+        kv_max_room_log_bytes: 512 * 1024 * 1024,
+    };
+}
+
+impl Default for RoomLimits {
+    fn default() -> Self {
+        Self::DESIGN
+    }
+}
+
 /// Deepest rule nesting a world's rules section may hold, counting every node and every def a
 /// rule reaches through `ref`: the loader rejects deeper rules, so the recursive evaluators
 /// stay well inside a thread's stack (design value; real worlds nest under 20).
@@ -447,6 +489,17 @@ mod tests {
         assert_eq!((l.package_max_ratio, l.package_meta_max_bytes), (200, 64 << 10));
         assert_eq!(l.package_ratio_exempt_bytes, 1 << 20);
         assert_eq!(Limits::default(), l);
+    }
+
+    #[test]
+    fn room_limits_are_their_design_values() {
+        let l = RoomLimits::DESIGN;
+        assert_eq!(l.dedupe_window_secs, 86_400);
+        assert_eq!((l.kv_max_key_bytes, l.kv_max_value_bytes), (1024, 65_536));
+        assert_eq!(l.kv_max_room_bytes, 16_777_216);
+        assert_eq!((l.kv_max_ops, l.kv_max_depth), (64, 16));
+        assert_eq!(l.kv_max_room_log_bytes, 512 * 1024 * 1024);
+        assert_eq!(RoomLimits::default(), l);
     }
 
     #[test]

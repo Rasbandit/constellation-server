@@ -1,6 +1,7 @@
 //! Single home of the server's limits and settings (doc 02 3.2, doc 05 6.2 rule 5). The format,
 //! engine and settings-language limits the public tools share live in `rando_limits`, held here
-//! as `Limits::format`; nothing here overrides them.
+//! as `Limits::format`; nothing here overrides them. The room rules' limits live there too, held
+//! as `Limits::room`; only `dedupe_window_secs` may be overridden.
 //! Every number here is a DESIGN VALUE from the docs, not a measurement; replace after gate 1 (doc 05 section 20).
 #![allow(clippy::disallowed_methods, reason = "this crate is the one place env vars are read")]
 // `Limits` is needed by no_std core crates; only `load` needs std.
@@ -11,8 +12,6 @@
 pub struct Limits {
     /// Per-connection memory design value (doc 05 20, weeks 11 to 12 replace it with a measurement).
     pub conn_mem_bytes: usize,
-    /// Dedupe window for client message ids, 24 h (D-13).
-    pub dedupe_window_secs: u64,
     /// How many seeds the bounded simulation test runs (`SIM_SEEDS`). A test setting, not a product limit.
     pub sim_seeds: u64,
     /// When set (`SIM_SEED`), the simulation test replays only this seed.
@@ -123,17 +122,6 @@ pub struct Limits {
     /// Postgres `idle_in_transaction_session_timeout`: the server ends a session that sits in
     /// an open transaction this long, releasing its locks (design value).
     pub db_idle_in_transaction_timeout_ms: u64,
-    /// Longest data storage key, bytes (estimate).
-    pub kv_max_key_bytes: usize,
-    /// Largest stored value, serialized as JSON, bytes (estimate).
-    pub kv_max_value_bytes: usize,
-    /// Largest key-value store per room: keys plus serialized values, bytes (estimate).
-    pub kv_max_room_bytes: u64,
-    /// Most operations in one `Set` (estimate).
-    pub kv_max_ops: usize,
-    /// Deepest JSON nesting of a stored value or operand, counting each list and object. The
-    /// same number as the frame depth cap of the reference server (`NetUtils.py:179-205`).
-    pub kv_max_depth: usize,
     /// Most keys in one `Get` or `SetNotify` (estimate).
     pub kv_max_keys_per_request: usize,
     /// Most keys one connection may watch with `SetNotify` (estimate).
@@ -148,9 +136,6 @@ pub struct Limits {
     pub kv_write_bytes_burst: u32,
     /// Refill of that byte bucket, thousandths of a byte per second (4096000 = 4 KiB/s).
     pub kv_write_bytes_refill_milli_per_sec: u32,
-    /// Most data storage bytes a room may ever log (the log is not compacted yet), bytes
-    /// (estimate; a room past it refuses writes with `room.storage_full`).
-    pub kv_max_room_log_bytes: u64,
     /// Packets that write hints (scouts that create hints, `UpdateHint`) a slot may send in a
     /// burst. Each can log events, so it has its own bucket; `!hint` shares chat's
     /// (estimate).
@@ -316,6 +301,8 @@ pub struct Limits {
     pub gen_cgroup_tasks: u64,
     /// The format and settings-language limits the public tools hold to as well (`rando_limits`).
     pub format: rando_limits::Limits,
+    /// The room rules' limits (`room_core`), shared with the room of one (`rando_limits`).
+    pub room: rando_limits::RoomLimits,
 }
 
 /// Most memory the loaded worlds one pooled fill worker keeps between jobs may hold
@@ -342,7 +329,6 @@ impl Limits {
     /// The design values (see each field).
     pub const DESIGN: Self = Self {
         conn_mem_bytes: 32 * 1024,
-        dedupe_window_secs: 24 * 60 * 60,
         sim_seeds: 64,
         sim_replay_seed: None,
         ws_read_buffer_bytes: 4 * 1024,
@@ -382,18 +368,12 @@ impl Limits {
         db_statement_timeout_ms: 10_000,
         db_lock_timeout_ms: 5_000,
         db_idle_in_transaction_timeout_ms: 10_000,
-        kv_max_key_bytes: 1024,
-        kv_max_value_bytes: 64 * 1024,
-        kv_max_room_bytes: 16 * 1024 * 1024,
-        kv_max_ops: 64,
-        kv_max_depth: 16,
         kv_max_keys_per_request: 1024,
         kv_max_watched_keys: 4096,
         kv_set_burst: 50,
         kv_set_refill_milli_per_sec: 20_000,
         kv_write_bytes_burst: 256 * 1024,
         kv_write_bytes_refill_milli_per_sec: 4096 * 1000,
-        kv_max_room_log_bytes: 512 * 1024 * 1024,
         hint_burst: 10,
         hint_refill_milli_per_sec: 1000,
         password_min_chars: 10,
@@ -452,6 +432,7 @@ impl Limits {
         gen_cgroup_memory_bytes: 4 * 1024 * 1024 * 1024,
         gen_cgroup_tasks: 80,
         format: rando_limits::Limits::DESIGN,
+        room: rando_limits::RoomLimits::DESIGN,
     };
 }
 
@@ -520,7 +501,7 @@ pub fn load() -> Result<Limits, String> {
     }
     let mut l = Limits::default();
     if let Some(v) = num("CONSTELLATION_DEDUPE_WINDOW_SECS") {
-        l.dedupe_window_secs = v;
+        l.room.dedupe_window_secs = v;
     }
     if let Some(v) = num("SIM_SEEDS") {
         l.sim_seeds = v;
@@ -789,7 +770,7 @@ mod tests {
     fn defaults_match_design_values() {
         let l = Limits::default();
         assert_eq!(l.conn_mem_bytes, 32768);
-        assert_eq!(l.dedupe_window_secs, 86_400);
+        assert_eq!(l.room.dedupe_window_secs, 86_400);
         assert_eq!(l.sim_seeds, 64);
         assert_eq!(l.sim_replay_seed, None);
     }
@@ -995,7 +976,7 @@ mod tests {
         println!("probe signup {}", l.signup_open);
         println!(
             "probe limits {} {} {:?} {} {} {} {} {} {} {}",
-            l.dedupe_window_secs,
+            l.room.dedupe_window_secs,
             l.sim_seeds,
             l.sim_replay_seed,
             l.max_connections,
@@ -1039,16 +1020,12 @@ mod tests {
     #[test]
     fn data_storage_limits_are_the_planned_estimates() {
         let l = Limits::DESIGN;
-        assert_eq!((l.kv_max_key_bytes, l.kv_max_value_bytes), (1024, 65_536));
-        assert_eq!(l.kv_max_room_bytes, 16_777_216);
-        assert_eq!((l.kv_max_ops, l.kv_max_depth), (64, 16));
         assert_eq!((l.kv_max_keys_per_request, l.kv_max_watched_keys), (1024, 4096));
         assert_eq!((l.kv_set_burst, l.kv_set_refill_milli_per_sec), (50, 20_000));
         assert_eq!(
             (l.kv_write_bytes_burst, l.kv_write_bytes_refill_milli_per_sec),
             (262_144, 4_096_000)
         );
-        assert_eq!(l.kv_max_room_log_bytes, 512 * 1024 * 1024);
     }
 
     /// The fill worker pool is off unless asked for (zero workers: each fill in a process of

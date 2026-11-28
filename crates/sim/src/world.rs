@@ -226,7 +226,7 @@ impl World {
                 self.now = self.now.saturating_add(self.rng.below_u64(30));
                 if self.rng.chance(15) {
                     // Jump past the dedupe window so expiry is exercised.
-                    self.now = self.now.saturating_add(self.limits.dedupe_window_secs);
+                    self.now = self.now.saturating_add(self.limits.room.dedupe_window_secs);
                 }
             }
             10 => self.rehydrate(false)?,
@@ -277,7 +277,7 @@ impl World {
             Command::Check { slot, cid, .. } => self
                 .replies
                 .get(&(slot, cid))
-                .filter(|(_, at)| self.now < at.saturating_add(self.limits.dedupe_window_secs))
+                .filter(|(_, at)| self.now < at.saturating_add(self.limits.room.dedupe_window_secs))
                 .map(|(seq, _)| *seq),
             // The simulator sends no key writes; data storage has its own tests.
             Command::Ack { .. }
@@ -287,7 +287,7 @@ impl World {
             | Command::HintStatus { .. } => None,
         };
         let before = self.owner.state.clone();
-        let ctx = Ctx { now: Timestamp(self.now), limits: &self.limits, powf: f64::powf };
+        let ctx = Ctx { now: Timestamp(self.now), limits: &self.limits.room, powf: f64::powf };
         let out = apply(&mut self.owner.state, &ctx, cmd.clone());
         let applied = match out {
             Err(e) => {
@@ -459,7 +459,7 @@ impl World {
             None => fresh,
         };
         let tail = block_on(self.store.read_tail(ROOM, base.head(), usize::MAX)).map_err(dbg)?;
-        let mut state = fold(base, &self.limits, tail).map_err(dbg)?;
+        let mut state = fold(base, &self.limits.room, tail).map_err(dbg)?;
         for c in block_on(self.store.read_cursors(ROOM)).map_err(dbg)? {
             state.restore_applied(c.slot, c.applied).map_err(dbg)?;
         }
@@ -507,7 +507,7 @@ impl World {
         let location = i64::from(self.rng.below_u32(LOCATIONS));
         let cid = self.fresh_cid(slot);
         let cmd = Command::Check { slot, cid, location };
-        let ctx = Ctx { now: Timestamp(self.now), limits: &self.limits, powf: f64::powf };
+        let ctx = Ctx { now: Timestamp(self.now), limits: &self.limits.room, powf: f64::powf };
         let events = match apply(&mut z.state, &ctx, cmd.clone()) {
             Ok(a) => a.events,
             Err(e) => return Err(format!("the zombie's honest {cmd:?} was refused: {e:?}")),
@@ -666,7 +666,7 @@ impl World {
                 self.receive(slot, item_seq, location)?;
             }
             let applied = ItemSeq(self.clients.get(&slot).ok_or("client")?.last_applied);
-            let ctx = Ctx { now: Timestamp(self.now), limits: &self.limits, powf: f64::powf };
+            let ctx = Ctx { now: Timestamp(self.now), limits: &self.limits.room, powf: f64::powf };
             let out =
                 apply(&mut self.owner.state, &ctx, Command::Ack { slot, applied }).map_err(dbg)?;
             ensure!(
