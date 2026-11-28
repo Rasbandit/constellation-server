@@ -149,7 +149,7 @@ fn state(load: &Path, b: &SeedBundle) -> (i64, i64) {
     use proto::{Cid, Command, SlotNo, Timestamp};
     let loaded = server::load_bundle(load, &Limits::DESIGN).unwrap();
     let limits = Limits::DESIGN;
-    let ctx = room_core::Ctx { now: Timestamp(1), limits: &limits, powf: f64::powf };
+    let ctx = room_core::Ctx { now: Timestamp(1), limits: &limits.room, powf: f64::powf };
     let mut held = None;
     let fresh = measure(|| held = Some(server::fresh_state(&loaded).unwrap())).bytes_current;
     let mut s = held.unwrap();

@@ -305,7 +305,7 @@ type Planned = (HintAsk, (usize, usize), Option<(u8, bool)>, Seq);
 /// when `pay` is off or hints are free, else the first one when the slot has the points.
 pub(crate) fn request(
     state: &mut RoomState,
-    limits: &config::Limits,
+    limits: &rando_limits::RoomLimits,
     req: HintRequest,
 ) -> Result<Applied, CoreError> {
     let HintRequest { slot, asks, pay, keep_found } = req;
@@ -384,7 +384,7 @@ pub(crate) fn request(
 /// answered with no event (the reference ignores them, `MultiServer.py:2159-2201`).
 pub(crate) fn set_status(
     state: &mut RoomState,
-    limits: &config::Limits,
+    limits: &rando_limits::RoomLimits,
     slot: SlotNo,
     finding: SlotNo,
     location: i64,

@@ -3,8 +3,8 @@
 // reference formula `max(1, int(cost * 0.01 * size))`.
 use crate::hint::{HintRefusal, HintRules, status};
 use crate::{CoreError, Ctx, Reply, RoomState, apply, fold};
-use config::Limits;
 use proto::{Cid, Command, Event, EventKind, HintAsk, HintRequest, Seq, SlotNo, Timestamp};
+use rando_limits::RoomLimits as Limits;
 use std::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 
 const LIM: Limits = Limits::DESIGN;

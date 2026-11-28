@@ -32,12 +32,12 @@ mod kv;
 pub mod seed;
 
 use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec, vec::Vec};
-use config::Limits;
 use core::fmt;
 pub use hint::Hint;
 pub use hint::{HintRefusal, HintRules, HintShown, Hinted};
 pub use kv::KvRefusal;
 use proto::{Cid, Command, Event, EventKind, ItemSeq, KvWrite, Seq, SlotNo, Timestamp};
+use rando_limits::RoomLimits as Limits;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -124,7 +124,7 @@ use bits::{contains as bit, ones};
 pub struct Ctx<'a> {
     /// Time of this command.
     pub now: Timestamp,
-    /// The one source of limits (the `config` crate).
+    /// The one source of the room limits (`rando_limits`; the server holds them in `config`).
     pub limits: &'a Limits,
     /// Float power for the `pow` operation: `core` has no float math library, so the host
     /// supplies it like the clock (the result is recorded in the event, so replay never needs

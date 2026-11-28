@@ -1376,7 +1376,9 @@ async fn a_reserved_key_cannot_be_set_but_a_key_like_readme_can() {
 
 #[tokio::test]
 async fn a_value_over_the_cap_and_a_runaway_multiply_are_refused() {
-    let room = limited(&Limits { kv_max_value_bytes: 16, ..Limits::DESIGN });
+    let mut l = Limits::DESIGN;
+    l.room.kv_max_value_bytes = 16;
+    let room = limited(&l);
     let mut a = joined(&room, "A").await;
     let big = set("k", &json!([{"operation": "replace", "value": "x".repeat(15)}]));
     assert!(send(&mut a, &big).await[0]["text"].as_str().unwrap().contains("too large"));
@@ -1729,7 +1731,9 @@ async fn set_bytes_are_budgeted_per_slot_with_the_registry_code() {
 /// past it a write is refused with `room.storage_full`.
 #[tokio::test]
 async fn the_rooms_logged_storage_bytes_are_capped_with_the_registry_code() {
-    let room = limited(&Limits { kv_max_room_log_bytes: 20, ..Limits::DESIGN });
+    let mut l = Limits::DESIGN;
+    l.room.kv_max_room_log_bytes = 20;
+    let room = limited(&l);
     let mut a = joined(&room, "A").await;
     let p = set("k", &json!([{"operation": "replace", "value": "12345"}])); // 8 bytes
     assert_eq!(send(&mut a, &p).await, Vec::<Value>::new());

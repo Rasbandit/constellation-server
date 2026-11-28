@@ -343,7 +343,7 @@ impl<S: LogStore> Actor<S> {
 
     /// Apply, append once, mark durable, publish, then reply. `Err` means the room must stop.
     async fn batch(&mut self, cmds: Vec<Noted>) -> Result<Vec<Outcome>, Stopped> {
-        let ctx = Ctx { now: now(), limits: &self.limits, powf: f64::powf };
+        let ctx = Ctx { now: now(), limits: &self.limits.room, powf: f64::powf };
         let mut events = Vec::new();
         let mut notes = Vec::new();
         let mut outcomes = Vec::with_capacity(cmds.len());
