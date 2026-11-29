@@ -451,8 +451,10 @@ pub const SAVE_SEED_MAX_INFLATED_BYTES: usize = 8 * 1024 * 1024;
 /// Most hints a local save records (doc 21 section 2.6, design value: one per table entry).
 pub const SAVE_HINTS_MAX: usize = WORLD_TABLE_MAX;
 
-/// Largest CWP message the SDK reads from a server, bytes (doc 21 section 2.8, design value:
-/// the compatible edge's frame cap).
+/// Largest CWP message, bytes: what the SDK reads from a server (doc 21 section 2.8) and the
+/// compatible edge's frame and message cap (`config` reads it). Design value: 1 MiB matches the
+/// default message limit of the Python `websockets` library that servers for this protocol
+/// commonly use (that library's documented default, not measured here).
 pub const CWP_FRAME_MAX_BYTES: usize = 1024 * 1024;
 
 /// Most server frames the SDK handles in one `poll`; the rest wait for the next (doc 21

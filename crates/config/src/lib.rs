@@ -22,9 +22,8 @@ pub struct Limits {
     pub ws_write_buffer_bytes: usize,
     /// Largest incoming frame payload on the Archipelago-compatible edge, wire or inflated.
     /// The native 64 KiB cap (doc 09) is too small for this protocol: a client may send every
-    /// location of a big world in one `LocationChecks`. 1 MiB matches the default message limit
-    /// of the Python `websockets` library that servers for this protocol commonly use (that
-    /// library's documented default, not measured here).
+    /// location of a big world in one `LocationChecks`. The value is
+    /// `rando_limits::CWP_FRAME_MAX_BYTES`, which says why.
     pub compat_max_frame_bytes: usize,
     /// Largest incoming message (all fragments, inflated) on the compatible edge.
     pub compat_max_message_bytes: usize,
@@ -329,8 +328,9 @@ impl Limits {
         sim_replay_seed: None,
         ws_read_buffer_bytes: 4 * 1024,
         ws_write_buffer_bytes: 4 * 1024,
-        compat_max_frame_bytes: 1024 * 1024,
-        compat_max_message_bytes: 1024 * 1024,
+        // One cap for both ends of the protocol: the SDK reads what the edge accepts.
+        compat_max_frame_bytes: rando_limits::CWP_FRAME_MAX_BYTES,
+        compat_max_message_bytes: rando_limits::CWP_FRAME_MAX_BYTES,
         ws_deflate_pool: 256,
         room_mailbox: 1024,
         session_queue: 256,
