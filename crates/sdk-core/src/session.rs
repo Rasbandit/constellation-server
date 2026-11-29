@@ -188,7 +188,8 @@ pub struct Session {
     /// Room `seq` of item events above `H`, for `after`.
     seq_of: BTreeMap<u64, Seq>,
     paging: Option<Paging>,
-    /// Highest `item_seq` received on this connection: an ack never goes above it.
+    /// Highest `item_seq` this connection received or `welcome.item_head` named: an ack never
+    /// goes above it.
     conn_top: u64,
     /// `H` of the newest saved gen (the maximum over gens).
     saved_h: u64,
@@ -626,6 +627,8 @@ impl Session {
         self.limits = Some(w.limits);
         // The server already holds its stored cursor; an ack at or below it says nothing.
         self.acked = w.applied.0;
+        // The room holds items up to its head, so the saved ack may go out now (doc 21 2.3).
+        self.conn_top = w.item_head.map_or(0, |h| h.0);
         if let Mode::Online { slot, epoch, .. } = &mut self.state.mode {
             *slot = self.slot;
             if w.resume.status != ResumeStatus::NewTimeline
@@ -865,7 +868,8 @@ impl Session {
         if self.conn != Conn::Up {
             return;
         }
-        // Never above a saved `H`, and never above what this connection has seen (doc 21 2.3).
+        // Never above a saved `H`, and never above the room's head as this connection knows it
+        // (doc 21 2.3).
         let ack = self.saved_h.min(self.conn_top);
         if ack > self.acked {
             send(&mut self.out, Ack { applied: ItemSeq(ack) });

@@ -1767,6 +1767,17 @@
           "$ref": "#/$defs/Seq",
           "description": "Room-wide `seq` of the last durable event."
         },
+        "item_head": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemSeq"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The slot's item head: the highest `item_seq` the room holds for it. A client may ack\nits saved resume point up to this at once, before any item arrives (doc 21 section 2.3)."
+        },
         "limits": {
           "$ref": "#/$defs/Limits",
           "description": "Limits the client must respect."

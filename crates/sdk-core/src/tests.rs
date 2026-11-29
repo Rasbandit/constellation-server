@@ -39,6 +39,13 @@ fn welcome(status: &str) -> String {
     welcome_with(status, 1, 20)
 }
 
+/// A `welcome` that names the slot's item head, the highest `item_seq` the room holds for it.
+fn welcome_head(item_head: u64) -> String {
+    let mut w: Value = serde_json::from_str(&welcome("ok")).unwrap();
+    w["item_head"] = json!(item_head);
+    w.to_string()
+}
+
 /// Item `item_seq` n, at room `seq` 2n, found by slot 2 at location 1000 + n.
 fn grant_n(n: u64, item: i64) -> Value {
     json!({"op":"event","seq":2 * n,"type":"item.grant","slot":1,"data":{"source":"check","from":2,
@@ -148,6 +155,19 @@ fn resume_after(hello: &ClientFrame) -> Option<(u64, Option<u64>)> {
     h.resume.map(|r| (r.after.0, r.epoch.map(|e| e.0)))
 }
 
+impl Rig {
+    /// The fake server's replay: the grants of `range` whose room `seq` is strictly after the
+    /// hello's `resume.after`, as a conforming server sends (doc 21 section 2.2).
+    fn replay(&mut self, hello: &ClientFrame, range: core::ops::RangeInclusive<u64>) {
+        let after = resume_after(hello).map_or(0, |(a, _)| a);
+        let replayed: Vec<Value> =
+            range.map(|n| grant_n(n, 2)).filter(|g| g["seq"].as_u64() > Some(after)).collect();
+        if !replayed.is_empty() {
+            self.recv(&Value::Array(replayed).to_string());
+        }
+    }
+}
+
 /// Online, live, and given items `1..=n`, saved; the base blob is from before any item.
 fn played(n: u64) -> (Rig, Vec<u8>) {
     let mut r = Rig::online();
@@ -191,8 +211,8 @@ fn row_save_written_before_saved() {
     let mut r = Rig::resume(&blob);
     let hello = r.connect(&welcome("ok"));
     assert_eq!(resume_after(&hello), Some((2, Some(1))), "resumes after item 1's event");
-    r.recv(&grants(1..=2));
-    assert_eq!(r.offered, [2], "item 1 skipped by uid");
+    r.replay(&hello, 1..=2);
+    assert_eq!(r.offered, [2], "only item 2 is replayed");
     assert_eq!(r.acks(), [1], "the loaded blob counts as saved");
 }
 
@@ -202,10 +222,17 @@ fn row_saved_before_the_ack_reached_the_server() {
     r.save();
     r.drop_link(); // the ack would have gone out on this poll
     assert!(r.acks().is_empty());
-    r.connect(&welcome("ok"));
-    r.recv(&grants(1..=1)); // replay repeats it
-    assert_eq!(r.offered, [1], "not offered again");
-    assert_eq!(r.acks(), [1], "ack re-sent on the new connection");
+    let hello = r.connect(&welcome_head(1));
+    r.replay(&hello, 1..=1);
+    assert_eq!(r.offered, [1], "item 1 is not replayed: it is at or before `after`");
+    assert_eq!(r.acks(), [1], "ack re-sent on Live, clamped to the slot's item head");
+    // A server that names no item head: the ack waits for the next item (doc 21 2.3).
+    r.sent.clear();
+    r.drop_link();
+    let hello = r.connect(&welcome("ok"));
+    assert!(r.acks().is_empty(), "nothing above what this connection has seen");
+    r.replay(&hello, 1..=2);
+    assert_eq!(r.acks(), [1], "item 2 is unsaved, so the saved ack 1 goes with it");
 }
 
 #[test]
@@ -472,6 +499,9 @@ fn ack_is_clamped_to_the_connection_head() {
     r.connect(&welcome("ok"));
     r.recv(&grants(3..=3));
     assert_eq!(r.acks(), [3], "never above what this connection received");
+    let mut r = Rig::resume(&online_blob(BTreeSet::new(), 50).encode());
+    r.connect(&welcome_head(7));
+    assert_eq!(r.acks(), [7], "never above the slot's item head");
 }
 
 #[test]
