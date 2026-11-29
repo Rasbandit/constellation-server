@@ -14,7 +14,7 @@ use data_fill::seed::{Player, generate};
 use world_build::front::{Dir, Files, Mem, Options, format_text, write_generated};
 use world_build::{Built, build};
 
-use super::support::{rando, text};
+use super::support::{Temp, rando, text};
 
 fn root(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
@@ -114,24 +114,62 @@ fn canonical(name: &str) {
             assert_eq!(format_text(&text, &path).unwrap(), text, "{name}/{path}");
         } else if path.ends_with(".randoset") {
             let l = rando_limits::Limits::DESIGN;
-            let formatted = rando_settings::fmt::format_text(&text, &path, &l);
-            assert_eq!(formatted.ok().as_deref(), Some(text.as_str()), "{name}/{path}");
+            let formatted = rando_settings::fmt::format_text(&text, &path, &l)
+                .unwrap_or_else(|e| panic!("{name}/{path}: {e:?}"));
+            assert_eq!(formatted, text, "{name}/{path}");
         }
     }
 }
 
-/// Every settings file of a fixture (player files and `presets/`) passes `rando check`
-/// against its world, found by walking up to its `rando.toml`, as the editor runs it.
+/// Seeds each player settings file is generated for.
+const SETTINGS_SEEDS: u64 = 3;
+
+/// `file` passes `rando check` against the world at `world`, as the editor runs it, and a
+/// player file (not a preset) also makes seeds 1 to [`SETTINGS_SEEDS`] with `generate`, which
+/// refuses some forms `check` takes (`early_places`, `connect`, `pin`). The error says which.
+fn settings_ok(world: &Path, file: &Path, player: bool) -> Result<(), String> {
+    let (w, f) = (world.to_str().unwrap(), file.to_str().unwrap());
+    let o = rando(&["check", f, "--world", w]);
+    if !o.status.success() {
+        return Err(format!("check: {}", text(&o.stderr)));
+    }
+    if player {
+        let out =
+            Temp::new(&format!("settings-gen-{}", file.file_stem().unwrap().to_string_lossy()));
+        for seed in 1..=SETTINGS_SEEDS {
+            let seed = seed.to_string();
+            let o = rando(&["generate", w, "--settings", f, "--seed", &seed, "-o", &out.s("")]);
+            if !o.status.success() {
+                return Err(format!("generate --seed {seed}: {}", text(&o.stderr)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every settings file of a fixture (player files and `presets/`) passes [`settings_ok`].
 /// Every example shows at least one.
 fn settings_check(name: &str) {
     let files: Vec<String> =
         read_all(&root(name)).into_keys().filter(|p| p.ends_with(".randoset")).collect();
     assert!(!files.is_empty(), "{name} has no .randoset example");
     for path in files {
-        let file = root(name).join(&path);
-        let o = rando(&["check", file.to_str().unwrap()]);
-        assert!(o.status.success(), "{name}/{path}: {}", text(&o.stderr));
+        let player = !path.starts_with("presets/");
+        settings_ok(&root(name), &root(name).join(&path), player)
+            .unwrap_or_else(|e| panic!("{name}/{path}: {e}"));
     }
+}
+
+/// A file `check` takes and `generate` refuses fails [`settings_ok`], naming what is refused.
+#[test]
+fn a_settings_file_that_generate_refuses_fails_the_fixture_check() {
+    let t = Temp::new("settings-early");
+    let f = t.write(
+        "early.randoset",
+        "settings for bramble_isles\n\nplace glide_cape at early_places\n",
+    );
+    let e = settings_ok(&root("bramble_isles"), Path::new(&f), true).unwrap_err();
+    assert!(e.starts_with("generate --seed 1") && e.contains("early_places"), "{e}");
 }
 
 #[test]
