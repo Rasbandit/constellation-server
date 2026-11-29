@@ -245,8 +245,8 @@ pub struct RoomFilled {
     pub profile: Rounds,
 }
 
-/// The fresh solves of a fill's rounds (a round solves every player's world, then places one
-/// item per player against what is reached), counted, and where the wall time went, measured.
+/// The fresh solves of a fill's rounds (a round solves every player's world, then places its
+/// items, at most one per player, against what is reached), counted, and where the wall time went, measured.
 /// Kept only with feature `memory-harness` and in this crate's tests; all zero otherwise.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Rounds {

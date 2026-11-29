@@ -988,7 +988,9 @@ mod tests {
     /// Issue 212: rooms of worlds where one key hides everything behind it, on seeds the
     /// rounds in drawn order were stuck on at every attempt (keys at 16 and 22 players; since
     /// rounds hold at most `rando_limits::FILL_ROUND_MAX` items, chain at 22 is no longer
-    /// stuck). In the order drawn, rounds divided where they do not fit and items moved in place,
+    /// stuck, and on chain at 17, seed 1, the one chain room found still stuck, deepest first
+    /// now gives the longer chains, 76 spheres to 70; keys at 22, seed 1, divides but moves
+    /// nothing). In the order drawn, rounds divided where they do not fit and items moved in place,
     /// they fill in one pass, sound, and the item chains stay at least as long as deepest first
     /// gives (counted in spheres). The rounds as they were are stuck on the same room and seed.
     #[test]

@@ -322,7 +322,9 @@ pub const SHUFFLE_ERROR_MAX_BYTES: usize = 4096;
 /// are placed against a state short of every one of their items, get stuck and are repaired by
 /// fresh solves of the whole room; smaller ones settle the room more often. A design value, the
 /// fastest of caps 4 to 24 on a 32-player room of a 318-region world (measured, release
-/// build, 8 seeds); a room of this many players or fewer is filled as without the cap.
+/// build, 8 seeds). Rooms whose rounds never stick pay for the extra settles instead (the
+/// light, heavy and mixed bench rooms at 100 players, measured on PR 243). A room of this
+/// many players or fewer is filled as without the cap.
 pub const FILL_ROUND_MAX: usize = 16;
 
 /// Placed items an exact fill tries to move, one fresh solve of the room each, for one item
