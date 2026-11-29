@@ -498,7 +498,7 @@ impl Builder<'_> {
                         match f {
                             0 => holds(0 >= k),
                             // `ceil(k / f)` for any sign of `k`.
-                            f if f > 0 => self.at_least(x, -((-k).div_euclid(f)))?.0,
+                            f if f > 0 => self.at_least(x, -(k.checked_neg()?.div_euclid(f)))?.0,
                             _ => return None,
                         }
                     }
@@ -636,7 +636,28 @@ mod tests {
         assert_eq!(Bits::within(&w, 2).atoms.len(), 2);
     }
 
-    /// The term cap at its edge: an OR of 16 distinct atoms is a bit rule, of 17 it is not.
+    /// Divisions multiply the threshold: -2^15 times 64 times 16384^3 is -2^63, which a
+    /// product's ceiling cannot negate. The rule stays bytecode (no overflow in any build)
+    /// and answers as it does.
+    #[test]
+    fn a_threshold_driven_to_the_end_of_i64_stays_bytecode() {
+        let mut x = json!({"int": ["*", {"count": "a"}, 1]});
+        for d in [64, 16384, 16384, 16384] {
+            x = json!({"int": ["div", x, d]});
+        }
+        let (w, inst) = world(&[json!({"ge": [x, -32768]}), json!({"has": "a"})]);
+        assert_eq!(bytecode(&w), 1);
+        let plan = Plan::new(&w, &inst).unwrap();
+        let plain = plan.clone().interpreted();
+        for held in [&[][..], &[0], &[0, 0]] {
+            let (a, b) = (plan.solve(&w, held), plain.solve(&w, held));
+            crate::reach::assert_same(&w, &a, &b, &format!("holding {held:?}"));
+            assert!(a.reached(0));
+        }
+    }
+
+    /// The term cap at its edge: an OR of as many distinct atoms as the cap is a bit rule, of
+    /// one more it is not.
     #[test]
     fn the_term_past_the_cap_stays_bytecode() {
         let cap = u32::try_from(rando_limits::RULE_BITS_MAX_TERMS).unwrap();

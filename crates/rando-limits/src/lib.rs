@@ -445,8 +445,9 @@ pub const WORLD_START_COPIES_MAX: usize = 1024;
 /// Most option combinations the build tool's pool test tries (design doc 16 section 3.4): past
 /// it the test is skipped with a warning, and generation still checks the actual settings (a
 /// design value: 14 toggles. A setting costs about 70 us on the MM-derived world of 2,641 checks
-/// once each distinct check rule is evaluated once, measured, so the most it allows is about
-/// 1.2 s of a build, estimated).
+/// and 13 distinct check rules, measured, so the most it allows there is about 1.2 s of a
+/// build, estimated. A world whose checks carry many distinct rules pays per rule per setting:
+/// up to 4 times what the cap of 4,096 cost it before; the build sandbox's time cap bounds that).
 pub const WORLD_POOL_TEST_MAX_COMBINATIONS: usize = 1 << 14;
 
 /// The generator version a data-only seed records (what clients of the compatible protocol
