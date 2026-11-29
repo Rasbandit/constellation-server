@@ -174,12 +174,19 @@ impl<'a> R<'a> {
         out.copy_from_slice(self.take(N)?);
         Ok(out)
     }
+    /// A canonical varint: no padding zero byte, no bits past 64.
     fn u(&mut self) -> Result<u64, Error> {
         let mut v = 0_u64;
         for shift in (0..64).step_by(7) {
             let b = self.take(1)?[0];
+            if shift == 63 && b > 1 {
+                return Err(invalid("varint above 64 bits"));
+            }
             v |= u64::from(b & 0x7f) << shift;
             if b & 0x80 == 0 {
+                if b == 0 && shift > 0 {
+                    return Err(invalid("varint is not canonical"));
+                }
                 return Ok(v);
             }
         }
@@ -199,7 +206,8 @@ impl<'a> R<'a> {
     fn i(&mut self) -> Result<i64, Error> {
         let z = self.u()?;
         let v = ((z >> 1) as i64) ^ -((z & 1) as i64);
-        if v.abs() > MAX_SAFE_I64 {
+        // `abs` would overflow on `i64::MIN`.
+        if !(-MAX_SAFE_I64..=MAX_SAFE_I64).contains(&v) {
             return Err(invalid("id outside the CWP range"));
         }
         Ok(v)

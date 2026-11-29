@@ -531,6 +531,27 @@ fn unsorted_or_repeated_given_entries_are_refused() {
     );
 }
 
+#[test]
+fn out_of_range_and_non_canonical_varints_are_refused() {
+    let w = world();
+    let invalid = |b: &[u8]| Blob::decode(b, &w).map(|_| ()).unwrap_err().key;
+    let p = online_blob(
+        BTreeSet::from([Source::Placed { from: SlotNo(1), location: 104, copy: 0 }]),
+        0,
+    );
+    // Count 1, slot 1, location 104 zigzagged (208), copy 0.
+    let entry = [1, 1, 208, 1, 0];
+    // Zigzag `u64::MAX` is `i64::MIN`, whose `abs` overflows.
+    let min = [&[1_u8, 1][..], &[0xff; 9], &[0x01, 0]].concat();
+    assert_eq!(invalid(&patched(&p, &entry, &min)), keys::SAVE_INVALID, "i64::MIN location");
+    let max = [&[1_u8, 1][..], &[0xfe], &[0xff; 8], &[0x01, 0]].concat();
+    assert_eq!(invalid(&patched(&p, &entry, &max)), keys::SAVE_INVALID, "i64::MAX location");
+    let tenth = [&[1_u8, 1][..], &[0xff; 9], &[0x02, 0]].concat();
+    assert_eq!(invalid(&patched(&p, &entry, &tenth)), keys::SAVE_INVALID, "bits past 64");
+    let padded = [1, 1, 208, 0x81, 0x00, 0];
+    assert_eq!(invalid(&patched(&p, &entry, &padded)), keys::SAVE_INVALID, "non-canonical");
+}
+
 fn local_blob(seed: Vec<u8>, order: Vec<u16>) -> Blob {
     let w = world();
     let mut checked = bits::BitSet::new(w.location_count());
