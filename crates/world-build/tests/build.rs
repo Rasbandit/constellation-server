@@ -682,6 +682,7 @@ fn many_generated_checks_build_quickly_and_keep_their_source_place() {
     let n = 20_000;
     w.regions[0].checks.extend((0..n).map(|k| world_build::model::Check {
         also: false,
+        label: None,
         key: At::new(format!("shelf_{k}"), family),
         id: None,
         rule: At::new(

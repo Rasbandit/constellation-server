@@ -92,6 +92,7 @@ impl F {
             class: Some(self.s(class)),
             count: count.map(|c| self.at(c)),
             count_rule: None,
+            label: None,
             later: vec![],
         }
     }
@@ -99,6 +100,7 @@ impl F {
     pub fn check(&self, key: &str, rule: &str) -> Check {
         Check {
             also: false,
+            label: None,
             key: self.s(key),
             id: None,
             rule: self.r(rule),

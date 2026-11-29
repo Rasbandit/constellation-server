@@ -21,6 +21,9 @@ const WORLD_KEYS: [&str; 9] = [
     "repository",
 ];
 
+/// The keys `[compat]` takes.
+const COMPAT_KEYS: [&str; 3] = ["game", "top_level_options", "constants"];
+
 /// A checked `rando.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Meta {
@@ -44,6 +47,10 @@ pub struct Meta {
     pub repository: Option<String>,
     /// `[assets] files`: PNG, WebP or plain-text files for the world page.
     pub assets: Vec<String>,
+    /// `[compat]`, as JSON: the wire names and `slot_data` an Archipelago-compatible client
+    /// reads (doc 22 of the docs repo). The build copies it into the manifest, where
+    /// `data_fill::compat` checks its values.
+    pub compat: Option<serde_json::Value>,
 }
 
 impl Meta {
@@ -105,7 +112,7 @@ pub fn parse(text: &str, l: &Limits) -> Result<Meta, Vec<String>> {
     }
     let t: Table = text.parse().map_err(|e: toml::de::Error| vec![e.to_string()])?;
     let mut p = P(Vec::new());
-    for k in t.keys().filter(|k| !["world", "assets"].contains(&k.as_str())) {
+    for k in t.keys().filter(|k| !["world", "assets", "compat"].contains(&k.as_str())) {
         p.0.push(format!("unknown table or key `{k}`"));
     }
     let empty = Table::new();
@@ -221,10 +228,26 @@ pub fn parse(text: &str, l: &Limits) -> Result<Meta, Vec<String>> {
         }
         Some(_) => p.0.push("`assets` must be a table, `[assets]`".into()),
     }
+    let compat = match t.get("compat") {
+        None => None,
+        Some(Value::Table(c)) => {
+            for k in c.keys().filter(|k| !COMPAT_KEYS.contains(&k.as_str())) {
+                p.0.push(format!("unknown key `compat.{k}`"));
+            }
+            // shortcut: a TOML date becomes a JSON object here, which the check refuses as not a
+            // string; name dates in that message if an author ever writes one.
+            serde_json::to_value(c).map_err(|e| p.0.push(format!("`compat`: {e}"))).ok()
+        }
+        Some(_) => {
+            p.0.push("`compat` must be a table, `[compat]`".into());
+            None
+        }
+    };
     if !p.0.is_empty() {
         return Err(p.0);
     }
     Ok(Meta {
+        compat,
         name: name.unwrap_or_default(),
         version: version.unwrap_or_default(),
         entry,

@@ -23,7 +23,8 @@ pub const RESERVED: [&str; 33] = [
 
 /// The words that start a check's modifiers. After a bare `no_progression` they start the next
 /// modifier, never a rule, so no def (a bare name `no_progression` could read) may be named one.
-pub const CHECK_MODIFIERS: [&str; 5] = ["key", "was", "vanilla", "holds", "no_progression"];
+pub const CHECK_MODIFIERS: [&str; 6] =
+    ["key", "was", "label", "vanilla", "holds", "no_progression"];
 
 /// More words a rule reads as operators or constants: reserved as well.
 pub const RULE_WORDS: [&str; 5] = ["in", "div", "mod", "true", "false"];

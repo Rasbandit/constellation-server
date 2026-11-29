@@ -496,3 +496,63 @@ fn a_package_rebuilds_from_its_own_entries_to_the_same_entries() {
     assert!(e.contains("more.rando"), "{e}");
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+const COMPAT: &str = "[compat]\ngame = \"Tide Game (Compat)\"\ntop_level_options = true\n\n[compat.constants]\ngame_build_version = \"0.11.0\"\n";
+
+/// `[compat]` and `label` (doc 22 of the docs repo, section 2): the build copies the table into
+/// the manifest as `compat`, and each label onto its item and location; an item or check
+/// without one has no `label`. Fails without them: `[compat]` is an unknown table and `label`
+/// does not parse.
+#[test]
+fn compat_and_labels_go_into_the_manifest() {
+    let world = WORLD
+        .replace(
+            "item k progression",
+            "option hard: toggle = off\nitem k progression label \"Big Key\"\nitem j filler",
+        )
+        .replace("check c\n", "check c label \"Chest of Tides\"\n  check d\n");
+    let b = ok(&mem(&[("rando.toml", &format!("{TOML}{COMPAT}")), ("src/tide.rando", &world)]));
+    let m = &b.manifest;
+    assert_eq!(
+        m["compat"],
+        serde_json::json!({"game": "Tide Game (Compat)", "top_level_options": true,
+                           "constants": {"game_build_version": "0.11.0"}})
+    );
+    let row = |kind: &str, key: &str| {
+        m[kind].as_array().unwrap().iter().find(|r| r["key"] == key).unwrap().clone()
+    };
+    assert_eq!(row("items", "k")["label"], "Big Key");
+    assert_eq!(row("locations", "c")["label"], "Chest of Tides");
+    assert!(
+        row("items", "j").get("label").is_none() && row("locations", "d").get("label").is_none()
+    );
+    assert!(b.json().contains("\"compat\":"), "the canonical text carries it too");
+    // Without `[compat]` the manifest has none.
+    assert!(ok(&with_toml(TOML)).manifest.get("compat").is_none());
+}
+
+/// A repeated label, a constant that shares an option's name, and a bad wire game are build
+/// errors.
+#[test]
+fn a_repeated_label_or_a_compat_constant_named_as_an_option_is_an_error() {
+    let has = |toml: &str, world: &str, needle: &str| {
+        let all = errors(&mem(&[("rando.toml", toml), ("src/tide.rando", world)])).join("\n");
+        assert!(all.contains(needle), "want {needle:?} in {all}");
+    };
+    let twice = WORLD
+        .replace(
+            "item k progression",
+            "item k progression label \"Key\"\nitem j filler label \"Key\"",
+        )
+        .replace("check c\n", "check c\n  check d\n");
+    has(&format!("{TOML}{COMPAT}"), &twice, "label \"Key\" repeats");
+    let opt = WORLD.replace("item k progression", "option hard: toggle = off\nitem k progression");
+    has(&format!("{TOML}{COMPAT}hard = 1\n"), &opt, "compat constant \"hard\"");
+    has(
+        &format!("{TOML}{}", COMPAT.replace("\"Tide Game (Compat)\"", "\" x\"")),
+        WORLD,
+        "compat.game",
+    );
+    has(&format!("{TOML}{COMPAT}list = [1]\n"), WORLD, "compat constant \"list\"");
+    has(&format!("{TOML}[compat]\ngaem = \"x\"\n"), WORLD, "unknown key `compat.gaem`");
+}

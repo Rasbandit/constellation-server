@@ -98,6 +98,12 @@ impl<'b> Generator<'b> {
         Ok(Self { built, prepared, regions })
     }
 
+    /// The world's key: the prepared world's game is its name on the wire, which `compat.game`
+    /// may set to any text, so seed and file names use the key.
+    fn key(&self) -> &str {
+        self.built.manifest["game"].as_str().unwrap_or_default()
+    }
+
     /// Fill a room of `players` copies of the world, asked for by option values or a
     /// settings file ([`Ask`]), at random stream `seed`. The same arguments always give the
     /// same seed and spoiler.
@@ -121,7 +127,7 @@ impl<'b> Generator<'b> {
         if seed > rando_limits::SEED_NUMBER_MAX {
             return Err(format!("a seed is a number from 0 to {}", rando_limits::SEED_NUMBER_MAX));
         }
-        let name = format!("{}-{seed}", self.prepared.game());
+        let name = format!("{}-{seed}", self.key());
         let ask = ask.into();
         let options = if let Ask::Options(o) = ask { Some(o) } else { None };
         let none = LeftOut::new();
@@ -245,7 +251,7 @@ impl<'b> Generator<'b> {
         let mut out = json!({
             "seed": seed,
             "name": bundle.seed_name,
-            "world": self.prepared.game(),
+            "world": self.key(),
             "players": bundle.slots.len(),
             "options": options,
             "placements": placements,

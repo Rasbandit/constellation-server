@@ -77,6 +77,8 @@ pub struct CheckD {
     pub placement: Option<At<String>>,
     pub key: Option<At<String>>,
     pub was: Option<At<String>>,
+    /// `label "..."`: its name on the compatible wire.
+    pub label: Option<At<String>>,
     /// `also`: a repeat of a check another region declares.
     pub also: bool,
 }
@@ -118,6 +120,8 @@ pub struct ItemD {
     pub when: Option<Expr>,
     pub key: Option<At<String>>,
     pub was: Option<At<String>>,
+    /// `label "..."`: its name on the compatible wire.
+    pub label: Option<At<String>>,
 }
 
 /// One line of a shuffle block.
@@ -895,7 +899,8 @@ impl P<'_> {
                 "an item needs a class: progression, useful, filler or trap".into(),
             ));
         };
-        let mut d = ItemD { name, class, count: None, when: None, key: None, was: None };
+        let mut d =
+            ItemD { name, class, count: None, when: None, key: None, was: None, label: None };
         loop {
             if self.ctx("x") {
                 self.k += 1;
@@ -903,6 +908,9 @@ impl P<'_> {
             } else if self.word("when") {
                 self.k += 1;
                 d.when = Some(self.rule(depth)?);
+            } else if self.ctx("label") {
+                self.k += 1;
+                d.label = Some(self.string("the item's label")?);
             } else if !self.ident(&mut d.key, &mut d.was)? {
                 return Ok(d);
             }
@@ -1006,6 +1014,7 @@ impl P<'_> {
                     placement: None,
                     key: None,
                     was: None,
+                    label: None,
                     also,
                 };
                 // Each modifier once: a second would silently replace the first.
@@ -1037,6 +1046,7 @@ impl P<'_> {
                         "when" => c.when = Some(self.rule(depth)?),
                         "vanilla" => c.vanilla = Some(self.tname("an item")?),
                         "holds" => c.holds = Some(self.tname("an item")?),
+                        "label" => c.label = Some(self.string("the check's label")?),
                         "placement" => c.placement = Some(self.name("a placement set")?),
                         "no_progression" => {
                             // A modifier word after it starts the next modifier, not a rule: no

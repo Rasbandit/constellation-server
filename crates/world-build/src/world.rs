@@ -864,6 +864,9 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
             };
             let mut loc =
                 json!({"id": check_id.get(c.key.v.as_str()).copied().unwrap_or(0), "key": c.key.v});
+            if let Some(l) = &m.first.label {
+                loc["label"] = json!(l.v);
+            }
             for (field, it) in [("vanilla", m.vanilla), ("holds", m.holds)] {
                 let Some(it) = it else { continue };
                 if !is_item(&it.v) {
@@ -1159,8 +1162,21 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
     if !errs.errors.is_empty() {
         return None;
     }
-    let mut item_rows: Vec<Value> =
-        ordered.iter().map(|i| json!({"id": id_of[i.0.as_str()], "key": i.0})).collect();
+    let label_of: HashMap<&str, &str> = w
+        .items
+        .iter()
+        .filter_map(|i| Some((i.key.v.as_str(), i.label.as_ref()?.v.as_str())))
+        .collect();
+    let mut item_rows: Vec<Value> = ordered
+        .iter()
+        .map(|i| {
+            let mut row = json!({"id": id_of[i.0.as_str()], "key": i.0});
+            if let Some(l) = label_of.get(i.0.as_str()) {
+                row["label"] = json!(l);
+            }
+            row
+        })
+        .collect();
     item_rows.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
     locations.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
     regions.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));

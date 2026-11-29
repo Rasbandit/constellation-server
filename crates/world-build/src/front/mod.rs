@@ -1207,6 +1207,7 @@ impl X {
                     class,
                     count,
                     count_rule,
+                    label: i.label.clone(),
                     later,
                 });
             }
@@ -1392,6 +1393,7 @@ impl X {
             no_progression,
             placement: c.placement.clone(),
             also: c.also,
+            label: c.label.clone(),
             later: Vec::new(),
         })
     }
