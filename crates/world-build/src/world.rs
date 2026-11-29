@@ -208,15 +208,14 @@ pub(crate) struct Model {
     pub copies: BTreeMap<String, Value>,
     /// The fill and its weights, in key order.
     pub fill_with: Vec<(String, i64)>,
-    pub checks: Vec<CheckM>,
+    /// The checks, with their rules indexed ([`crate::instance::Checks`]).
+    pub checks: crate::instance::Checks,
     pub start_items: Vec<GrantM>,
     pub assumed: Vec<GrantM>,
     /// Item to the placement set it is confined to.
     pub confined: BTreeMap<String, String>,
     /// The lowered defs, which settled fields may name.
     pub defs: BTreeMap<String, Value>,
-    /// The checks' rules, each distinct one once (`instance::Conds`).
-    pub conds: crate::instance::Conds,
 }
 
 /// The shape of a name the rule language can read: `[a-z_][a-z0-9_]*` with at least one
@@ -1204,8 +1203,7 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
         items: ordered,
         copies,
         fill_with,
-        conds: crate::instance::Conds::of(&checks_m),
-        checks: checks_m,
+        checks: crate::instance::Checks::new(checks_m),
         start_items,
         assumed,
         confined,

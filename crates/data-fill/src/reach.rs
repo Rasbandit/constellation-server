@@ -667,6 +667,8 @@ impl<'w> Reach<'w> {
     pub(crate) fn end_journal(&mut self) {
         self.journaling = false;
         self.journal.clear();
+        // The growths only the journal's steps take back go with it.
+        self.grown.clear();
     }
 
     /// Where the journal stands: a fixed point to come back to.

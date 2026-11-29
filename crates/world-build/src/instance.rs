@@ -106,18 +106,21 @@ struct Settled<'m> {
     counts: HashMap<&'m str, i64>,
 }
 
-/// The checks' `when` and `no_progression` rules, each distinct rule once: a world writes the
-/// same few conditions on many checks (the MM-derived world has 13 over 2,641 checks), so a
-/// setting evaluates each once, not once per check. Built with the model ([`Model::conds`]).
+/// A world's checks and their `when` and `no_progression` rules, each distinct rule once: a
+/// world writes the same few conditions on many checks (the MM-derived world has 13 over 2,641
+/// checks), so a setting evaluates each once, not once per check. The list is read-only and
+/// indexed when made, so the index always describes it: changing the checks means making a
+/// new `Checks`.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Conds {
+pub(crate) struct Checks {
+    list: Vec<CheckM>,
     rules: Vec<Value>,
     /// Per check: its `when` and its `no_progression`, as indexes into `rules`.
     of: Vec<(usize, usize)>,
 }
 
-impl Conds {
-    pub(crate) fn of(checks: &[CheckM]) -> Self {
+impl Checks {
+    pub(crate) fn new(list: Vec<CheckM>) -> Self {
         let mut index: HashMap<String, usize> = HashMap::new();
         let mut rules = Vec::new();
         let mut id = |v: &Value| {
@@ -126,17 +129,21 @@ impl Conds {
                 rules.len() - 1
             })
         };
-        let of = checks.iter().map(|c| (id(&c.when), id(&c.no_progression))).collect();
-        Conds { rules, of }
+        let of = list.iter().map(|c| (id(&c.when), id(&c.no_progression))).collect();
+        Checks { list, rules, of }
+    }
+}
+
+impl std::ops::Deref for Checks {
+    type Target = [CheckM];
+    fn deref(&self) -> &[CheckM] {
+        &self.list
     }
 }
 
 /// Settle `m` for `given` option values.
 fn settle<'m>(m: &'m Model, given: &HashMap<String, i64>) -> Result<Settled<'m>, String> {
-    let conds = &m.conds;
-    if conds.of.len() != m.checks.len() {
-        return Err("the model's check rules were not indexed".to_owned());
-    }
+    let conds = &m.checks;
     let mut o: HashMap<&str, i64> = HashMap::with_capacity(m.options.len());
     for opt in &m.options {
         let v = given.get(&opt.key).copied().unwrap_or(opt.default);
@@ -164,7 +171,7 @@ fn settle<'m>(m: &'m Model, given: &HashMap<String, i64>) -> Result<Settled<'m>,
             }
             Ok::<bool, String>(known[k] == Some(true))
         };
-        for (c, &(when, no_progression)) in m.checks.iter().zip(&conds.of) {
+        for (c, &(when, no_progression)) in conds.list.iter().zip(&conds.of) {
             if !cond(when, &mut holds)? {
                 continue;
             }
@@ -534,21 +541,16 @@ mod tests {
             scope: "seed".to_owned(),
             label: None,
         };
-        let checks: Vec<CheckM> = (0..300).map(check).collect();
         let m = Model {
-            conds: Conds::of(&checks),
-            checks,
+            checks: Checks::new((0..300).map(check).collect()),
             options: vec![toggle("a"), toggle("b")],
             ..Model::default()
         };
-        let conds = &m.conds;
+        let conds = &m.checks;
         assert_eq!(conds.rules.len(), 4, "true, a, b and false");
         for (c, (w, n)) in m.checks.iter().zip(&conds.of) {
             assert_eq!((&conds.rules[*w], &conds.rules[*n]), (&c.when, &c.no_progression));
         }
-        // A model whose checks were not indexed is refused, not settled wrong.
-        let bare = Model { conds: Conds::default(), ..m.clone() };
-        assert!(settle(&bare, &HashMap::new()).is_err());
         for (a, b) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             let given: HashMap<String, i64> = [("a".to_owned(), a), ("b".to_owned(), b)].into();
             let s = settle(&m, &given).unwrap();
