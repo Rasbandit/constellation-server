@@ -8,7 +8,7 @@ use alloc::{format, string::String, string::ToString, vec, vec::Vec};
 use bits::BitSet;
 use proto::cwp::{
     Ack, Beat, Check, ClientFrame, ClientInfo, ClientKind, Cmd, CmdId, CmdResult, ErrorBody,
-    EventFrame, Get, GetOk, Hello, ItemFlag, ItemGrant, ItemUid, Limits, NAME_MAX, Outcome, Resume,
+    EventFrame, Get, GetOk, Hello, ItemFlag, ItemGrant, Limits, NAME_MAX, Outcome, Resume,
     ResumeStatus, Secret, ServerFrame, StatePath, TypeName, Want, Welcome, decode_server,
 };
 use proto::{Epoch, ItemSeq, Retry, Seq, SlotNo};
@@ -214,37 +214,13 @@ fn bound<'a>(token: Option<&'a Token>, host: &str, room: &str) -> Option<&'a Sec
     token.filter(|t| t.host == host && t.room == room).map(|t| &t.secret)
 }
 
-/// A Crockford base32 digit's value.
-fn crockford(c: u8) -> Option<u128> {
-    let v = match c {
-        b'0'..=b'9' => c - b'0',
-        b'A'..=b'H' => c - b'A' + 10,
-        b'J' | b'K' => c - b'J' + 18,
-        b'M' | b'N' => c - b'M' + 20,
-        b'P'..=b'T' => c - b'P' + 22,
-        b'V'..=b'Z' => c - b'V' + 27,
-        _ => return None,
-    };
-    Some(u128::from(v))
-}
-
-/// The 128-bit value of an `item_uid` (`iu_` and 26 digits, the first at most 7).
-fn uid_bytes(uid: &ItemUid) -> Option<[u8; 16]> {
-    let digits = uid.as_str().strip_prefix("iu_")?.as_bytes();
-    let mut v = 0_u128;
-    for c in digits {
-        v = v.checked_mul(32)? | crockford(*c)?;
-    }
-    Some(v.to_be_bytes())
-}
-
 /// A grant's source, the compact half of its uid.
-fn source_of(g: &ItemGrant) -> Option<Source> {
+fn source_of(g: &ItemGrant) -> Source {
     match (g.source.has_location(), g.from, g.location) {
-        (true, Some(from), Some(location)) => Some(Source::Placed { from, location, copy: 0 }),
+        (true, Some(from), Some(location)) => Source::Placed { from, location, copy: 0 },
         // shortcut: the wire has no `copy`, `start_index` or `gift_id` until doc 21 PR 3, so
         // start, admin and unknown grants are kept by their full uid; read the fields there.
-        _ => uid_bytes(&g.item_uid).map(Source::Other),
+        _ => Source::Other(g.item_uid.to_bytes()),
     }
 }
 
@@ -781,9 +757,10 @@ impl Session {
     /// and not delivered.
     fn grant(&mut self, g: &ItemGrant, seq: Option<Seq>) {
         let name = self.world.item_name(g.item).map(String::from);
-        let (Some(name), Some(source), true) = (name, source_of(g), g.is_consistent()) else {
+        let (Some(name), true) = (name, g.is_consistent()) else {
             return self.error(keys::FRAME_INVALID, Retry::Never);
         };
+        let source = source_of(g);
         let n = g.item_seq.0;
         self.conn_top = self.conn_top.max(n);
         if let Some(s) = seq.filter(|_| n > self.state.h.0) {

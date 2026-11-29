@@ -240,15 +240,18 @@ fn is_checksum(s: &str) -> bool {
     })
 }
 
-/// Crockford base32 digits (no I, L, O, U).
-const fn is_crockford(c: u8) -> bool {
-    matches!(c, b'0'..=b'9' | b'A'..=b'H' | b'J' | b'K' | b'M' | b'N' | b'P'..=b'T' | b'V'..=b'Z')
+/// The Crockford base32 alphabet (no I, L, O, U): a digit's value is its position.
+const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// A Crockford base32 digit's value.
+fn crockford(c: u8) -> Option<u8> {
+    CROCKFORD.iter().position(|d| *d == c).map(|v| v as u8)
 }
 
 fn is_item_uid(s: &str) -> bool {
     s.strip_prefix("iu_").is_some_and(|b| {
         b.len() == 26
-            && b.bytes().all(is_crockford)
+            && b.bytes().all(|c| crockford(c).is_some())
             && b.as_bytes().first().is_some_and(|c| (b'0'..=b'7').contains(c))
     })
 }
@@ -327,6 +330,15 @@ validated!(
     NAME_MAX
 );
 printable!(ItemUid);
+
+impl ItemUid {
+    /// The 128-bit value, big-endian: the first digit holds 3 bits, the other 25 hold 5 each.
+    #[must_use]
+    pub fn to_bytes(&self) -> [u8; 16] {
+        let digits = self.as_str().bytes().skip(3); // `iu_`
+        digits.fold(0_u128, |v, c| v << 5 | u128::from(crockford(c).unwrap_or(0))).to_be_bytes()
+    }
+}
 
 validated!(
     /// A credential or session id: slot token, integration credential, connect ticket, session.
