@@ -4,7 +4,9 @@
 //! use; ids appear only on the wire and in the API.
 use crate::{Error, keys, text::clean};
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
-use rando_limits::{ID_MAX, LOCK_FORMAT, MANIFEST_NAME_MAX_BYTES, WORLD_TABLE_MAX};
+use rando_limits::{
+    LOCK_FORMAT, LockIdError, LockIds, MANIFEST_NAME_MAX_BYTES, WORLD_TABLE_MAX, is_lock_format,
+};
 use serde_json::Value;
 
 /// One world's identity and id tables.
@@ -28,7 +30,9 @@ fn bad(detail: impl Into<String>) -> Error {
     Error::new(keys::WORLD_INVALID, detail)
 }
 
-/// One `rando.lock` table (`items` or `checks`): key to id, every id in range and unique.
+/// One `rando.lock` table (`items` or `checks`): key to id, by the lock rule every reader
+/// shares. A key must already be clean UI text: cleaning it here could merge two keys and
+/// silently drop an id.
 fn table(lock: &Value, what: &str) -> Result<BTreeMap<String, i64>, Error> {
     let entries = lock
         .get(what)
@@ -37,15 +41,17 @@ fn table(lock: &Value, what: &str) -> Result<BTreeMap<String, i64>, Error> {
     if entries.len() > WORLD_TABLE_MAX {
         return Err(bad(format!("{what}: more than {WORLD_TABLE_MAX} entries")));
     }
+    let mut ids = LockIds::default();
     let mut out = BTreeMap::new();
-    let mut seen = BTreeMap::new();
     for (key, e) in entries {
-        let id = e.get("id").and_then(Value::as_i64).filter(|id| (1..=ID_MAX).contains(id));
-        let id = id.ok_or_else(|| bad(format!("{what} {key:?}: no id in 1 to 2^53 - 1")))?;
-        if seen.insert(id, ()).is_some() {
-            return Err(bad(format!("two {what} have id {id}")));
+        if clean(key, MANIFEST_NAME_MAX_BYTES) != *key {
+            return Err(bad(format!("{what} {key:?}: above the name cap or not plain text")));
         }
-        out.insert(clean(key, MANIFEST_NAME_MAX_BYTES), id);
+        let id = ids.admit(e.get("id").and_then(Value::as_i64)).map_err(|err| match err {
+            LockIdError::OutOfRange => bad(format!("{what} {key:?}: no id in 1 to 2^53 - 1")),
+            LockIdError::Repeated(id) => bad(format!("two {what} have id {id}")),
+        })?;
+        out.insert(key.clone(), id);
     }
     Ok(out)
 }
@@ -56,7 +62,7 @@ impl World {
     pub fn from_lock(lock: &str, version: &str, hash: [u8; 32]) -> Result<Self, Error> {
         let lock: Value = serde_json::from_str(lock).map_err(|e| bad(format!("{e}")))?;
         if let Some(f) = lock.get("format")
-            && f.as_i64() != Some(LOCK_FORMAT)
+            && !is_lock_format(f.as_i64())
         {
             return Err(bad(format!("lock format {f}; this SDK reads {LOCK_FORMAT}")));
         }

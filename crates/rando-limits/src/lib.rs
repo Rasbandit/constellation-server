@@ -6,6 +6,8 @@
 //! gate 1 (doc 05 section 20).
 #![no_std]
 
+extern crate alloc;
+
 /// Format and settings-language limits, all with design-value defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -423,6 +425,38 @@ pub const SEED_CHECK_POINTS: u32 = 1;
 /// format value, not a limit).
 pub const LOCK_FORMAT: i64 = 1;
 
+/// Whether a lock's `format` value is one this code reads; a lock with no `format` predates
+/// the field and has the same shape, so callers check only a present one.
+#[must_use]
+pub const fn is_lock_format(format: Option<i64>) -> bool {
+    matches!(format, Some(LOCK_FORMAT))
+}
+
+/// Why a `rando.lock` entry's id is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockIdError {
+    /// Missing, not an integer, or outside 1 to [`ID_MAX`].
+    OutOfRange,
+    /// Another entry of the same table has it.
+    Repeated(i64),
+}
+
+/// The ids of one `rando.lock` table (`items` or `checks`), read an entry at a time: the rule
+/// the build tool and the SDK both apply, so a lock one reads the other reads too.
+#[derive(Debug, Default)]
+pub struct LockIds(alloc::collections::BTreeSet<i64>);
+
+impl LockIds {
+    /// Takes an entry's `id`: in 1 to [`ID_MAX`] and not already in this table.
+    pub fn admit(&mut self, id: Option<i64>) -> Result<i64, LockIdError> {
+        let id = id.filter(|id| (1..=ID_MAX).contains(id)).ok_or(LockIdError::OutOfRange)?;
+        if !self.0.insert(id) {
+            return Err(LockIdError::Repeated(id));
+        }
+        Ok(id)
+    }
+}
+
 /// Most players one room's fill takes (a design value; player numbers are 16 bits).
 pub const ROOM_MAX_PLAYERS: usize = 1024;
 
@@ -508,6 +542,19 @@ pub fn is_invisible(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_ids_are_in_range_and_unique_per_table() {
+        let mut ids = LockIds::default();
+        assert_eq!(ids.admit(Some(1)), Ok(1));
+        assert_eq!(ids.admit(Some(ID_MAX)), Ok(ID_MAX));
+        assert_eq!(ids.admit(Some(1)), Err(LockIdError::Repeated(1)));
+        for bad in [None, Some(0), Some(-1), Some(ID_MAX + 1)] {
+            assert_eq!(ids.admit(bad), Err(LockIdError::OutOfRange), "{bad:?}");
+        }
+        assert!(is_lock_format(Some(LOCK_FORMAT)) && !is_lock_format(Some(2)));
+        assert!(!is_lock_format(None), "a present `format` that is not an integer");
+    }
 
     #[test]
     fn controls_and_format_characters_are_invisible() {

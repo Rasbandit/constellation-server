@@ -9,7 +9,9 @@ use alloc::collections::{BTreeSet, VecDeque};
 use alloc::{format, string::String, string::ToString, vec, vec::Vec};
 use proto::cwp::{ClientFrame, Secret};
 use proto::{Epoch, ItemSeq, Seq, SlotNo};
-use rando_limits::{SAVE_BLOB_MAX_BYTES, SAVE_GIVEN_MAX, SAVE_SEED_MAX_INFLATED_BYTES};
+use rando_limits::{
+    MANIFEST_NAME_MAX_BYTES, SAVE_BLOB_MAX_BYTES, SAVE_GIVEN_MAX, SAVE_SEED_MAX_INFLATED_BYTES,
+};
 use serde_json::{Value, json};
 
 const HOST: &str = "play.example";
@@ -729,6 +731,13 @@ fn names_map_to_ids_from_the_lock() {
     assert_eq!(bad(&format!(r#"{w}"a":{{"id":0}}}}}}"#)).key, keys::WORLD_INVALID);
     assert_eq!(bad(r#"{"format":2,"world":"w","items":{},"checks":{}}"#).key, keys::WORLD_INVALID);
     assert_eq!(bad("[]").key, keys::WORLD_INVALID);
+    // A key that cleaning would change could collide with another and drop its id.
+    let collide = format!(r#"{w}"a":{{"id":1}},"a\u0007":{{"id":2}}}}}}"#);
+    assert_eq!(bad(&collide).key, keys::WORLD_INVALID, "a control character in a key");
+    let long = format!(r#"{w}"{}":{{"id":1}}}}}}"#, "a".repeat(MANIFEST_NAME_MAX_BYTES + 1));
+    assert_eq!(bad(&long).key, keys::WORLD_INVALID, "a key above the name cap");
+    let items = r#"{"world":"w","checks":{},"items":{"b\u202e":{"id":1}}}"#;
+    assert_eq!(bad(items).key, keys::WORLD_INVALID, "an item key with a bidi override");
 }
 
 #[test]
