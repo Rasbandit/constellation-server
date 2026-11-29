@@ -655,7 +655,16 @@ fn tampered_blobs_are_refused() {
         l.order = vec![99];
     }
     assert_eq!(key(&bad_index.encode()), keys::SAVE_INVALID, "check index past the world");
-    assert_eq!(key(&local_blob(seed, vec![2, 2]).encode()), keys::SAVE_INVALID, "a check twice");
+    assert_eq!(
+        key(&local_blob(seed.clone(), vec![2, 2]).encode()),
+        keys::SAVE_INVALID,
+        "a check twice"
+    );
+    let mut bad_hint = local_blob(seed, vec![1]);
+    if let Mode::Local(l) = &mut bad_hint.mode {
+        l.hints = vec![4, 5];
+    }
+    assert_eq!(key(&bad_hint.encode()), keys::SAVE_INVALID, "hint index past the world");
     let mut b = online_blob(BTreeSet::new(), 0).encode();
     *b.last_mut().unwrap() = 0xff;
     assert_eq!(key(&b), keys::SAVE_INVALID, "checked bits past the world");

@@ -434,6 +434,9 @@ impl Blob {
                 return Err(invalid("a check is listed twice"));
             }
             let hints = r.u16s(SAVE_HINTS_MAX, "hints")?;
+            if let Some(i) = hints.iter().find(|i| usize::from(**i) >= locations) {
+                return Err(invalid(format!("hint index {i} is outside the world")));
+            }
             Mode::Local(LocalSave { engine, settings_hash, seed, order, hints })
         };
         let h = ItemSeq(r.upto(MAX_SAFE, "H")?);
