@@ -3,18 +3,12 @@
 //! folder or a `.randopack`), by the header's `from`, or by walking up to `rando.toml`.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
+
+use super::support::{rando, text};
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cinderfall")
-}
-
-fn rando(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rando")).args(args).output().unwrap()
-}
-
-fn text(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
 }
 
 /// A fresh folder for one test, removed on drop.

@@ -4,22 +4,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
 use world_build::build;
 use world_build::front::{Dir, Options};
 use world_build::generate::{Generator, spoiler_text};
 
+use super::support::{rando, text};
+
 fn example() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tidewell")
-}
-
-fn rando(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rando")).args(args).output().unwrap()
-}
-
-fn text(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
 }
 
 /// A fresh folder of the system's temp folder for one test, removed on drop.

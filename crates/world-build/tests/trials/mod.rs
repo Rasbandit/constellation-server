@@ -1,6 +1,7 @@
 //! The fixture worlds end to end (a module of `build.rs`). Every folder in `tests/fixtures`
-//! builds with no warnings, keeps the ids in its committed ledger, is in canonical layout, and
-//! fills beatable for seeds 1 to 50 at 1 and 4 players: a new folder is covered by being there.
+//! builds with no warnings, keeps the ids in its committed ledger, is in canonical layout, has
+//! settings files (`.randoset`) that pass `rando check`, and fills beatable for seeds 1 to 50 at
+//! 1 and 4 players: a new folder is covered by being there.
 //! Beside that, the trial worlds of doc 18 (section 8, question 9), `cinderfall` (an adventure
 //! with keys, progressive items, options that reshape rules and a shuffle of interiors) and
 //! `neon_cadence` (a catalog game: a generated base, a hand overlay, families and weighted
@@ -12,6 +13,8 @@ use std::path::{Path, PathBuf};
 use data_fill::seed::{Player, generate};
 use world_build::front::{Dir, Files, Mem, Options, format_text, write_generated};
 use world_build::{Built, build};
+
+use super::support::{rando, text};
 
 fn root(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
@@ -104,12 +107,30 @@ fn opts(pairs: &[(&str, i64)]) -> HashMap<String, i64> {
     pairs.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect()
 }
 
-/// Every `.rando` file of a fixture is already in the layout `fmt` writes.
+/// Every `.rando` and `.randoset` file of a fixture is already in the layout `fmt` writes.
 fn canonical(name: &str) {
     for (path, text) in read_all(&root(name)) {
         if path.ends_with(".rando") {
             assert_eq!(format_text(&text, &path).unwrap(), text, "{name}/{path}");
+        } else if path.ends_with(".randoset") {
+            let l = rando_limits::Limits::DESIGN;
+            let formatted = rando_settings::fmt::format_text(&text, &path, &l);
+            assert_eq!(formatted.ok().as_deref(), Some(text.as_str()), "{name}/{path}");
         }
+    }
+}
+
+/// Every settings file of a fixture (player files and `presets/`) passes `rando check`
+/// against its world, found by walking up to its `rando.toml`, as the editor runs it.
+/// Every example shows at least one.
+fn settings_check(name: &str) {
+    let files: Vec<String> =
+        read_all(&root(name)).into_keys().filter(|p| p.ends_with(".randoset")).collect();
+    assert!(!files.is_empty(), "{name} has no .randoset example");
+    for path in files {
+        let file = root(name).join(&path);
+        let o = rando(&["check", file.to_str().unwrap()]);
+        assert!(o.status.success(), "{name}/{path}: {}", text(&o.stderr));
     }
 }
 
@@ -126,6 +147,7 @@ fn every_fixture_world_builds_clean_in_canonical_layout_and_fills_beatable() {
             .unwrap_or_else(|e| panic!("{name}/rando.lock: {e}"));
         assert_eq!(b.ledger.as_deref(), Some(committed.as_str()), "{name}");
         canonical(&name);
+        settings_check(&name);
         fills(&b, &HashMap::new(), 50);
     }
 }
