@@ -18,5 +18,5 @@ Try one (from the repository root):
 ```sh
 cargo run -p world-build --bin rando -- check crates/world-build/tests/fixtures/cinderfall
 cargo run -p world-build --bin rando -- check crates/world-build/tests/fixtures/cinderfall/adventurer.randoset
-cargo run -p world-build --bin rando -- generate crates/world-build/tests/fixtures/cinderfall --settings crates/world-build/tests/fixtures/cinderfall/adventurer.randoset --seed 1
+cargo run -p world-build --bin rando -- generate crates/world-build/tests/fixtures/cinderfall --settings crates/world-build/tests/fixtures/cinderfall/adventurer.randoset --seed 1 -o target/examples
 ```
