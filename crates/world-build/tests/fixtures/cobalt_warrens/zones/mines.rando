@@ -14,7 +14,9 @@ region ore_hall {
   check gantry_perch: can_reach_high
   check sealed_cell: can_break_walls
   exit mine_shaft
+  # Two ways down into the collapse: the dark tunnel, or a smashed floor that drops straight in.
   exit collapsed_mine: can_see_dark
+  exit collapsed_mine: can_break_walls
   exit flooded_drift
 }
 

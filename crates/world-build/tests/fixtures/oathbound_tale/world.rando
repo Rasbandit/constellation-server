@@ -12,10 +12,10 @@ use regions/dungeons
 start millbrook
 
 # Shelves per town shop that hold a randomized item.
-option shop_slots: range 1..5 = 3
+option shop_slots: range 1..5 = 3 "Shelves per shop"
 # On, shops never hold progression, so a player never has to buy the key to the next area.
-option safe_shops: toggle = on
+option safe_shops: toggle = on "Keep key items off shelves"
 # Companions that must have joined before the keep opens.
-option party_needed: range 1..4 = 3
+option party_needed: range 1..4 = 3 "Companions for the keep"
 
 goal oath_fulfilled

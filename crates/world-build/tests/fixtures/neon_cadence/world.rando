@@ -7,9 +7,12 @@ use catalog
 use fixes
 start lobby
 
-option songs_needed: range 8..48 = 24
-option star_target: range 10..60 = 30
-option expert_charts: toggle = off
+option songs_needed: range 8..48 = 24 "Songs to clear"
+option star_target: range 10..60 = 30 "Stars needed"
+option expert_charts: toggle = off "Include expert charts"
+# How the notes look. `cosmetic`: it never changes the seed, and a surprise on it is drawn on the
+# player's device.
+option note_skin: choice(classic, neon, pastel) = classic "Note skin" cosmetic
 
 # Song packs: owning a pack opens its songs at their tier.
 table pack(key: name) {

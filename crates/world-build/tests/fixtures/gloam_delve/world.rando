@@ -7,11 +7,11 @@ world gloam_delve "Gloam Delve" version 1
 start cave
 
 # How deep the cave goes: one check per depth reached.
-option depths: range 5..50 = 20
+option depths: range 5..50 = 20 "Depths"
 # Hardship marks make a win harder; each mark is one more check per delver.
-option hardships: range 0..4 = 2
+option hardships: range 0..4 = 2 "Hardship marks"
 # How many delvers must win a run.
-option wins_needed: range 1..5 = 2
+option wins_needed: range 1..5 = 2 "Wins needed"
 
 # The delvers. The first is playable from the start; the others are items to find.
 table delver(key: name) {
