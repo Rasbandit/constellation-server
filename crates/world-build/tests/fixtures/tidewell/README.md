@@ -16,8 +16,8 @@ Conventions it shows:
 - **Option labels**: each option has the text a player sees (`"Pearls needed to win"`), which the settings checker's messages and the settings screen use.
 - **Two shuffles**: coupled door slots (`group outside` and `group inside`, `check layout`), and two wardens drawn per seed and read as `at.wardens.tower_door`.
 
-Settings files (`.randoset`, design doc 20), the smallest pair: `presets/relaxed.randoset` is a world preset (plain values for a gentle seed), and `first_seed.randoset` is a player file that layers on it with `preset relaxed` and starts with the oar taken out of the shuffle (`start_with = { from_shuffle = [oar] }`). Check one with `rando check crates/world-build/tests/fixtures/tidewell/first_seed.randoset`.
+Settings files (`.randoset`, design doc 20), the smallest pair: `presets/relaxed.randoset` is a world preset (plain values for a gentle seed), and `first_seed.randoset` is a player file that layers on it with `preset relaxed` turns the market stalls off (a value the preset leaves to the world's default), and starts with the oar taken out of the shuffle (`start_with = { from_shuffle = [oar] }`). Check one with `rando check crates/world-build/tests/fixtures/tidewell/first_seed.randoset`.
 
-What the tools cannot do yet: `rando pack` leaves `presets/` out of the package (it packs the files the build reads), so a settings file checked against a packed Tidewell cannot find `preset relaxed`, though `rando check` would look for it under `source/presets/`.
+What the tools cannot do yet: `rando pack` leaves `presets/` out of the package (it packs the files the build reads), so a settings file checked against a packed Tidewell cannot find `preset relaxed`, though `rando check` would look for it under `source/presets/` (server issue 241).
 
 `rando.lock` is what `rando build` writes: ids in declaration order, items and checks apart. The test holds it fixed.

@@ -22,4 +22,4 @@ What the language cannot express yet (listed on server issue 226):
 
 - **A warning for a check no inventory can reach.** A draft of this world asked for more shards than there were copies. `check` and `generate --check-seeds` both passed: the fill only needs the goal, so those checks got filler. Nothing flags a check that can never be reached.
 
-What its settings file cannot do yet: a list option of the world's own. A roguelike would let the player pick which delvers start unlocked (`some_of(2, lamplighter, ropewright, ...)`), but a world cannot declare a list-kind option yet, so the file uses `some_of` on the common `no_important_at` list instead.
+What its settings file cannot do yet: a `set` option of the world's own (doc 18 section 2.14; this version reads only `toggle`, `choice` and `range`, and refuses `set` and `counts`). A roguelike would let the player pick which delvers start unlocked (`some_of(2, lamplighter, ropewright, ...)`), but the world cannot declare one, so the file uses `some_of` on the common `no_important_at` list instead.
