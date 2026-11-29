@@ -390,7 +390,7 @@ impl Mark {
 enum Step {
     /// The site held.
     Fired(u32),
-    /// The location was reached (by the check that held just before).
+    /// The check site held and reached its location.
     Reached(u32),
     /// The region's mask gained the last slices of `Reach::grown`.
     Grow(u32),
@@ -706,7 +706,10 @@ impl<'w> Reach<'w> {
                         }
                     }
                 }
-                Step::Reached(l) => self.reached.remove(l as usize),
+                Step::Reached(s) => {
+                    self.done.remove(s as usize);
+                    self.reached.remove(w.site_target(s as usize) as usize);
+                }
                 Step::Fired(s) => {
                     let s = s as usize;
                     self.done.remove(s);
@@ -944,7 +947,10 @@ impl<'w> Reach<'w> {
 
     fn push_site(&mut self, s: u32) {
         let i = s as usize;
-        if !self.done.contains(i) && !self.pending[i] {
+        // A site of a region not reached waits for the region's first visit, which evaluates
+        // every site there that is not done.
+        let unreached = i < self.w.site_count() && self.masks[self.w.site_place(i).0] == 0;
+        if !unreached && !self.done.contains(i) && !self.pending[i] {
             self.pending[i] = true;
             self.stats.pushes += 1;
             self.sites_q.push(s);
@@ -1033,7 +1039,10 @@ impl<'w> Reach<'w> {
             return;
         }
         self.done.insert(s);
-        self.log(Step::Fired(u32::try_from(s).unwrap_or(0)));
+        let site = u32::try_from(s).unwrap_or(0);
+        // A check that reaches its location is one step: undoing it takes back both.
+        let reaches = g == CHECKS && !self.reached.contains(target as usize);
+        self.log(if reaches { Step::Reached(site) } else { Step::Fired(site) });
         match g {
             EXITS => self.grow(target, m),
             EVENTS => {
@@ -1049,9 +1058,8 @@ impl<'w> Reach<'w> {
             }
             _ => {
                 let l = target as usize;
-                if !self.reached.contains(l) {
+                if reaches {
                     self.reached.insert(l);
-                    self.log(Step::Reached(target));
                     if let Some(item) = self.holds[l] {
                         self.collect(item);
                     } else if let Some((to, item)) = self.away[l] {
