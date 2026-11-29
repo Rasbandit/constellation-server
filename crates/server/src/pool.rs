@@ -164,8 +164,11 @@ fn serve_keeping(
         let (head, key) = job::unframe(&body)?;
         let key: BlobKey = key.try_into().map_err(|_| "a job names its world by a 32-byte key")?;
         // The request first, as a job child reads it: a bad one is refused before the world
-        // is asked for.
-        let seed = match job::request(head) {
+        // is asked for. Its text is dropped once parsed: it is about 30 KB a player, held for
+        // nothing through the fill otherwise.
+        let request = job::request(head);
+        drop(body);
+        let seed = match request {
             Ok(request) => match world(worlds, key, (&mut from, message_max), &mut to)? {
                 Ok(loaded) => job::fill_on(&loaded.0, &request).map(|(seed, _)| seed),
                 Err(unloadable) => Err(unloadable),
