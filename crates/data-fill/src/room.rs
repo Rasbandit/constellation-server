@@ -15,7 +15,8 @@
 //!
 //! Per-player state is owned by the room and shared data (`World`, `Plan`) is immutable and
 //! `Sync`; placing is sequential, on one thread. Choices where the legacy multiplayer fill has
-//! options (see `docs/world-rules-section.md`): rounds of one item per player; one shared pool
+//! options (see `docs/world-rules-section.md`): rounds of one item per player, at most
+//! `rando_limits::FILL_ROUND_MAX` items a round; one shared pool
 //! and one shuffled list of locations over all players; each player's items in the order drawn;
 //! a round that does not fit its state divided in halves, down to single items; an item that
 //! still has nowhere to go given the location of a placed one, which is placed again
@@ -1306,8 +1307,9 @@ fn scatter(
 
 /// The rounds items are placed in, each placed together: the last item of every player's own
 /// pile, the piles in the order players first appear in the pool (the reference multiplayer
-/// fill's default). The items of a round are placed against a state that holds none of them,
-/// which favours earlier locations; with one player a round is one item.
+/// fill's default), cut into pieces of at most `rando_limits::FILL_ROUND_MAX` items in that
+/// order. The items of a round are placed against a state that holds none of them, which
+/// favours earlier locations; with one player a round is one item.
 fn groups(pool: Vec<Given>) -> Vec<Vec<Given>> {
     // Piles in the order players first appear; `pile[owner]` indexes them.
     let mut piles: Vec<Vec<Given>> = Vec::new();
@@ -1329,7 +1331,7 @@ fn groups(pool: Vec<Given>) -> Vec<Vec<Given>> {
         if round.is_empty() {
             return out;
         }
-        out.push(round);
+        out.extend(round.chunks(rando_limits::FILL_ROUND_MAX).map(<[Given]>::to_vec));
     }
 }
 
@@ -1502,6 +1504,30 @@ mod tests {
         // One player: a round is one item, the pool from its end.
         let one = vec![g(0, 5), g(0, 6), g(0, 7)];
         assert_eq!(groups(one), vec![vec![g(0, 7)], vec![g(0, 6)], vec![g(0, 5)]]);
+    }
+
+    #[test]
+    fn a_round_is_at_most_the_cap_however_many_players() {
+        let cap = rando_limits::FILL_ROUND_MAX;
+        let g = |to: usize, item: u16| Given { to: u16::try_from(to).unwrap(), item };
+        for players in [cap + 1, 2 * cap + 3, 100] {
+            // Two items a player, so every round of the rule alone has `players` items.
+            let pool: Vec<Given> =
+                (0..2 * players).map(|k| g(k % players, u16::try_from(k).unwrap())).collect();
+            let rounds = groups(pool.clone());
+            assert!(
+                rounds.iter().all(|r| !r.is_empty() && r.len() <= cap),
+                "{players}: {rounds:?}"
+            );
+            // The cap only cuts: the same items in the same order as one round per pile end.
+            let flat: Vec<Given> = rounds.concat();
+            let mut want: Vec<Given> = pool[players..].to_vec();
+            want.extend_from_slice(&pool[..players]);
+            assert_eq!(flat, want, "{players}");
+        }
+        // At the cap, one round of all of them.
+        let pool: Vec<Given> = (0..cap).map(|k| g(k, u16::try_from(k).unwrap())).collect();
+        assert_eq!(groups(pool.clone()), vec![pool]);
     }
 
     /// What [`Steps::split`] rests on, on random rooms: adding items (held, or put at a

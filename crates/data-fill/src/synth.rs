@@ -781,6 +781,25 @@ mod tests {
         }
     }
 
+    /// A room of at most `rando_limits::FILL_ROUND_MAX` players has rounds no larger than the
+    /// cap, so capping rounds leaves its seed as it was: 16 key worlds, whose rounds are
+    /// divided and repaired, pinned to the placements before the cap, by the fill and by its
+    /// cross-check.
+    #[test]
+    fn a_room_of_sixteen_is_placed_as_before_the_round_cap() {
+        let c = room(&Shape::hostile(Hostile::Keys), 1, 16).unwrap();
+        for fresh in [false, true] {
+            let f = once(&c, 1, fresh).unwrap();
+            let hash = crate::check::placements_hash(&f.placed);
+            let counts = (f.attempts, f.rounds, f.divided, f.swaps);
+            assert_eq!(
+                (counts, hash.as_str()),
+                ((1, 221, 43, 7), "7f02c790428b3f85"),
+                "fresh {fresh}"
+            );
+        }
+    }
+
     /// A confined progression item never lands on an excluded location of its group (#203):
     /// `p0` is confined to a group of 24 locations, every other one of them excluded. Over
     /// many seeds, alone and in a room, by the fill and by its cross-check. And a group that could hold its item's
