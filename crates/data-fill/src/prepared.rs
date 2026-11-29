@@ -7,12 +7,15 @@
 //! seed of this world names it (the names and ids clients are sent, with their checksum). Its
 //! content is also what a seed's hash reads of the game, so that is not written per seed.
 
-use seed_bundle::package::{self, SECTION_GAME, SECTION_SEED_GAME, SECTION_SHUFFLES};
+use seed_bundle::package::{
+    self, SECTION_COMPAT, SECTION_GAME, SECTION_SEED_GAME, SECTION_SHUFFLES,
+};
 use seed_bundle::{GameData, GamePackage};
 use serde_json::Value;
 
+use crate::compat::{self, SlotData};
 use crate::section;
-use crate::seed::{game_data, manifest_game};
+use crate::seed::game_data;
 use crate::world::World;
 
 /// The layout of a prepared world's file, as text: the versions of everything in it (the rules
@@ -40,6 +43,8 @@ pub struct Prepared {
     /// The canonical JSON of a seed bundle's `games` (this one game's `data`), as its hash
     /// reads it.
     games_json: Vec<u8>,
+    /// What each slot's `slot_data` gets (`SECTION_COMPAT`; none without it).
+    slot_data: SlotData,
 }
 
 /// The game's package file in a prepared world's `file`: what a seed of that world names by
@@ -56,13 +61,19 @@ pub fn seed_game(file: &[u8]) -> Result<&[u8], String> {
 /// Prepare the world `manifest` describes: the file to store, and the world it loads as.
 ///
 /// # Errors
-/// A manifest without a `game`, or one the compiler or the loader refuses.
+/// A manifest without a `game`, with a `compat` table or labels [`compat::read`] refuses, or one
+/// the compiler or the loader refuses.
 pub fn build(manifest: &Value) -> Result<(Vec<u8>, World), String> {
-    let game = manifest_game(manifest)?;
+    let c = compat::read(manifest)?;
     let (rules, keys, shuffles) = section::compiled(manifest)?;
     let world = World::from_parts(rules.clone(), keys.clone(), shuffles.as_deref())?;
-    let seed_game = GamePackage::file(game, &game_data(&world)?).map_err(|e| e.to_string())?;
+    let seed_game =
+        GamePackage::file(&c.game, &game_data(&world, &c)?).map_err(|e| e.to_string())?;
+    let slot_data = serde_json::to_vec(&c.slot_data).map_err(|e| e.to_string())?;
     let mut more: Vec<(u16, &[u8])> = vec![(SECTION_SEED_GAME, &seed_game)];
+    if !c.slot_data.is_empty() {
+        more.push((SECTION_COMPAT, &slot_data));
+    }
     more.extend(shuffles.iter().map(|b| (SECTION_SHUFFLES, &b[..])));
     Ok((section::package(rules, keys, &more)?, world))
 }
@@ -85,7 +96,12 @@ impl Prepared {
         let name = Value::from(game.as_str()).to_string();
         let games_json = [b"{", name.as_bytes(), b":", data_json, b"}"].concat();
         let table = GamePackage::new(package::key_of(seed_game), &game, &data);
-        Ok(Self { world, game, data, table, games_json })
+        let slot_data = match package::stored(file, SECTION_COMPAT).map_err(|e| e.to_string())? {
+            Some(b) => serde_json::from_slice(b)
+                .map_err(|e| format!("prepared world: bad compat section: {e}"))?,
+            None => SlotData::default(),
+        };
+        Ok(Self { world, game, data, table, games_json, slot_data })
     }
 
     /// The compiled world.
@@ -94,7 +110,7 @@ impl Prepared {
         &self.world
     }
 
-    /// The game's name.
+    /// The game's name on the wire (`compat.game`, or the world's key).
     #[must_use]
     pub fn game(&self) -> &str {
         &self.game
@@ -110,6 +126,15 @@ impl Prepared {
             + self.data.held_bytes()
             + self.table.held_bytes()
             + self.games_json.capacity()
+            // shortcut: estimated (the text length plus a map entry each), exact only when empty,
+            // which every world but a compat one is; count it if compat worlds grow large.
+            + self.slot_data.constants.iter().map(|(k, v)| k.len() + v.to_string().len() + 64).sum::<usize>()
+    }
+
+    /// What each slot's `slot_data` gets ([`crate::compat`]).
+    #[must_use]
+    pub const fn slot_data(&self) -> &SlotData {
+        &self.slot_data
     }
 
     /// The game's names, ids and checksum.

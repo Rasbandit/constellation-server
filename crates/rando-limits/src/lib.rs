@@ -278,7 +278,7 @@ pub const FILL_MAX_ATTEMPTS: u32 = 3;
 /// sections the file holds and what is in them. Raise it with any change to that. A world is
 /// also prepared again by every new server build, so this guards builds that share a version
 /// text (local and test builds).
-pub const PREPARED_WORLD_LAYOUT: u16 = 2;
+pub const PREPARED_WORLD_LAYOUT: u16 = 3;
 
 /// Attempts one world's shuffles get per seed (`data_fill::shuffle`): a failed layout or
 /// whole-world check starts every shuffle of that world again on the next attempt's random
