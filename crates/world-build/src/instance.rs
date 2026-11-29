@@ -518,12 +518,12 @@ mod tests {
         let on = |k: &str| json!({"ge": [{"opt": k}, 1]});
         let check = |i: usize| CheckM {
             key: format!("c{i}"),
-            when: if i % 3 == 0 {
+            when: if i.is_multiple_of(3) {
                 json!({"true": {}})
             } else {
                 on(if i % 3 == 1 { "a" } else { "b" })
             },
-            no_progression: if i % 4 == 0 { on("a") } else { json!({"false": {}}) },
+            no_progression: if i.is_multiple_of(4) { on("a") } else { json!({"false": {}}) },
             holds: None,
             set: None,
         };

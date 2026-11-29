@@ -701,10 +701,10 @@ mod tests {
                     let mut got: Vec<Vec<u16>> = vec![Vec::new(); players];
                     for (p, row) in f.placed.iter().enumerate() {
                         let plan = seats[p].plan;
-                        for l in 0..row.len() {
+                        for (l, held) in row.iter().enumerate() {
                             let exists = plan.included.contains(&u32::try_from(l).unwrap());
                             let locked = plan.locked.iter().any(|(at, _)| *at as usize == l);
-                            assert_eq!(row[l].is_some(), exists || locked, "{what}: location {l}");
+                            assert_eq!(held.is_some(), exists || locked, "{what}: location {l}");
                         }
                         row.iter().flatten().for_each(|g| got[usize::from(g.to)].push(g.item));
                     }
