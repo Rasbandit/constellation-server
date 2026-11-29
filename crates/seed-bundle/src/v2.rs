@@ -309,6 +309,36 @@ fn pos_of(slots: &[&Slot], id: u32) -> Option<usize> {
     slots.get(at).is_some_and(|s| s.id == id).then_some(at)
 }
 
+/// What an encode says of a bundle that names something it lacks.
+fn missing() -> BundleError {
+    bad("the bundle names something it lacks (validate it first)")
+}
+
+/// Slot `s` (playing game `g`) as indexes into the packages: each placement's location,
+/// item and receiver position, by location, and the start items.
+fn index_slot(
+    s: &Slot,
+    g: Option<usize>,
+    slots: &[&Slot],
+    slot_games: &[Option<usize>],
+    tables: &[GamePackage],
+) -> Result<Indexed, BundleError> {
+    let g = g.ok_or_else(missing)?;
+    let own = tables.get(g).ok_or_else(missing)?;
+    let mut placed = Vec::with_capacity(s.locations.len());
+    for p in &s.locations {
+        let to = pos_of(slots, p.receiver).ok_or_else(missing)?;
+        let rg = slot_games.get(to).copied().flatten().ok_or_else(missing)?;
+        let item = tables.get(rg).and_then(|t| t.item_index(p.item)).ok_or_else(missing)?;
+        let at = own.location_index(p.location).ok_or_else(missing)?;
+        placed.push((at, item, to, p.flags));
+    }
+    placed.sort_unstable_by_key(|p| p.0);
+    let start: Result<Vec<usize>, _> =
+        s.start_inventory.iter().map(|&i| own.item_index(i).ok_or_else(missing)).collect();
+    Ok(Indexed { game: g, placed, start: start? })
+}
+
 /// Encode a validated bundle whose v1 canonical hash is `hash` (`crate::bundle_hash`).
 ///
 /// Slots are written in id order and locations in id order, the order `tools/ap-import`
@@ -355,28 +385,17 @@ pub fn encode_on(
     }
     let mut slots: Vec<&Slot> = b.slots.iter().collect();
     slots.sort_by_key(|s| s.id);
-    let missing = || bad("the bundle names something it lacks (validate it first)");
     // Each slot's game, found once (the games are in name order), not once per placement.
     let slot_games: Vec<Option<usize>> =
         slots.iter().map(|s| games.binary_search(&&s.game).ok()).collect();
 
-    let mut indexed = Vec::with_capacity(slots.len());
-    for (s, g) in slots.iter().zip(&slot_games) {
-        let g = g.ok_or_else(missing)?;
-        let own = tables.get(g).ok_or_else(missing)?;
-        let mut placed = Vec::with_capacity(s.locations.len());
-        for p in &s.locations {
-            let to = pos_of(&slots, p.receiver).ok_or_else(missing)?;
-            let rg = slot_games.get(to).copied().flatten().ok_or_else(missing)?;
-            let item = tables.get(rg).and_then(|t| t.item_index(p.item)).ok_or_else(missing)?;
-            let at = own.location_index(p.location).ok_or_else(missing)?;
-            placed.push((at, item, to, p.flags));
-        }
-        placed.sort_unstable_by_key(|p| p.0);
-        let start: Result<Vec<usize>, _> =
-            s.start_inventory.iter().map(|&i| own.item_index(i).ok_or_else(missing)).collect();
-        indexed.push(Indexed { game: g, placed, start: start? });
-    }
+    // Each slot is indexed on its own (it reads only shared tables), so this map can run per
+    // slot on several threads and still give the same bytes.
+    let indexed: Vec<Indexed> = slots
+        .iter()
+        .zip(&slot_games)
+        .map(|(s, g)| index_slot(s, *g, &slots, &slot_games, tables))
+        .collect::<Result<_, _>>()?;
     let hint_data = hint_data(b, &slots, &indexed, tables)?;
     let max = |f: fn(&(usize, usize, usize, u8)) -> u64| {
         indexed.iter().flat_map(|x| x.placed.iter().map(f)).max().unwrap_or(0)
@@ -547,7 +566,6 @@ fn hint_data(
     indexed: &[Indexed],
     tables: &[GamePackage],
 ) -> Result<HintData, BundleError> {
-    let missing = || bad("the bundle names something it lacks (validate it first)");
     let mut out = HintData::default();
     let names: std::collections::BTreeSet<&str> =
         slots.iter().flat_map(|s| s.entrances.values().map(String::as_str)).collect();
