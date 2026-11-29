@@ -3,8 +3,7 @@
 //! Each player has one reachability state ([`Reach`]) over their own world. When an item placed
 //! in world B belongs to player A, B's state does not collect it; it sends it to the room, which
 //! gives it to A's state as a new copy. A's state
-//! then goes on, and what it reaches may send items to others in turn. All states take ranks
-//! from one sequence (the room hands it from state to state).
+//! then goes on, and what it reaches may send items to others in turn.
 //!
 //! Items are placed in groups (one confined item, or a round), each against a state that holds
 //! none of the group: the room is solved once, then every group's state is reached by adding to
@@ -679,8 +678,6 @@ fn nanos(d: std::time::Duration) -> u64 {
 struct Linked<'a, 'w> {
     seats: &'a [Seat<'w>],
     models: Vec<Reach<'w>>,
-    /// Next rank of the room.
-    seq: u32,
     /// Players with something to run, lowest first (`queued`: already in `ready`).
     ready: BinaryHeap<Reverse<usize>>,
     queued: Vec<bool>,
@@ -698,7 +695,6 @@ impl<'a, 'w> Linked<'a, 'w> {
         Linked {
             seats,
             models: seats.iter().map(|s| Reach::new(s.w, s.plan).lean()).collect(),
-            seq: 1,
             ready: BinaryHeap::new(),
             queued: vec![false; seats.len()],
             outboxes: Vec::new(),
@@ -719,11 +715,8 @@ impl<'a, 'w> Linked<'a, 'w> {
     /// and every placed item is collected when its location is reached.
     fn solve(&mut self, extra: &[Vec<u16>], placed: &[Vec<Option<Given>>]) {
         let start = crate::COUNTED.then(std::time::Instant::now);
-        // Rank 1 is the first fact of the first state: the room's sequence starts over.
-        self.seq = 1;
         for (p, held) in extra.iter().enumerate() {
-            let seq = self.seq;
-            self.with(p, |m| m.reset_from(seq));
+            self.models[p].reset();
             self.seats[p].plan.prime(&mut self.models[p], held);
             self.mark(p);
         }
@@ -735,7 +728,7 @@ impl<'a, 'w> Linked<'a, 'w> {
             }
         }
         for p in 0..self.models.len() {
-            self.with(p, Reach::begin);
+            self.models[p].begin();
         }
         let set_up = start.map(|t| t.elapsed());
         self.settle();
@@ -759,7 +752,7 @@ impl<'a, 'w> Linked<'a, 'w> {
     /// Run states and pass their messages on until nothing is left to do.
     fn settle(&mut self) {
         loop {
-            // Ascending by player, as every delivery has always been: ranks and counters follow.
+            // Ascending by player: counters and outboxes follow one order.
             self.outboxes.sort_unstable();
             self.outboxes.dedup();
             for i in 0..self.outboxes.len() {
@@ -769,19 +762,10 @@ impl<'a, 'w> Linked<'a, 'w> {
             let Some(Reverse(p)) = self.ready.pop() else { return };
             self.queued[p] = false;
             if !self.models[p].idle() {
-                self.with(p, Reach::run);
+                self.models[p].run();
                 self.deliver(p);
             }
         }
-    }
-
-    /// `f` on state `p` with the room's rank sequence.
-    fn with<T>(&mut self, p: usize, f: impl FnOnce(&mut Reach<'w>) -> T) -> T {
-        let m = &mut self.models[p];
-        m.set_seq(self.seq);
-        let out = f(m);
-        self.seq = m.seq();
-        out
     }
 
     /// Hand state `p`'s messages to their receivers.
@@ -795,15 +779,13 @@ impl<'a, 'w> Linked<'a, 'w> {
         self.models[p].outbox.clear();
     }
 
-    /// Where every state's journal stands ([`Reach::mark`]) and the room's next rank, at a
-    /// fixed point of the room.
-    fn marks(&self) -> (Vec<Mark>, u32) {
-        (self.models.iter().map(Reach::mark).collect(), self.seq)
+    /// Where every state's journal stands ([`Reach::mark`]), at a fixed point of the room.
+    fn marks(&self) -> Vec<Mark> {
+        self.models.iter().map(Reach::mark).collect()
     }
 
-    /// Take back everything added to the room since `marks` ([`Reach::undo_to`]); the room's
-    /// ranks go on from where they stood then.
-    fn undo(&mut self, (marks, seq): &(Vec<Mark>, u32)) {
+    /// Take back everything added to the room since `marks` ([`Reach::undo_to`]).
+    fn undo(&mut self, marks: &[Mark]) {
         if crate::COUNTED {
             let held: usize = self.models.iter().map(|m| m.mark().steps()).sum();
             self.journal_peak = self.journal_peak.max(held);
@@ -811,13 +793,12 @@ impl<'a, 'w> Linked<'a, 'w> {
         for (m, mark) in self.models.iter_mut().zip(marks) {
             self.undone += m.undo_to(*mark) as u64;
         }
-        self.seq = *seq;
     }
 
     /// One more copy of `g`'s item held by its owner, to run on the next settle.
     fn add_held(&mut self, g: Given) {
         let o = usize::from(g.to);
-        self.with(o, |m| m.add(g.item, 1));
+        self.models[o].add(g.item, 1);
         self.mark(o);
     }
 
@@ -1612,7 +1593,7 @@ mod tests {
     /// What [`Steps::split`] rests on, on random rooms: adding items (held, or put at a
     /// location in any world) to a settled room and settling again gives every state the
     /// fixed point a fresh solve of the larger input gives, and taking the additions
-    /// back gives the state it was, value for value and rank for rank, and so the fixed point
+    /// back gives the state it was, value for value, and so the fixed point
     /// of the smaller input. Random sequences of additions nested several deep and taken back
     /// in any amount, over many seeds, with and without clocks, items crossing worlds.
     #[test]
@@ -1693,14 +1674,8 @@ mod tests {
                     let back = !stack.is_empty() && (items.len() < 6 || pick(5) < 2);
                     if back {
                         let keep = pick(stack.len());
-                        let (marks, was, h, pl, it, lo): (
-                            (Vec<Mark>, u32),
-                            Vec<Reach<'_>>,
-                            _,
-                            _,
-                            _,
-                            _,
-                        ) = stack.swap_remove(keep);
+                        let (marks, was, h, pl, it, lo): (Vec<Mark>, Vec<Reach<'_>>, _, _, _, _) =
+                            stack.swap_remove(keep);
                         stack.truncate(keep);
                         let before = (room.undone, reached(&room));
                         room.undo(&marks);
