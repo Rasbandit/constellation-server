@@ -203,7 +203,10 @@ pub struct Session {
     made: Vec<usize>,
     /// Checks a `result` answered on this timeline.
     answered: BitSet,
+    /// The resend backlog of the last `Live`, in order.
     queue: VecDeque<usize>,
+    /// Checks made while `Live`: sent before the backlog (doc 21 2.1).
+    urgent: VecDeque<usize>,
     in_flight: BTreeSet<usize>,
     window_start: u64,
     sent_in_window: u32,
@@ -282,6 +285,7 @@ impl Session {
             made: Vec::new(),
             answered: BitSet::new(n),
             queue: VecDeque::new(),
+            urgent: VecDeque::new(),
             in_flight: BTreeSet::new(),
             window_start: 0,
             sent_in_window: 0,
@@ -396,7 +400,7 @@ impl Session {
         }
         self.made.push(i);
         if self.conn == Conn::Up {
-            self.queue.push_back(i);
+            self.urgent.push_back(i);
         }
         Ok(())
     }
@@ -592,6 +596,7 @@ impl Session {
     fn closed(&mut self) {
         self.frames.clear();
         self.queue.clear();
+        self.urgent.clear();
         self.in_flight.clear();
         self.paging = None;
         (self.conn_top, self.acked) = (0, 0);
@@ -667,6 +672,7 @@ impl Session {
         let rest = self.state.checked.ones().filter(|i| !made.contains(i));
         let all: Vec<usize> = self.made.iter().copied().chain(rest).collect();
         self.queue = all.into_iter().filter(|i| !self.answered.contains(*i)).collect();
+        self.urgent.clear(); // `made` holds them, at the front
         (self.window_start, self.sent_in_window, self.pause_until) = (self.now, 0, 0);
     }
 
@@ -890,7 +896,9 @@ impl Session {
             (self.window_start, self.sent_in_window) = (self.now, 0);
         }
         while self.now >= self.pause_until && self.sent_in_window < per_sec {
-            let Some(i) = self.queue.pop_front() else { break };
+            let Some(i) = self.urgent.pop_front().or_else(|| self.queue.pop_front()) else {
+                break;
+            };
             if self.answered.contains(i) || !self.in_flight.insert(i) {
                 continue;
             }

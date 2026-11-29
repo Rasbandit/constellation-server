@@ -480,6 +480,22 @@ fn check_resend_hits_rate_limited_and_retries_after() {
 }
 
 #[test]
+fn a_check_made_while_live_goes_before_the_resend_backlog() {
+    let mut blob = online_blob(BTreeSet::new(), 0);
+    for i in [0, 1, 3, 4] {
+        blob.checked.insert(i); // locations 9, 10, 104 and 105
+    }
+    let mut r = Rig::resume(&blob.encode());
+    r.connect(&welcome_with("ok", 1, 2));
+    assert_eq!(r.checks_sent(), ["loc9", "loc10"], "the backlog, paced");
+    r.s.checked(11).unwrap();
+    r.s.checked(9).unwrap(); // a repeat changes nothing
+    r.now = 1000;
+    r.poll();
+    assert_eq!(r.checks_sent(), ["loc9", "loc10", "loc11", "loc104"], "the new check first");
+}
+
+#[test]
 fn saved_out_of_order_and_bad_gen() {
     let (mut r, _) = played(1);
     let (_, g1) = r.s.blob();
