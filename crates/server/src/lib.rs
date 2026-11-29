@@ -100,7 +100,7 @@ pub const USAGE: &str = "usage: constellation-server (--bundle <file> | --rooms 
      [--web-dir <path>] [--data-dir <path> [--trusted-proxy-header <name>]] \
      (room password: CONSTELLATION_ROOM_PASSWORD or CONSTELLATION_ROOM_PASSWORD_FILE; \
      durable log: CONSTELLATION_DATABASE_URL or CONSTELLATION_DATABASE_URL_FILE; --data-dir \
-     needs CONSTELLATION_AP_DIR, \
+     takes .apworld and YAML files only with CONSTELLATION_AP_DIR, \
      CONSTELLATION_AP_PYTHON and CONSTELLATION_AP_GEN_SCRIPT; \
      CONSTELLATION_SIGNUP=closed stops new sign-ups)";
 
@@ -302,7 +302,8 @@ pub fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// The world API for `--data-dir`, or why it cannot start: it needs the generation paths.
+/// The world API for `--data-dir`, or why it cannot start. Without the generation paths it
+/// takes packages and JSON player files only; `.apworld` and YAML routes reply 503 (doc 22).
 /// Checked before the port is bound or the room claimed.
 fn worlds_api(
     data_dir: Option<&std::path::Path>,
@@ -310,10 +311,9 @@ fn worlds_api(
     limits: Limits,
 ) -> Result<Option<worlds::Worlds>, String> {
     let Some(dir) = data_dir else { return Ok(None) };
-    let generation = generation.ok_or(
-        "--data-dir needs CONSTELLATION_AP_DIR, CONSTELLATION_AP_PYTHON and \
-         CONSTELLATION_AP_GEN_SCRIPT",
-    )?;
+    if generation.is_none() {
+        tracing::info!("{}", worlds::NO_GENERATION);
+    }
     worlds::open(dir, generation, limits).map(Some)
 }
 
@@ -843,8 +843,10 @@ pub async fn run(
 ) -> Result<(), RunError> {
     let mut stop = shutdown();
     let startup = async {
-        if args.data_dir.is_some() {
-            sandbox::check_host(generation.as_ref().is_some_and(|g| g.container_mode), &limits)?;
+        // Only the Archipelago sandbox needs a cgroup per job; package checks and fills run as
+        // capped child jobs without one.
+        if let (Some(_), Some(g)) = (&args.data_dir, &generation) {
+            sandbox::check_host(g.container_mode, &limits)?;
         }
         let api = worlds_api(args.data_dir.as_deref(), generation, limits)?;
         let listener = tokio::net::TcpListener::bind(SocketAddr::new(args.host, args.port))
@@ -1101,7 +1103,7 @@ mod tests {
     }
 
     #[test]
-    fn the_world_api_is_off_without_a_data_dir_and_needs_the_generation_paths() {
+    fn the_world_api_is_off_without_a_data_dir_and_on_with_or_without_generation() {
         let root = std::env::temp_dir().join(format!("server-api-{}", std::process::id()));
         let g = || Some(fake_generation(&root));
         assert!(worlds_api(None, None, Limits::DESIGN).unwrap().is_none());
@@ -1109,8 +1111,9 @@ mod tests {
         let dir = root.join("data");
         // A temporary upload a previous process left behind is cleared at start.
         std::fs::create_dir_all(dir.join("tmp/left-behind")).unwrap();
-        let e = worlds_api(Some(&dir), None, Limits::DESIGN).unwrap_err();
-        assert!(e.contains("CONSTELLATION_AP_DIR"), "{e}");
+        // Without the generation paths it takes packages only (doc 22 of the docs repo).
+        assert!(worlds_api(Some(&dir), None, Limits::DESIGN).unwrap().is_some());
+        std::fs::create_dir_all(dir.join("tmp/left-behind")).unwrap();
         assert!(worlds_api(Some(&dir), g(), Limits::DESIGN).unwrap().is_some());
         // Uploads live in the store (#119): no upload folders, only job folders.
         assert!(!dir.join("apworlds").exists() && dir.join("worlds").is_dir());

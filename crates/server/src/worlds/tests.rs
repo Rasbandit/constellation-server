@@ -76,7 +76,11 @@ fn the_state_shows_its_folder_only() {
 /// The API's state on a fake checkout under `root`, data in `root/data`.
 fn worlds(root: &Path, limits: Limits) -> Worlds {
     let paths = crate::sandbox::tests::layout(root);
-    let mut w = open(&root.join("data"), paths, limits).unwrap();
+    in_tests(open(&root.join("data"), Some(paths), limits).unwrap(), limits)
+}
+
+/// `w` as the unit tests run it.
+fn in_tests(mut w: Worlds, limits: Limits) -> Worlds {
     // The unit tests are not the server's executable: the jobs run in this process.
     w.jobs = JobRunner::InProcess;
     w.pool = None;
@@ -843,12 +847,22 @@ async fn hosting_on(
     jobs: JobRunner,
     pool: Option<Pool>,
 ) -> Arc<Worlds> {
+    hosting_from(worlds(root, limits), root, limits, jobs, pool).await
+}
+
+/// `w` with a host listing rooms under `root/rooms`.
+async fn hosting_from(
+    mut w: Worlds,
+    root: &Path,
+    limits: Limits,
+    jobs: JobRunner,
+    pool: Option<Pool>,
+) -> Arc<Worlds> {
     let rooms = root.join("rooms");
     std::fs::create_dir_all(&rooms).unwrap();
     let (_, mut host) = crate::app(&crate::Source::Rooms(rooms), None, None, limits).await.unwrap();
     let (waker, folder, db) = (host.waker(), host.folder().unwrap(), host.db());
     tokio::spawn(async move { host.supervise().await });
-    let mut w = worlds(root, limits);
     w.jobs = jobs;
     w.pool = pool;
     w.importer = Some(waker);
@@ -953,9 +967,9 @@ async fn fills_go_to_a_pool_only_when_config_asks_for_workers() {
     let root = temp("pool-choice");
     let paths = || crate::sandbox::tests::layout(&root);
     assert_eq!(Limits::DESIGN.fill_pool_workers, 0);
-    assert!(open(&root.join("data"), paths(), Limits::DESIGN).unwrap().pool.is_none());
+    assert!(open(&root.join("data"), Some(paths()), Limits::DESIGN).unwrap().pool.is_none());
     let on = Limits { fill_pool_workers: 1, ..Limits::DESIGN };
-    assert!(open(&root.join("data"), paths(), on).unwrap().pool.is_some());
+    assert!(open(&root.join("data"), Some(paths()), on).unwrap().pool.is_some());
 }
 
 /// A finished generation's status tells its requester no timings (how long the fill job
@@ -2187,4 +2201,55 @@ async fn a_failure_between_the_manifest_and_the_version_leaves_the_name_usable()
     assert_eq!(json_of(r).await["manifest"], json!(hex(&log::blob_key(manifest))));
     let next = tidewell_with("crash-b", &|d| retoml(d, "1.0.0", "1.1.0"));
     assert_eq!(upload_package(&w, "me", &next).await.unwrap().status(), StatusCode::CREATED);
+}
+
+/// Doc 22 of the docs repo, section 2.5: with `--data-dir` and no Archipelago settings the world
+/// API starts; a package, a JSON player file and a generation give a room; an `.apworld` or a
+/// YAML file that is not JSON is answered 503 naming what to set. Fails without optional
+/// generation: the world API refuses to start.
+#[tokio::test]
+async fn package_worlds_run_without_archipelago_and_apworlds_reply_503() {
+    let root = temp("no-ap");
+    let api = crate::worlds_api(Some(&root.join("data")), None, Limits::DESIGN);
+    let w = in_tests(api.unwrap().unwrap(), Limits::DESIGN);
+    let w = hosting_from(w, &root, Limits::DESIGN, JobRunner::InProcess, None).await;
+    let (zip, player) = e2e::tidewell_package("no-ap", "Ann").unwrap();
+    let r = upload_package(&w, "me", &zip).await.unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let mut doc = player.clone();
+    doc["name"] = json!("Ann");
+    let r = put_yaml(
+        State(Arc::clone(&w)),
+        RawQuery(Some("name=ann.json".into())),
+        Bytes::from(doc.to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let y = json_of(r).await;
+    assert_eq!(y["players"], json!([{"name": "Ann", "game": player["game"]}]));
+    let ask = json!({"package": "tidewell_isle", "version": "1.0.0", "yamls": [y["id"]]});
+    let queued = create_world(State(Arc::clone(&w)), me(), Bytes::from(ask.to_string())).await;
+    let id = json_of(queued.unwrap()).await["id"].as_str().unwrap().to_owned();
+    let mut status = read_status(&w, &id).await.unwrap();
+    for _ in 0..600 {
+        status = read_status(&w, &id).await.unwrap();
+        if status["status"] != "queued" && status["status"] != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(status["status"], "done", "{status}");
+    for (kind, body) in [("apworld", &b"PK"[..]), ("yaml", b"name: Ann\ngame: x\n")] {
+        let q = RawQuery(Some(format!("name=a.{kind}")));
+        let body = Bytes::from_static(body);
+        let r = if kind == "apworld" {
+            put_apworld(State(Arc::clone(&w)), q, body).await
+        } else {
+            put_yaml(State(Arc::clone(&w)), q, body).await
+        };
+        let (code, why) = r.unwrap_err();
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{kind}: {why}");
+        assert!(why.contains("CONSTELLATION_AP_DIR"), "{why}");
+    }
 }
