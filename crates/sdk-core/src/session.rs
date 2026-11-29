@@ -181,6 +181,8 @@ pub struct Session {
     // Delivery.
     fresh: Vec<Item>,
     pending: Vec<Item>,
+    /// The sources of `fresh` and `pending`, for dedupe without a scan.
+    offered: BTreeSet<Source>,
     /// Given past the cap: in memory only, so this process still gives each once.
     unrecorded: BTreeSet<Source>,
     /// Given `item_seq`s above `H`, waiting for the gap below them to close.
@@ -273,6 +275,7 @@ impl Session {
             live_since: 0,
             fresh: Vec::new(),
             pending: Vec::new(),
+            offered: BTreeSet::new(),
             unrecorded: BTreeSet::new(),
             given_seqs: BTreeSet::new(),
             seq_of: BTreeMap::new(),
@@ -475,6 +478,7 @@ impl Session {
         // Their `item_seq`s belong to the old history; the replay offers them again.
         self.fresh.clear();
         self.pending.clear();
+        self.offered.clear();
         self.answered = BitSet::new(self.world.location_count());
         self.conn = Conn::Idle;
         Ok(())
@@ -792,9 +796,14 @@ impl Session {
         if self.given(source, g) {
             return self.mark_given(n);
         }
-        if self.fresh.iter().chain(&self.pending).any(|i| i.source == source) {
+        if self.offered.contains(&source) {
             return;
         }
+        if self.offered.len() + self.unrecorded.len() >= SAVE_GIVEN_MAX {
+            // Only a server minting endless uids gets here; memory stays bounded (doc 21 2.8).
+            return self.error(keys::FRAME_INVALID, Retry::Never);
+        }
+        self.offered.insert(source);
         self.fresh.push(Item {
             id: g.item,
             name,
@@ -842,6 +851,7 @@ impl Session {
     }
 
     fn record(&mut self, item: &Item) {
+        self.offered.remove(&item.source);
         if self.state.given.len() >= SAVE_GIVEN_MAX {
             // Given, but the save cannot hold it: a reload re-delivers it (doc 21 2.1).
             self.unrecorded.insert(item.source);

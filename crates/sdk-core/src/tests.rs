@@ -410,6 +410,28 @@ fn row_given_set_at_the_cap_plus_one_grant() {
     assert_eq!(r.offered, [1], "given once in this process");
 }
 
+#[test]
+fn a_server_minting_endless_uids_meets_a_memory_ceiling() {
+    // The save is full, so every given item is kept in memory only; past the cap the session
+    // stops accepting rather than growing without bound (doc 21 section 2.8).
+    let mut r = Rig::resume(&online_blob(gifts(SAVE_GIVEN_MAX), 0).encode());
+    r.connect(&welcome("ok"));
+    let n = SAVE_GIVEN_MAX as u64 + 1;
+    let all: Vec<u64> = (1..=n).collect();
+    for chunk in all.chunks(4000) {
+        let msg = Value::Array(chunk.iter().map(|i| grant_n(*i, 2)).collect()).to_string();
+        r.s.feed(Input::Message(msg));
+    }
+    for _ in 0..=all.len().div_ceil(rando_limits::CWP_FRAMES_PER_POLL_MAX) {
+        r.poll();
+    }
+    assert_eq!(r.offered.len(), SAVE_GIVEN_MAX, "every grant up to the ceiling is given");
+    assert_eq!(r.errors().last().map(String::as_str), Some(keys::FRAME_INVALID), "then refused");
+    r.offered.clear();
+    r.recv(&grants(1..=1));
+    assert!(r.offered.is_empty(), "what it gave it still remembers");
+}
+
 // ---- the golden `too_old` transcript ------------------------------------------------------
 
 const TOO_OLD: &str = include_str!("../../proto/golden/too-old.jsonl");
