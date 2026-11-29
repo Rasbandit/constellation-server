@@ -864,7 +864,7 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
             };
             let mut loc =
                 json!({"id": check_id.get(c.key.v.as_str()).copied().unwrap_or(0), "key": c.key.v});
-            if let Some(l) = &m.first.label {
+            if let Some(l) = m.label {
                 loc["label"] = json!(l.v);
             }
             for (field, it) in [("vanilla", m.vanilla), ("holds", m.holds)] {
@@ -1180,8 +1180,13 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
     item_rows.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
     locations.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
     regions.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
-    let mut opt_rows: Vec<Value> =
-        options.iter().map(|o| json!({"default": o.default, "key": o.key})).collect();
+    let mut opt_rows: Vec<Value> = options
+        .iter()
+        .map(|o| {
+            let (min, max) = crate::instance::bounds(&o.ty);
+            json!({"default": o.default, "key": o.key, "max": max, "min": min})
+        })
+        .collect();
     opt_rows.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
     let mut m = json!({
         "defs": defs, "game": game, "goal": goal?, "items": item_rows, "locations": locations,
@@ -1216,6 +1221,7 @@ struct Merged<'w> {
     holds: Option<&'w At<String>>,
     no_progression: Option<&'w crate::model::RuleAt>,
     placement: Option<&'w At<String>>,
+    label: Option<&'w At<String>>,
 }
 
 /// Every check by name, its declarations in several regions joined: a check reachable from
@@ -1234,17 +1240,19 @@ fn merge_checks<'w>(errs: &mut Errs, w: &'w World) -> HashMap<&'w str, Merged<'w
                 holds: None,
                 no_progression: None,
                 placement: None,
+                label: None,
             });
             if m.regions.iter().any(|q| q.key.v == r.key.v) {
                 continue;
             }
             m.regions.push(r);
-            let fields: [(&str, Option<Pos>); 5] = [
+            let fields: [(&str, Option<Pos>); 6] = [
                 ("when", c.when.as_ref().map(|x| x.pos)),
                 ("vanilla", c.vanilla.as_ref().map(|x| x.pos)),
                 ("holds", c.holds.as_ref().map(|x| x.pos)),
                 ("no_progression", c.no_progression.as_ref().map(|x| x.pos)),
                 ("placement", c.placement.as_ref().map(|x| x.pos)),
+                ("label", c.label.as_ref().map(|x| x.pos)),
             ];
             for (field, pos) in fields {
                 let Some(pos) = pos else { continue };
@@ -1265,6 +1273,7 @@ fn merge_checks<'w>(errs: &mut Errs, w: &'w World) -> HashMap<&'w str, Merged<'w
                     "vanilla" => m.vanilla = c.vanilla.as_ref(),
                     "holds" => m.holds = c.holds.as_ref(),
                     "no_progression" => m.no_progression = c.no_progression.as_ref(),
+                    "label" => m.label = c.label.as_ref(),
                     _ => m.placement = c.placement.as_ref(),
                 }
             }

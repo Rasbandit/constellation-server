@@ -44,10 +44,12 @@ impl SlotData {
         !self.top_level_options && self.constants.is_empty()
     }
 
-    /// One slot's `slot_data` on world `w` for `inst`: its options (the world's default where
-    /// the instance leaves one out, as the fill reads them), then the constants.
-    #[must_use]
-    pub fn of(&self, w: &World, inst: &Instance) -> Value {
+    /// One slot's `slot_data` on world `w` for `inst`: its options as the fill reads them
+    /// ([`World::option_value`]), then the constants.
+    ///
+    /// # Errors
+    /// An option value outside its bounds.
+    pub fn of(&self, w: &World, inst: &Instance) -> Result<Value, String> {
         let mut out = Map::new();
         if self.top_level_options {
             for k in 0..w.options() {
@@ -56,12 +58,11 @@ impl SlotData {
                 if key.starts_with("at.") {
                     continue;
                 }
-                let v = inst.options.get(key).copied().unwrap_or(i64::from(w.option_default(k)));
-                out.insert(key.to_owned(), v.into());
+                out.insert(key.to_owned(), w.option_value(k, &inst.options)?.into());
             }
         }
         out.extend(self.constants.clone());
-        Value::Object(out)
+        Ok(Value::Object(out))
     }
 }
 
@@ -107,7 +108,14 @@ pub fn read(m: &Value) -> Result<Compat, String> {
     {
         return Err(format!("option {o:?} cannot go at the top of slot_data: the name is taken"));
     }
+    let most = rando_limits::COMPAT_CONSTANTS_MAX_BYTES;
+    let bytes: usize = slot_data.constants.iter().map(|(k, v)| k.len() + v.to_string().len()).sum();
+    if bytes > most {
+        return Err(format!("compat constants take at most {most} bytes, names and values"));
+    }
     for (k, v) in &slot_data.constants {
+        clean("compat constant", &Value::from(k.as_str()))
+            .map_err(|e| format!("compat constant {k:?} is not a clean name: {e}"))?;
         if !(v.is_string() || v.is_i64() || v.is_u64() || v.is_boolean()) {
             return Err(format!("compat constant {k:?} is not a string, integer or boolean"));
         }
@@ -129,17 +137,26 @@ fn clean(what: &str, v: &Value) -> Result<String, String> {
     Ok(s.to_owned())
 }
 
-/// Key to label for the manifest's `kind` (`items` or `locations`); no label repeats.
+/// Key to label for the manifest's `kind` (`items` or `locations`). Every wire name (a label,
+/// or the key of a row without one) is unique within the kind: the one check of it.
 fn labels(m: &Value, kind: &str) -> Result<HashMap<String, String>, String> {
     let mut out = HashMap::new();
     let mut seen = std::collections::HashSet::new();
     for row in m[kind].as_array().into_iter().flatten() {
-        let (Some(key), Some(label)) = (row["key"].as_str(), row.get("label")) else { continue };
-        let label = clean(&format!("{kind}[{key:?}].label"), label)?;
-        if !seen.insert(label.clone()) {
-            return Err(format!("{kind}: label {label:?} repeats"));
+        let Some(key) = row["key"].as_str() else { continue };
+        let name = match row.get("label") {
+            Some(l) => {
+                let l = clean(&format!("{kind}[{key:?}].label"), l)?;
+                out.insert(key.to_owned(), l.clone());
+                l
+            }
+            None => key.to_owned(),
+        };
+        if !seen.insert(name.clone()) {
+            return Err(format!(
+                "{kind}: the name {name:?} repeats (labels and unlabelled keys share the wire)"
+            ));
         }
-        out.insert(key.to_owned(), label);
     }
     Ok(out)
 }

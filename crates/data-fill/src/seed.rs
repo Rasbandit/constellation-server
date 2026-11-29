@@ -350,7 +350,7 @@ fn assemble(
             minimum_client_version: Version { major: 0, minor: 0, build: 0 },
             group_members: Vec::new(),
             locations,
-            slot_data: slot_data.of(w, &p.instance),
+            slot_data: slot_data.of(w, &p.instance).map_err(|e| room::player(k, e))?,
             start_inventory,
             entrances: BTreeMap::new(),
         });
@@ -381,31 +381,22 @@ fn assemble(
 }
 
 /// The world's names and ids as the game's data package, each name its label where it has one
-/// ([`Compat`]); the checksum is the hash of both tables, so it changes with them.
+/// ([`Compat`], which also checks that no two share a name); the checksum is the hash of both
+/// tables, so it changes with them.
 ///
 /// # Errors
-/// A world too large, or two items (or two locations) that would share a name.
+/// A world too large.
 pub(crate) fn game_data(w: &World, c: &Compat) -> Result<GameData, String> {
     let name = |labels: &std::collections::HashMap<String, String>, key: &str| {
         labels.get(key).cloned().unwrap_or_else(|| key.to_owned())
     };
-    let table = |kind: &str, rows: Vec<(String, i64)>| {
-        let mut out = BTreeMap::new();
-        for (n, id) in rows {
-            if out.insert(n.clone(), id).is_some() {
-                return Err(format!("{kind}: two share the name {n:?} (a label and a key)"));
-            }
-        }
-        Ok(out)
-    };
-    let items = (0..u16::try_from(w.items()).map_err(|e| e.to_string())?)
+    let items: BTreeMap<String, i64> = (0..u16::try_from(w.items()).map_err(|e| e.to_string())?)
         .map(|i| (name(&c.items, w.item_key(i)), w.item_id(i)))
         .collect();
-    let items: BTreeMap<String, i64> = table("items", items)?;
-    let locations = (0..u32::try_from(w.locations()).map_err(|e| e.to_string())?)
+    let locations: BTreeMap<String, i64> = (0..u32::try_from(w.locations())
+        .map_err(|e| e.to_string())?)
         .map(|l| (name(&c.locations, w.loc_key(l)), w.loc_id(l)))
         .collect();
-    let locations: BTreeMap<String, i64> = table("locations", locations)?;
     let tables = serde_json::to_string(&json!({"items": items, "locations": locations}))
         .map_err(|e| e.to_string())?;
     let checksum = seed_bundle::bundle_hash(&tables)?.iter().map(|b| format!("{b:02x}")).collect();

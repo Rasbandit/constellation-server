@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use crate::shuffle::Decl;
 
 /// Layout version in the rules header.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// Number of time slices a region mask can carry (`x.time_slices@0`).
 pub const MAX_SLICES: u32 = 64;
 /// Header: version, flags, item, location, region, counter, def, site counts, start region.
@@ -21,7 +21,7 @@ pub const HEADER: usize = 18;
 pub const SUBSECTIONS: usize = 15;
 /// Directory indexes.
 pub mod sub {
-    /// Option defaults, `i32` each.
+    /// Per option its default, lowest and highest value, `i32` each.
     pub const OPTIONS: usize = 0;
     /// Roll slots: packed roll ids, then packed locations.
     pub const ROLLS: usize = 1;
@@ -471,8 +471,20 @@ pub(crate) fn compiled(m: &Value) -> R<Compiled> {
     for (k, o) in arr(&m["options"], "options")?.iter().enumerate() {
         let key = s(&o["key"], &format!("options[{k}].key"))?;
         let p = format!("options[{key:?}].default");
-        let d = int(&o["default"], &p)?;
-        defaults.push(i32::try_from(d).map_err(|_| format!("{p}: {d} does not fit 32 bits"))?);
+        let i32_at = |v: &Value, p: &str| {
+            int(v, p).and_then(|d| {
+                i32::try_from(d).map_err(|_| format!("{p}: {d} does not fit 32 bits"))
+            })
+        };
+        let n = |v: &Value, p: &str, or: i32| if v.is_null() { Ok(or) } else { i32_at(v, p) };
+        let d = i32_at(&o["default"], &p)?;
+        let q = |f: &str| format!("options[{key:?}].{f}");
+        // A manifest from before bounds were written takes any 32-bit value.
+        let (lo, hi) = (n(&o["min"], &q("min"), i32::MIN)?, n(&o["max"], &q("max"), i32::MAX)?);
+        if !(lo..=hi).contains(&d) {
+            return Err(format!("{p}: {d} is outside {lo} to {hi}"));
+        }
+        defaults.push([d, lo, hi]);
         options.push(key);
     }
     // A `none` shuffle's result is one more option per slot: the index of the thing there
@@ -482,7 +494,7 @@ pub(crate) fn compiled(m: &Value) -> R<Compiled> {
     }
     if let Some(d) = &shuffles {
         for key in d.option_keys() {
-            defaults.push(0);
+            defaults.push([0, 0, i32::MAX]);
             options.push(key);
         }
         // An option is one byte in a rule.
@@ -680,7 +692,7 @@ pub(crate) fn compiled(m: &Value) -> R<Compiled> {
     };
 
     let mut subs: Vec<Vec<u8>> = vec![Vec::new(); SUBSECTIONS];
-    subs[sub::OPTIONS] = defaults.iter().flat_map(|d| d.to_le_bytes()).collect();
+    subs[sub::OPTIONS] = defaults.iter().flatten().flat_map(|d| d.to_le_bytes()).collect();
     put_packed(&mut subs[sub::ROLLS], &c.slots.iter().map(|x| u32::from(x.0)).collect::<Vec<_>>());
     put_packed(&mut subs[sub::ROLLS], &c.slots.iter().map(|x| u32::from(x.1)).collect::<Vec<_>>());
     subs[sub::TIME] = time;

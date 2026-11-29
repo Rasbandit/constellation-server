@@ -354,6 +354,10 @@ pub const FILL_CAPACITY_ORDERS: u32 = 30;
 /// thing, a group, an exit key, a door).
 pub const MANIFEST_NAME_MAX_BYTES: usize = 128;
 
+/// Most bytes a manifest's `compat.constants` take, names plus values as JSON text: every
+/// slot's `slot_data` gets a copy, sent on each `Connected` (doc 22 of the docs repo).
+pub const COMPAT_CONSTANTS_MAX_BYTES: usize = 64 * 1024;
+
 /// Deepest a rule string may nest (parentheses, `not`, function arguments), as written: the
 /// provisional author cap of design doc 16 (question 2, a design value), well inside the
 /// engine's [`RULES_MAX_DEPTH`].

@@ -331,10 +331,39 @@ fn a_bad_compat_table_or_label_is_refused() {
         assert!(e.contains(needle), "want {needle:?} in {e}");
         assert!(data_fill::prepared::build(&m).is_err(), "{needle}");
     };
-    refused(&|m| m["items"][1]["label"] = json!("Lantern"), "label \"Lantern\" repeats");
+    refused(&|m| m["items"][1]["label"] = json!("Lantern"), "the name \"Lantern\" repeats");
+    // A label equal to another item's key is the same clash on the wire.
+    refused(&|m| m["items"][2]["label"] = json!("key_a"), "the name \"key_a\" repeats");
+    refused(&|m| m["compat"]["constants"][""] = json!(1), "compat constant \"\"");
+    refused(&|m| m["compat"]["constants"]["a\u{7}"] = json!(1), "compat constant");
+    let big = "x".repeat(rando_limits::COMPAT_CONSTANTS_MAX_BYTES);
+    refused(&|m| m["compat"]["constants"]["big"] = json!(big), "compat constants take at most");
     refused(&|m| m["compat"]["constants"]["hard"] = json!(1), "constant \"hard\"");
     refused(&|m| m["compat"]["constants"]["shuffles"] = json!(1), "constant \"shuffles\"");
     refused(&|m| m["compat"]["constants"]["x"] = json!([1]), "constant \"x\"");
     refused(&|m| m["compat"]["game"] = json!(" padded"), "compat.game");
     refused(&|m| m["compat"]["game"] = json!(""), "compat.game");
+}
+
+/// Option values are bounded by their declared kind once, where the fill reads them: a value
+/// outside the manifest's `min` and `max` is refused on both paths (it would otherwise reach
+/// `slot_data` as is), and so is a default outside them. Fails without the bounds check.
+#[test]
+fn an_option_value_outside_its_bounds_is_refused() {
+    let (mut m, mut p) = compat_fixture();
+    for o in m["options"].as_array_mut().unwrap() {
+        o["min"] = json!(0);
+        o["max"] = json!(1);
+    }
+    assert!(generate(&m, "s", &p, 7).is_ok(), "in bounds");
+    p[1].instance.options.insert("hard".into(), -7);
+    let e = generate(&m, "s", &p, 7).unwrap_err();
+    assert!(e.contains("hard") && e.contains("-7 is outside 0 to 1"), "{e}");
+    let (file, _) = data_fill::prepared::build(&m).unwrap();
+    let prepared = data_fill::prepared::Prepared::open(&file).unwrap();
+    let e = String::from(data_fill::seed::generate_on(&prepared, "s", &p, 7).unwrap_err());
+    assert!(e.contains("is outside 0 to 1"), "{e}");
+    m["options"][0]["default"] = json!(2);
+    let e = data_fill::prepared::build(&m).unwrap_err();
+    assert!(e.contains("default"), "{e}");
 }

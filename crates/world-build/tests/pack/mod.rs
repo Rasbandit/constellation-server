@@ -545,7 +545,11 @@ fn a_repeated_label_or_a_compat_constant_named_as_an_option_is_an_error() {
             "item k progression label \"Key\"\nitem j filler label \"Key\"",
         )
         .replace("check c\n", "check c\n  check d\n");
-    has(&format!("{TOML}{COMPAT}"), &twice, "label \"Key\" repeats");
+    has(&format!("{TOML}{COMPAT}"), &twice, "the name \"Key\" repeats");
+    let key_clash = twice
+        .replace("label \"Key\"\nitem j", "label \"j\"\nitem j")
+        .replace("filler label \"Key\"", "filler");
+    has(TOML, &key_clash, "the name \"j\" repeats");
     let opt = WORLD.replace("item k progression", "option hard: toggle = off\nitem k progression");
     has(&format!("{TOML}{COMPAT}hard = 1\n"), &opt, "compat constant \"hard\"");
     has(
@@ -555,4 +559,18 @@ fn a_repeated_label_or_a_compat_constant_named_as_an_option_is_an_error() {
     );
     has(&format!("{TOML}{COMPAT}list = [1]\n"), WORLD, "compat constant \"list\"");
     has(&format!("{TOML}[compat]\ngaem = \"x\"\n"), WORLD, "unknown key `compat.gaem`");
+}
+
+/// A label on any one declaration of a check in several regions is kept, and a second one is
+/// an error, as for every other modifier. Fails when only the first declaration's label is read.
+#[test]
+fn a_check_label_on_a_later_declaration_is_kept_and_a_second_is_an_error() {
+    let two = "world tide \"Tide\" version 3\nstart a\nitem k progression\nregion a {\n  check c\n  exit b\n}\nregion b {\n  check c also LABEL\n  check d\n}\ngoal reach(b)\n";
+    let w = two.replace("LABEL", "label \"Chest\"");
+    let b = ok(&mem(&[("rando.toml", TOML), ("src/tide.rando", &w)]));
+    let c = b.manifest["locations"].as_array().unwrap().iter().find(|r| r["key"] == "c").unwrap();
+    assert_eq!(c["label"], "Chest");
+    let both = w.replace("  check c\n  exit b", "  check c label \"Other\"\n  exit b");
+    let all = errors(&mem(&[("rando.toml", TOML), ("src/tide.rando", &both)])).join("\n");
+    assert!(all.contains("`label` of check `c` is also given in region `a`"), "{all}");
 }

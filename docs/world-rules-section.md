@@ -47,7 +47,7 @@ Item and location indexes are manifest order in this implementation, and the gam
 
 | # | Subsection | Layout |
 |---|---|---|
-| 1 | options | per option: default value `i32` (values come from the seed; the key is in names) |
+| 1 | options | per option: default, lowest and highest value, `i32` each (values come from the seed, refused outside the bounds; the key is in names; a manifest option row without `min`/`max` takes any `i32`). Section version 2 |
 | 2 | roll slots | packed roll ids, then packed location indexes, one pair per distinct roll read; the seed supplies one value per slot |
 | 3 | time | slices `u8` (1 to 64), `start_mask u64`, owned flag `u8`; when owned: `when` rule offset `u32` (options only, checked), `none_owned_mask u64`, half-day count `u8`, per half-day its slice mask `u64` and rule offset `u32` |
 | 4 | mask table | distinct `x.time_any` masks, `u64` each; rules refer to them by index |
