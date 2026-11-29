@@ -105,7 +105,8 @@ fn collect(
     let mut left = filled;
     let mut out = Vec::new();
     loop {
-        models.iter_mut().for_each(Reach::run);
+        // Each state reads only its own player's items: run apart, on every core.
+        crate::par::each_mut(models, Reach::run);
         let mut new: Vec<(u16, u32)> = Vec::new();
         left.retain(|&(p, l)| {
             let reached = models[usize::from(p)].reached(l);

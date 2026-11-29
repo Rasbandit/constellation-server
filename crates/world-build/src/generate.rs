@@ -391,6 +391,7 @@ pub fn explain(e: GenerateError, players: &[Player]) -> String {
         ),
         GenerateError::Unfinishable(m) => format!("the seed cannot be finished: {m}"),
         GenerateError::Fill(FillError::Instance(m)) | GenerateError::Message(m) => m,
+        GenerateError::Fill(e @ FillError::Unsound(_)) => e.into(),
         GenerateError::Fill(FillError::Unstaged(what)) => {
             format!("the engine did not stage the world's shuffles: {what}")
         }

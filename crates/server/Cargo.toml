@@ -63,7 +63,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 config = { path = "../config" }
 rando-limits = { path = "../rando-limits" }
 # Generation for a data-only manifest world, and its upload check (compile).
-data-fill = { path = "../data-fill" }
+data-fill = { path = "../data-fill", features = ["parallel"] }
 edge-compat = { path = "../edge-compat" }
 # The package upload inflates deflate entries itself (flate2 is already in the tree, MIT OR
 # Apache-2.0) and rebuilds a package's source with the build tool it ships.

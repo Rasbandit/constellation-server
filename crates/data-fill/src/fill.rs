@@ -128,6 +128,10 @@ pub enum FillError {
     /// The world declares shuffles that have not run for this seed: the caller has to stage
     /// it ([`crate::shuffle::stage`]). Not a fault of the instance.
     Unstaged(&'static str),
+    /// The final check of a filled room failed (`crate::spread`): items lost or duplicated, a
+    /// progression item where the placement rules refuse it, or a room whose worlds each
+    /// finish alone but not together. An engine fault, never the instance's: no seed is made.
+    Unsound(String),
     /// More items than locations, or the reverse.
     Count {
         /// Items to place.
@@ -147,6 +151,9 @@ impl From<FillError> for String {
                 "Stuck: player {}'s item {item:?} had no reachable location left after {attempts} attempts",
                 player + 1
             ),
+            FillError::Unsound(m) => {
+                format!("the filled room failed its final check, so no seed was made: {m}")
+            }
             e => format!("{e:?}"),
         }
     }
