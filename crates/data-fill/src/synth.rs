@@ -763,19 +763,19 @@ mod tests {
         assert_eq!(crate::check::fnv1a(out.as_bytes()), "036064f5ec95175d");
     }
 
-    /// A snapshot of the repaired rounds: a room of 22 chain worlds, where rounds are divided
+    /// A snapshot of the repaired rounds: a room of 17 chain worlds, where rounds are divided
     /// and items moved in place (issue 212), by the fill and by its cross-check. Update it in a
     /// commit that says so.
     #[test]
     fn the_repaired_rounds_of_a_room_of_chains_are_pinned() {
-        let c = room(&Shape::hostile(Hostile::Chain), 1, 22).unwrap();
+        let c = room(&Shape::hostile(Hostile::Chain), 1, 17).unwrap();
         for fresh in [false, true] {
             let f = once(&c, 1, fresh).unwrap();
             let counts = (f.attempts, f.rounds, f.divided, f.swaps);
             let hash = crate::check::placements_hash(&f.placed);
             assert_eq!(
                 (counts, hash.as_str()),
-                ((1, 139, 46, 8), "92838999e01ee2cb"),
+                ((1, 210, 12, 2), "d6aa7b729479c347"),
                 "fresh {fresh}"
             );
         }
@@ -985,17 +985,20 @@ mod tests {
         }
     }
 
-    /// Issue 212: rooms of worlds where one key hides everything behind it, at sizes the
-    /// rounds in drawn order were stuck on at every attempt (chain from 22 players, keys from
-    /// 16). In the order drawn, rounds divided where they do not fit and items moved in place,
+    /// Issue 212: rooms of worlds where one key hides everything behind it, on seeds the
+    /// rounds in drawn order were stuck on at every attempt (keys at 16 and 22 players; since
+    /// rounds hold at most `rando_limits::FILL_ROUND_MAX` items, chain at 22 is no longer
+    /// stuck). In the order drawn, rounds divided where they do not fit and items moved in place,
     /// they fill in one pass, sound, and the item chains stay at least as long as deepest first
     /// gives (counted in spheres). The rounds as they were are stuck on the same room and seed.
     #[test]
     fn rooms_of_chains_fill_in_one_pass_by_repair_where_drawn_order_was_stuck() {
-        for (how, players) in [(Hostile::Chain, 22), (Hostile::Keys, 16)] {
+        let rooms: [(Hostile, usize, &[u64]); 2] =
+            [(Hostile::Keys, 16, &[1, 2]), (Hostile::Keys, 22, &[2])];
+        for (how, players, seeds) in rooms {
             let c = room(&Shape::hostile(how), 1, players).unwrap();
             let seats = c.seats();
-            for seed in [1, 2] {
+            for &seed in seeds {
                 let at = format!("{how:?}, {players} players, seed {seed}");
                 let f = once(&c, seed, false).expect(&at);
                 assert_eq!(f.attempts, 1, "{at}");
@@ -1052,7 +1055,7 @@ mod tests {
     /// fills in one attempt within it, and the work counted is the same by the cross-check.
     #[test]
     fn repair_has_a_budget_of_work_and_a_stuck_attempt_goes_deepest_first() {
-        let c = room(&Shape::hostile(Hostile::Chain), 1, 22).unwrap();
+        let c = room(&Shape::hostile(Hostile::Chain), 1, 17).unwrap();
         let seats = c.seats();
         let rng = || SpecRng::from_u64(1);
         let fill_room_budget =
@@ -1071,7 +1074,7 @@ mod tests {
         // evaluations of this room's start solve (counted); deepest first needs no division
         // and no move.
         let f = fill_room_budget(&seats, &mut rng(), (2, 0), false).unwrap();
-        assert_eq!((f.attempts, f.swaps, f.divided, f.repair_evals), (2, 0, 0, 242));
+        assert_eq!((f.attempts, f.swaps, f.divided, f.repair_evals), (2, 0, 0, 187));
         sound(&c, &f, "deepest first");
         let budget = rando_limits::FILL_REPAIR_EVALS;
         let f = fill_room_budget(&seats, &mut rng(), (1, budget), false).unwrap();
