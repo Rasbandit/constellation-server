@@ -1,0 +1,12 @@
+settings for meridian_front
+player "Vex"
+
+campaign_order = one_of(tree, open)
+chapters = between(3, 4)
+# Begin with a scout buggy beside the rifle squad.
+start_with = { items = [scout_buggy] }
+
+# One seed in four is a straight run with no side operations.
+with 25% {
+  side_ops = off
+}

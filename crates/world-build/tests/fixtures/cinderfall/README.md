@@ -13,4 +13,6 @@ What it exercises:
 - **A check in two regions**: `flooded_shelf` is declared in `mire_flooded` and repeated in `mire_hall` with `also`, each with its own rule.
 - **Fixed placements** (`holds relic`), `no_progression`, small families (`for i in 1..4`), groups and `has_any`.
 
+Settings file: `adventurer.randoset`, an adventure player's file: `difficulty` drawn by `chance(...)`, `relics_needed` by `between(2, 4)`, a `when difficulty = casual` block that turns on the starting lantern, and a soft hand placement, `place lantern at [...] if_possible`, dropped when a casual seed already starts with it.
+
 The optional dungeon's rooms each have a `when`: at `off` the build removes them with their checks and exits, which a world with a shuffle needs (engine issue 211). `rando.lock` is what `rando build` writes; the test holds it fixed.

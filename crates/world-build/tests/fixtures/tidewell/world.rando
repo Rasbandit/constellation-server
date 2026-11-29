@@ -6,10 +6,10 @@ use regions/coast
 use regions/lighthouse
 start dock
 
-option tricky_climbs: toggle = off
-option pearls_needed: range 1..3 = 2
-option market_stalls: toggle = on
-option start_gift: choice(none, lamp) = none
+option tricky_climbs: toggle = off "Tricky climbs in logic"
+option pearls_needed: range 1..3 = 2 "Pearls needed to win"
+option market_stalls: toggle = on "Market stalls are checks"
+option start_gift: choice(none, lamp) = none "Starting gift"
 
 start_item lamp when opt.start_gift == lamp
 def can_climb = has(crowbar) or opt.tricky_climbs

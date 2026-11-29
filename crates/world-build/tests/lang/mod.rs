@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use world_build::front::{Dir, Mem, Options, format_text, write_generated};
 use world_build::{Built, Severity, build, build_model};
 
+use super::support::{rando, text};
+
 pub(crate) fn example() -> Dir {
     Dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tidewell"))
 }
@@ -887,12 +889,10 @@ fn a_build_without_a_lock_warns_and_names_the_file_to_commit() {
     )
     .unwrap();
     let run = || {
-        let o = std::process::Command::new(env!("CARGO_BIN_EXE_rando"))
-            .args(["build", root.to_str().unwrap(), "-o", root.join("m.json").to_str().unwrap()])
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-        String::from_utf8_lossy(&o.stderr).into_owned()
+        let o =
+            rando(&["build", root.to_str().unwrap(), "-o", root.join("m.json").to_str().unwrap()]);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        text(&o.stderr)
     };
     let first = run();
     assert!(root.join("rando.lock").is_file());
@@ -916,17 +916,12 @@ fn a_failed_build_writes_no_ledger() {
         "world t\nstart a\nitem k progression\nregion a {\n  check c\n}\ngoal reach(a)\n",
     )
     .unwrap();
-    let run = |out: &str| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_rando"))
-            .args(["build", root.to_str().unwrap(), "--publish", "-o", out])
-            .output()
-            .unwrap()
-    };
+    let run = |out: &str| rando(&["build", root.to_str().unwrap(), "--publish", "-o", out]);
     let bad = run(root.join("missing/m.json").to_str().unwrap());
     assert!(!bad.status.success());
     assert!(!root.join("rando.lock").exists(), "the ledger was written by a failed build");
     let good = run(root.join("m.json").to_str().unwrap());
-    assert!(good.status.success(), "{}", String::from_utf8_lossy(&good.stderr));
+    assert!(good.status.success(), "{}", text(&good.stderr));
     assert!(
         std::fs::read_to_string(root.join("rando.lock")).unwrap().contains("\"published\":true")
     );
@@ -1043,15 +1038,12 @@ fn a_link_out_of_the_world_folder_is_refused() {
     std::fs::remove_file(root.join("w/data/t.csv")).unwrap();
     std::fs::write(root.join("w/data/t.csv"), "key\nx\n").unwrap();
     std::os::unix::fs::symlink(root.join("outside.json"), root.join("w/rando.lock")).unwrap();
-    let run = std::process::Command::new(env!("CARGO_BIN_EXE_rando"))
-        .args([
-            "build",
-            root.join("w").to_str().unwrap(),
-            "-o",
-            root.join("w/out.json").to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
+    let run = rando(&[
+        "build",
+        root.join("w").to_str().unwrap(),
+        "-o",
+        root.join("w/out.json").to_str().unwrap(),
+    ]);
     assert!(!run.status.success(), "{run:?}");
     assert!(!root.join("outside.json").exists(), "wrote through the ledger link");
     std::fs::remove_dir_all(&root).unwrap();

@@ -4,43 +4,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
 use world_build::build;
 use world_build::front::{Dir, Options};
 use world_build::generate::{Generator, spoiler_text};
 
+use super::support::{Temp, rando, text};
+
 fn example() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tidewell")
-}
-
-fn rando(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rando")).args(args).output().unwrap()
-}
-
-fn text(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
-}
-
-/// A fresh folder of the system's temp folder for one test, removed on drop.
-struct Temp(PathBuf);
-
-impl Temp {
-    fn new(name: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("rando-{name}-{}", std::process::id()));
-        drop(std::fs::remove_dir_all(&p));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-    fn s(&self, rel: &str) -> String {
-        self.0.join(rel).to_str().unwrap().to_owned()
-    }
-}
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        drop(std::fs::remove_dir_all(&self.0));
-    }
 }
 
 /// Every file of `dir` by name, with its bytes.

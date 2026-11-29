@@ -1,0 +1,6 @@
+preset relaxed for tidewell_isle
+
+# A gentle first seed: no climbing tricks, one pearl, and the lamp from the start.
+tricky_climbs = off
+pearls_needed = 1
+start_gift = lamp

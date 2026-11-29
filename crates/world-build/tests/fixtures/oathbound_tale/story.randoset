@@ -1,0 +1,17 @@
+settings for oathbound_tale
+player "Ana"
+
+shop_slots = 5
+safe_shops = off
+party_needed = between(2, 4, high)
+no_important_at = [elder_request, fishwife_errand]
+
+# A full party is a long road: let the elder's errand hold something worth it.
+when party_needed = 4 {
+  no_important_at -= [elder_request]
+}
+
+# The sword waits in the first inn chest, as at the start of a story.
+place iron_sword at millbrook_inn_chest
+# Two extra revival tonics on the shelves, on top of the usual three.
+place revival_tonic x 2 at [millbrook_shop_1, saltmere_shop_1, cragholm_shop_1] copy

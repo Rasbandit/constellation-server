@@ -5,6 +5,7 @@ use world_build::front::{Mem, Options};
 use world_build::{Built, Severity, build};
 
 use super::lang::{errors, mem, ok};
+use super::support::{rando_in, text};
 
 const WORLD: &str = "world tide \"Tide\" version 3\nstart a\nitem k progression\nregion a {\n  check c\n}\ngoal reach(a)\n";
 
@@ -91,25 +92,17 @@ fn temp_world(tag: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     root
 }
 
-fn rando(cwd: &std::path::Path, args: &[&str]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_rando"))
-        .current_dir(cwd)
-        .args(args)
-        .output()
-        .unwrap()
-}
-
 /// With no folder given, `rando` walks up to the nearest `rando.toml`, as Cargo does; a folder
 /// with only `world.rando` still builds, with a warning that shows a minimal `rando.toml`.
 #[test]
 fn rando_finds_the_world_by_walking_up_and_a_folder_without_rando_toml_warns() {
     let root = temp_world("walk", &[("rando.toml", TOML), ("src/tide.rando", WORLD)]);
-    let run = rando(&root.join("src"), &["check"]);
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let run = rando_in(&root.join("src"), &["check"]);
+    assert!(run.status.success(), "{}", text(&run.stderr));
     std::fs::remove_dir_all(&root).unwrap();
     let old = temp_world("old", &[("world.rando", WORLD)]);
-    let run = rando(&old, &["check", "."]);
-    let err = String::from_utf8_lossy(&run.stderr);
+    let run = rando_in(&old, &["check", "."]);
+    let err = text(&run.stderr);
     assert!(run.status.success(), "{err}");
     assert!(err.contains("warning: ./rando.toml is missing"), "{err}");
     assert!(err.contains("name = \"tide\"\nversion = \"3.0.0\""), "{err}");
@@ -276,22 +269,22 @@ fn pack_refuses_missing_fields_bad_assets_and_oversized_files() {
 #[test]
 fn rando_pack_writes_the_package_and_the_published_lock() {
     let root = packable("cli");
-    let run = rando(&root, &["pack"]);
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let run = rando_in(&root, &["pack"]);
+    assert!(run.status.success(), "{}", text(&run.stderr));
     assert!(root.join("tide-1.2.0.randopack").is_file());
     assert!(
         std::fs::read_to_string(root.join("rando.lock")).unwrap().contains("\"published\":true")
     );
     let out = root.join("out/x.randopack");
     std::fs::create_dir_all(root.join("out")).unwrap();
-    let run = rando(&root, &["pack", ".", "-o", out.to_str().unwrap(), "--no-source"]);
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let run = rando_in(&root, &["pack", ".", "-o", out.to_str().unwrap(), "--no-source"]);
+    assert!(run.status.success(), "{}", text(&run.stderr));
     assert!(entries(&std::fs::read(&out).unwrap()).keys().all(|k| !k.starts_with("source/")));
     std::fs::remove_dir_all(&root).unwrap();
     let old = temp_world("cli-old", &[("world.rando", WORLD)]);
-    let run = rando(&old, &["pack"]);
+    let run = rando_in(&old, &["pack"]);
     assert!(!run.status.success());
-    assert!(String::from_utf8_lossy(&run.stderr).contains("rando pack requires a rando.toml"));
+    assert!(text(&run.stderr).contains("rando pack requires a rando.toml"));
     assert!(!old.join("rando.lock").exists(), "a refused pack wrote the lock");
     std::fs::remove_dir_all(&old).unwrap();
 }
@@ -420,8 +413,8 @@ fn rando_toml_caps_are_limits_and_a_repeated_asset_is_refused() {
 #[test]
 fn the_package_lands_beside_rando_toml() {
     let root = packable("where");
-    let run = rando(&root.join("src"), &["pack"]);
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let run = rando_in(&root.join("src"), &["pack"]);
+    assert!(run.status.success(), "{}", text(&run.stderr));
     assert!(root.join("tide-1.2.0.randopack").is_file());
     assert!(!root.join("src/tide-1.2.0.randopack").exists());
     std::fs::remove_dir_all(&root).unwrap();

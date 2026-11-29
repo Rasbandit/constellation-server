@@ -1,6 +1,7 @@
 //! The fixture worlds end to end (a module of `build.rs`). Every folder in `tests/fixtures`
-//! builds with no warnings, keeps the ids in its committed ledger, is in canonical layout, and
-//! fills beatable for seeds 1 to 50 at 1 and 4 players: a new folder is covered by being there.
+//! builds with no warnings, keeps the ids in its committed ledger, is in canonical layout, has
+//! settings files (`.randoset`) that pass `rando check`, and fills beatable for seeds 1 to 50 at
+//! 1 and 4 players: a new folder is covered by being there.
 //! Beside that, the trial worlds of doc 18 (section 8, question 9), `cinderfall` (an adventure
 //! with keys, progressive items, options that reshape rules and a shuffle of interiors) and
 //! `neon_cadence` (a catalog game: a generated base, a hand overlay, families and weighted
@@ -12,6 +13,8 @@ use std::path::{Path, PathBuf};
 use data_fill::seed::{Player, generate};
 use world_build::front::{Dir, Files, Mem, Options, format_text, write_generated};
 use world_build::{Built, build};
+
+use super::support::{Temp, rando, text};
 
 fn root(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
@@ -104,13 +107,69 @@ fn opts(pairs: &[(&str, i64)]) -> HashMap<String, i64> {
     pairs.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect()
 }
 
-/// Every `.rando` file of a fixture is already in the layout `fmt` writes.
+/// Every `.rando` and `.randoset` file of a fixture is already in the layout `fmt` writes.
 fn canonical(name: &str) {
     for (path, text) in read_all(&root(name)) {
         if path.ends_with(".rando") {
             assert_eq!(format_text(&text, &path).unwrap(), text, "{name}/{path}");
+        } else if path.ends_with(".randoset") {
+            let l = rando_limits::Limits::DESIGN;
+            let formatted = rando_settings::fmt::format_text(&text, &path, &l)
+                .unwrap_or_else(|e| panic!("{name}/{path}: {e:?}"));
+            assert_eq!(formatted, text, "{name}/{path}");
         }
     }
+}
+
+/// Seeds each player settings file is generated for.
+const SETTINGS_SEEDS: u64 = 3;
+
+/// `file` passes `rando check` against the world at `world`, as the editor runs it, and a
+/// player file (not a preset) also makes seeds 1 to [`SETTINGS_SEEDS`] with `generate`, which
+/// refuses some forms `check` takes (`early_places`, `connect`, `pin`). The error says which.
+fn settings_ok(world: &Path, file: &Path, player: bool) -> Result<(), String> {
+    let (w, f) = (world.to_str().unwrap(), file.to_str().unwrap());
+    let o = rando(&["check", f, "--world", w]);
+    if !o.status.success() {
+        return Err(format!("check: {}", text(&o.stderr)));
+    }
+    if player {
+        let out =
+            Temp::new(&format!("settings-gen-{}", file.file_stem().unwrap().to_string_lossy()));
+        for seed in 1..=SETTINGS_SEEDS {
+            let seed = seed.to_string();
+            let o = rando(&["generate", w, "--settings", f, "--seed", &seed, "-o", &out.s("")]);
+            if !o.status.success() {
+                return Err(format!("generate --seed {seed}: {}", text(&o.stderr)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every settings file of a fixture (player files and `presets/`) passes [`settings_ok`].
+/// Every example shows at least one.
+fn settings_check(name: &str) {
+    let files: Vec<String> =
+        read_all(&root(name)).into_keys().filter(|p| p.ends_with(".randoset")).collect();
+    assert!(!files.is_empty(), "{name} has no .randoset example");
+    for path in files {
+        let player = !path.starts_with("presets/");
+        settings_ok(&root(name), &root(name).join(&path), player)
+            .unwrap_or_else(|e| panic!("{name}/{path}: {e}"));
+    }
+}
+
+/// A file `check` takes and `generate` refuses fails [`settings_ok`], naming what is refused.
+#[test]
+fn a_settings_file_that_generate_refuses_fails_the_fixture_check() {
+    let t = Temp::new("settings-early");
+    let f = t.write(
+        "early.randoset",
+        "settings for bramble_isles\n\nplace glide_cape at early_places\n",
+    );
+    let e = settings_ok(&root("bramble_isles"), Path::new(&f), true).unwrap_err();
+    assert!(e.starts_with("generate --seed 1") && e.contains("early_places"), "{e}");
 }
 
 #[test]
@@ -126,6 +185,7 @@ fn every_fixture_world_builds_clean_in_canonical_layout_and_fills_beatable() {
             .unwrap_or_else(|e| panic!("{name}/rando.lock: {e}"));
         assert_eq!(b.ledger.as_deref(), Some(committed.as_str()), "{name}");
         canonical(&name);
+        settings_check(&name);
         fills(&b, &HashMap::new(), 50);
     }
 }

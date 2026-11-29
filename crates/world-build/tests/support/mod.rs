@@ -3,11 +3,57 @@
 //! value gets the next line, so a test can find where any value "was written".
 
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 use world_build::model::{
     At, Check, Def, Exit, Grant, Item, Lit, Members, Opt, Pos, Region, Row, Rule, RuleAt, Shuffle,
     Thing, Verb, World,
 };
+
+/// Runs the `rando` binary this crate builds.
+pub fn rando(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rando")).args(args).output().unwrap()
+}
+
+/// Runs the `rando` binary in folder `cwd`.
+pub fn rando_in(cwd: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rando")).current_dir(cwd).args(args).output().unwrap()
+}
+
+/// A fresh folder of the system's temp folder for one test, removed on drop.
+pub struct Temp(pub PathBuf);
+
+impl Temp {
+    pub fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("rando-{name}-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&p));
+        std::fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+    /// The path of `rel` inside the folder, as text.
+    pub fn s(&self, rel: &str) -> String {
+        self.0.join(rel).to_str().unwrap().to_owned()
+    }
+    /// Writes `t` to `rel` inside the folder and returns its path.
+    pub fn write(&self, rel: &str, t: &str) -> String {
+        let p = self.0.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, t).unwrap();
+        p.to_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir_all(&self.0));
+    }
+}
+
+/// A command's output as text.
+pub fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
 
 /// Hands out places, one line each.
 #[derive(Default)]

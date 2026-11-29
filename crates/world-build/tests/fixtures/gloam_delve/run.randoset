@@ -1,0 +1,15 @@
+settings for gloam_delve
+player "Sol"
+
+# A short dive: 10 to 30 depths, leaning shallow.
+depths = between(10, 30, low)
+hardships = any
+wins_needed = 3
+
+# Every hardship mark on: one win is enough.
+when hardships = 4 {
+  wins_needed = 1
+}
+
+# No progression on the wins of one or two of the delvers I find hardest.
+no_important_at = some_of(1 to 2, win_with_alchemist, win_with_gambler, win_with_sentry)

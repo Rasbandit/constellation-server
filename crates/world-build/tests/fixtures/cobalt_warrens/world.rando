@@ -15,11 +15,11 @@ start landing_pad
 
 # How much the logic trusts the player's movement skill. `basic` and `advanced` count known
 # tricks (a dash off a wall, a climb without the gloves) as ways through.
-option tricks: choice(none, basic, advanced) = none
+option tricks: choice(none, basic, advanced) = none "Movement tricks in logic"
 # How many of the two bosses must be beaten before the reactor door takes the keycard.
-option bosses_needed: range 0..2 = 2
+option bosses_needed: range 0..2 = 2 "Bosses before the reactor"
 # Start with the thruster, for shorter seeds.
-option start_thruster: toggle = off
+option start_thruster: toggle = off "Start with the thruster"
 
 start_item thruster when opt.start_thruster
 

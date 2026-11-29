@@ -9,8 +9,8 @@ use worlds
 start hub_meadow
 
 # Lucky marbles the summit door wants.
-option marbles_for_summit: range 15..30 = 25
+option marbles_for_summit: range 15..30 = 25 "Lucky marbles for the summit"
 # Seed pods per world that are checks. Every world has eight; the rest stay where they are.
-option pods_per_world: range 2..8 = 6
+option pods_per_world: range 2..8 = 6 "Seed pods per world"
 
 goal summit_reached

@@ -14,8 +14,12 @@ Conventions it shows:
 - **A pool that is mostly filler.** 5 to 18 progression items in the pool (the 4 delvers to find, and 1 to 14 shards by the options), and the rest coins, tonics, trinkets and a jinx.
 - **A goal over several characters**: each delver's win fires `run_won`, and the goal is `counter(run_won) >= opt.wins_needed`.
 
+Settings file: `run.randoset`, a roguelike run: `depths = between(10, 30, low)` (leaning shallow), `hardships = any`, a `when hardships = 4` block that lowers the wins needed, and `no_important_at = some_of(1 to 2, ...)`, a random subset of the delvers' win checks.
+
 Invented: the world, the delvers, the shards, and every number.
 
 What the language cannot express yet (listed on server issue 226):
 
 - **A warning for a check no inventory can reach.** A draft of this world asked for more shards than there were copies. `check` and `generate --check-seeds` both passed: the fill only needs the goal, so those checks got filler. Nothing flags a check that can never be reached.
+
+What its settings file cannot do yet: a `set` option of the world's own (doc 18 section 2.14; this version reads only `toggle`, `choice` and `range`, and refuses `set` and `counts`). A roguelike would let the player pick which delvers start unlocked (`some_of(2, lamplighter, ropewright, ...)`), but the world cannot declare one, so the file uses `some_of` on the common `no_important_at` list instead.

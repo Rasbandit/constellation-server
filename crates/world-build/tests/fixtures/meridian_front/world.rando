@@ -11,12 +11,12 @@ use war_room
 start war_room
 
 # How long the campaign is: the chapters past this one are left out, missions and all.
-option chapters: range 2..4 = 4
+option chapters: range 2..4 = 4 "Chapters to win"
 # Side operations are optional missions off the main line.
-option side_ops: toggle = on
+option side_ops: toggle = on "Include side operations"
 # `tree` keeps the mission tree; `open` lets any mission of a planet you can reach be
 # played in any order.
-option campaign_order: choice(tree, open) = tree
+option campaign_order: choice(tree, open) = tree "Campaign order"
 
 # The first planet's coordinates and the rifle squads are there from the start.
 start_item halvar_coordinates
