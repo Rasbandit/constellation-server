@@ -20,22 +20,48 @@ use spec_rng::SpecRng;
 
 /// What the host feeds the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Each names the connection it is about, the `conn` of the [`Output::Connect`] that asked for
+/// it. One about an older connection is from a socket already given up on, and is ignored: a
+/// late close report or message from it never touches the new one.
 pub enum Input {
-    /// The connection asked for by [`Output::Connect`] is open.
-    Opened,
-    /// One text message from the server.
-    Message(String),
-    /// The connection closed or failed.
-    Closed,
+    /// That connection is open.
+    Opened {
+        /// The connection.
+        conn: u64,
+    },
+    /// One text message from the server on that connection.
+    Message {
+        /// The connection.
+        conn: u64,
+        /// The message.
+        text: String,
+    },
+    /// That connection closed or failed.
+    Closed {
+        /// The connection.
+        conn: u64,
+    },
+}
+
+impl Input {
+    const fn conn(&self) -> u64 {
+        match self {
+            Self::Opened { conn } | Self::Message { conn, .. } | Self::Closed { conn } => *conn,
+        }
+    }
 }
 
 /// What the session asks of the host.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Output {
     /// Open a connection to this host (empty for a room of one), then feed [`Input::Opened`].
+    /// Every [`Input`] about it carries `conn`.
     Connect {
         /// The host.
         host: String,
+        /// This connection's id, rising with each `Connect`.
+        conn: u64,
     },
     /// Send this text message.
     Send(String),
@@ -165,6 +191,8 @@ pub struct Session {
     state: Blob,
     status: Status,
     conn: Conn,
+    /// The `conn` of the last `Connect`: inputs about any other are stale.
+    conn_id: u64,
     attempt: u32,
     rng: SpecRng,
     now: u64,
@@ -260,6 +288,7 @@ impl Session {
             state,
             status: Status::Connecting,
             conn: Conn::Idle,
+            conn_id: 0,
             attempt: 0,
             rng: SpecRng::from_u64(jitter_seed),
             now: 0,
@@ -520,7 +549,8 @@ impl Session {
                 Mode::Online { host, .. } => host.clone(),
                 Mode::Local(_) => String::new(),
             };
-            self.out.push(Output::Connect { host });
+            self.conn_id += 1;
+            self.out.push(Output::Connect { host, conn: self.conn_id });
             self.conn = Conn::Requested;
             self.set_status(Status::Connecting);
         }
@@ -555,14 +585,16 @@ impl Session {
             }
             match self.inbox.pop_front() {
                 None => return,
-                Some(Input::Opened) if self.conn == Conn::Requested => self.hello(),
-                Some(Input::Opened) => {}
-                Some(Input::Closed) => self.closed(),
-                Some(Input::Message(text)) if text.len() > CWP_FRAME_MAX_BYTES => {
+                // About a socket the session already gave up on.
+                Some(i) if i.conn() != self.conn_id => {}
+                Some(Input::Opened { .. }) if self.conn == Conn::Requested => self.hello(),
+                Some(Input::Opened { .. }) => {}
+                Some(Input::Closed { .. }) => self.closed(),
+                Some(Input::Message { text, .. }) if text.len() > CWP_FRAME_MAX_BYTES => {
                     self.error(keys::FRAME_INVALID, Retry::Never);
                 }
                 // A client ignores frames it cannot read (doc 01 D1.10 rule 1).
-                Some(Input::Message(text)) => {
+                Some(Input::Message { text, .. }) => {
                     self.frames.extend(decode_server(&text).into_iter().filter_map(Result::ok));
                 }
             }

@@ -65,6 +65,8 @@ struct Rig {
     sent: VecDeque<ClientFrame>,
     events: Vec<Event>,
     io: Vec<Output>,
+    /// The `conn` of the last `Connect`: what the host's inputs carry.
+    conn: u64,
 }
 
 impl Rig {
@@ -76,6 +78,7 @@ impl Rig {
             sent: VecDeque::new(),
             events: Vec::new(),
             io: Vec::new(),
+            conn: 0,
         }
     }
     fn online() -> Self {
@@ -96,22 +99,37 @@ impl Rig {
             match o {
                 Output::Send(t) => self.sent.push_back(serde_json::from_str(&t).unwrap()),
                 Output::Event(e) => self.events.push(e),
-                o => self.io.push(o),
+                o => {
+                    if let Output::Connect { conn, .. } = o {
+                        self.conn = conn;
+                    }
+                    self.io.push(o);
+                }
             }
         }
     }
     fn poll(&mut self) {
         self.poll_with(|_| Give::Done);
     }
+    /// The host's inputs, about the connection last asked for.
+    fn message(&mut self, text: impl Into<String>) {
+        self.s.feed(Input::Message { conn: self.conn, text: text.into() });
+    }
+    fn opened(&mut self) {
+        self.s.feed(Input::Opened { conn: self.conn });
+    }
+    fn closed(&mut self) {
+        self.s.feed(Input::Closed { conn: self.conn });
+    }
     fn recv(&mut self, msg: &str) {
-        self.s.feed(Input::Message(msg.into()));
+        self.message(msg);
         self.poll();
     }
     /// Connect and resume; returns the `hello` sent.
     fn connect(&mut self, welcome: &str) -> ClientFrame {
         self.poll();
         assert!(matches!(self.io.pop(), Some(Output::Connect { .. })), "asks to connect");
-        self.s.feed(Input::Opened);
+        self.opened();
         self.poll();
         let at = self.sent.iter().rposition(|f| matches!(f, ClientFrame::Hello(_)));
         let hello = self.sent.remove(at.expect("a hello is sent")).unwrap();
@@ -119,7 +137,7 @@ impl Rig {
         hello
     }
     fn drop_link(&mut self) {
-        self.s.feed(Input::Closed);
+        self.closed();
         self.poll();
         self.now += 60_001; // past any first backoff
     }
@@ -184,7 +202,7 @@ fn played(n: u64) -> (Rig, Vec<u8>) {
 #[test]
 fn row_item_received_before_give() {
     let (mut r, base) = played(0);
-    r.s.feed(Input::Message(grants(1..=1))); // received, never polled: the crash comes first
+    r.message(grants(1..=1)); // received, never polled: the crash comes first
     drop(r);
     let mut r = Rig::resume(&base);
     r.connect(&welcome("ok"));
@@ -239,7 +257,7 @@ fn row_saved_before_the_ack_reached_the_server() {
 fn row_later_on_5_done_on_6_and_7() {
     let mut r = Rig::online();
     r.connect(&welcome("ok"));
-    r.s.feed(Input::Message(grants(1..=7)));
+    r.message(grants(1..=7));
     r.poll_with(|i| if i.item_seq == ItemSeq(5) { Give::Later } else { Give::Done });
     let blob = r.save();
     assert_eq!(r.s.state().h, ItemSeq(4));
@@ -436,7 +454,7 @@ fn a_server_minting_endless_uids_meets_a_memory_ceiling() {
     let all: Vec<u64> = (1..=n).collect();
     for chunk in all.chunks(4000) {
         let msg = Value::Array(chunk.iter().map(|i| grant_n(*i, 2)).collect()).to_string();
-        r.s.feed(Input::Message(msg));
+        r.message(msg);
     }
     for _ in 0..=all.len().div_ceil(rando_limits::CWP_FRAMES_PER_POLL_MAX) {
         r.poll();
@@ -468,7 +486,7 @@ fn golden_too_old() {
             match frame["op"].as_str() {
                 Some("hello") => {
                     r.poll();
-                    r.s.feed(Input::Opened);
+                    r.opened();
                     r.poll();
                 }
                 Some("ack") => {
@@ -785,7 +803,7 @@ fn frame_checks() {
         "other slots' and unknown frames ignored"
     );
     let many = Value::Array((1..=300).map(|n| grant_n(n, 2)).collect()).to_string();
-    r.s.feed(Input::Message(many));
+    r.message(many);
     r.poll();
     assert_eq!(r.offered.len(), rando_limits::CWP_FRAMES_PER_POLL_MAX, "per-poll frame cap");
     r.poll();
@@ -847,7 +865,7 @@ fn a_never_retry_error_closes_and_cleans_its_key() {
         json!({"op":"error","code":2012,"key":"auth.token\u{202e}_revoked\u{7}","retry":"never"});
     r.recv(&revoked.to_string());
     assert_eq!(r.s.status(), &Status::Closed { key: "auth.token_revoked".into() });
-    r.s.feed(Input::Closed);
+    r.closed();
     r.now += 600_000;
     r.poll();
     assert!(!r.io.iter().any(|o| matches!(o, Output::Connect { .. })), "never reconnects");
@@ -860,7 +878,7 @@ fn backoff_waits(seed: u64) -> Vec<u64> {
     r.connect(&welcome("ok"));
     let mut waits = Vec::new();
     for attempt in 1..=8_u32 {
-        r.s.feed(Input::Closed);
+        r.closed();
         r.poll();
         assert_eq!(r.s.status(), &Status::Offline { attempt });
         let ceiling = (1000_u64 << (attempt - 1)).min(60_000);
@@ -873,7 +891,7 @@ fn backoff_waits(seed: u64) -> Vec<u64> {
         }
         assert!(matches!(r.io.as_slice(), [Output::Connect { .. }]));
         waits.push(r.now - start);
-        r.s.feed(Input::Opened);
+        r.opened();
         r.poll();
     }
     waits
@@ -900,7 +918,7 @@ fn a_heartbeat_timeout_counts_once_and_a_healthy_link_resets_the_backoff() {
     r.poll();
     assert!(r.io.contains(&Output::Close), "a silent server is dropped");
     assert_eq!(r.s.status(), &Status::Offline { attempt: 1 });
-    r.s.feed(Input::Closed); // the host reports the close the session asked for
+    r.closed(); // the host reports the close the session asked for
     r.poll();
     assert_eq!(r.s.status(), &Status::Offline { attempt: 1 }, "one failure, counted once");
     r.now += 60_001;
@@ -914,15 +932,45 @@ fn a_heartbeat_timeout_counts_once_and_a_healthy_link_resets_the_backoff() {
     assert_eq!(r.s.status(), &Status::Offline { attempt: 1 }, "a healthy link starts over");
 }
 
+#[test]
+fn a_late_close_report_for_the_old_socket_never_hits_the_new_one() {
+    // Jitter seed 44 gives a first wait under 16 ms: the session asks for the new connection
+    // before the host reports that the old one, which the session closed, is gone.
+    let blob = online_blob(BTreeSet::new(), 0).encode();
+    let mut r = Rig::new(Session::resume(world(), &blob, 44).unwrap());
+    r.connect(&welcome("ok"));
+    r.now += 75_001; // heartbeat timeout: the session closes the socket
+    r.poll();
+    assert!(r.io.contains(&Output::Close));
+    r.io.clear();
+    r.now += 16;
+    r.closed(); // the old socket's close, reported a frame later
+    r.poll();
+    assert!(
+        matches!(r.io.as_slice(), [Output::Connect { .. }]),
+        "the short wait is over: {:?}",
+        r.io
+    );
+    assert_eq!(r.s.status(), &Status::Connecting, "the old socket's close is no new failure");
+    r.opened();
+    r.poll();
+    assert!(r.sent.iter().any(|f| matches!(f, ClientFrame::Hello(_))), "the new socket is used");
+    r.s.feed(Input::Message { conn: r.conn - 1, text: welcome("ok") });
+    r.poll();
+    assert_eq!(r.s.status(), &Status::Connecting, "a frame from the old socket is ignored");
+    r.recv(&welcome("ok"));
+    assert_eq!(r.s.status(), &Status::Live);
+}
+
 // ---- Give::Later, names, worlds -----------------------------------------------------------
 
 #[test]
 fn later_items_are_offered_once_per_poll_after_new_ones() {
     let (mut r, _) = played(0);
-    r.s.feed(Input::Message(grants(1..=1)));
+    r.message(grants(1..=1));
     r.poll_with(|_| Give::Later);
     assert_eq!(r.offered, [1], "not twice in one poll");
-    r.s.feed(Input::Message(grants(2..=2)));
+    r.message(grants(2..=2));
     r.poll_with(|_| Give::Later);
     assert_eq!(r.offered, [1, 2, 1], "new first, then pending once");
     r.recv(&grants(1..=2));
@@ -930,7 +978,7 @@ fn later_items_are_offered_once_per_poll_after_new_ones() {
     assert_eq!(r.s.state().h, ItemSeq(2));
     assert_eq!(r.s.give_done(ItemSeq(1)).unwrap_err().key, keys::NOT_PENDING);
     let (mut r, _) = played(0);
-    r.s.feed(Input::Message(grants(1..=1)));
+    r.message(grants(1..=1));
     r.poll_with(|_| Give::Later);
     r.s.give_done(ItemSeq(1)).unwrap();
     assert!(r.s.pending().is_empty());
