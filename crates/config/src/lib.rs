@@ -22,9 +22,8 @@ pub struct Limits {
     pub ws_write_buffer_bytes: usize,
     /// Largest incoming frame payload on the Archipelago-compatible edge, wire or inflated.
     /// The native 64 KiB cap (doc 09) is too small for this protocol: a client may send every
-    /// location of a big world in one `LocationChecks`. 1 MiB matches the default message limit
-    /// of the Python `websockets` library that servers for this protocol commonly use (that
-    /// library's documented default, not measured here).
+    /// location of a big world in one `LocationChecks`. The value is
+    /// `rando_limits::CWP_FRAME_MAX_BYTES`, which says why.
     pub compat_max_frame_bytes: usize,
     /// Largest incoming message (all fragments, inflated) on the compatible edge.
     pub compat_max_message_bytes: usize,
@@ -333,8 +332,9 @@ impl Limits {
         sim_replay_seed: None,
         ws_read_buffer_bytes: 4 * 1024,
         ws_write_buffer_bytes: 4 * 1024,
-        compat_max_frame_bytes: 1024 * 1024,
-        compat_max_message_bytes: 1024 * 1024,
+        // One cap for both ends of the protocol: the SDK reads what the edge accepts.
+        compat_max_frame_bytes: rando_limits::CWP_FRAME_MAX_BYTES,
+        compat_max_message_bytes: rando_limits::CWP_FRAME_MAX_BYTES,
         ws_deflate_pool: 256,
         room_mailbox: 1024,
         session_queue: 256,
@@ -344,9 +344,9 @@ impl Limits {
         room_idle_secs: 15 * 60,
         room_abandon_secs: 30 * 24 * 60 * 60,
         room_touch_secs: 60,
-        room_retry_first_ms: 1_000,
-        room_retry_max_ms: 60_000,
-        room_healthy_secs: 30,
+        room_retry_first_ms: rando_limits::RECONNECT_BACKOFF_FIRST_MS,
+        room_retry_max_ms: rando_limits::RECONNECT_BACKOFF_MAX_MS,
+        room_healthy_secs: rando_limits::RECONNECT_HEALTHY_MS / 1000,
         room_key_draws: 3,
         fanout_burst: 10,
         fanout_refill_milli_per_sec: 2000,

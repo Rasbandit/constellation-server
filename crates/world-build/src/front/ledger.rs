@@ -18,7 +18,7 @@ const MAX_ID: i64 = rando_limits::ID_MAX;
 
 /// The lock format this tool reads and writes. A lock with no `format` predates the field and
 /// has the same shape.
-const FORMAT: i64 = 1;
+const FORMAT: i64 = rando_limits::LOCK_FORMAT;
 
 /// Written into every lock: JSON has no comments, so the warning is a field.
 const NOTE: &str = "rando writes this file. It holds the permanent ids of this world's items and checks: commit it, never delete or edit it by hand.";
@@ -44,21 +44,23 @@ fn bad(errs: &mut Errs, msg: impl Into<String>) {
 
 fn read_table(v: &Value, what: &str, errs: &mut Errs) -> Table {
     let mut out = Table::new();
-    let mut ids = HashSet::new();
+    let mut ids = rando_limits::LockIds::default();
     for (k, e) in v.as_object().into_iter().flatten() {
         if !e.is_object() {
             bad(errs, format!("{what} {k:?} is {e}, not an object with an `id`"));
             continue;
         }
-        let id = e["id"].as_i64().unwrap_or(0);
-        if !(1..=MAX_ID).contains(&id) {
-            bad(errs, format!("{what} {k:?} has id {}, outside 1 to 2^53 - 1", e["id"]));
-            continue;
-        }
-        if !ids.insert(id) {
-            bad(errs, format!("two {what}s have id {id}"));
-            continue;
-        }
+        let id = match ids.admit(e["id"].as_i64()) {
+            Ok(id) => id,
+            Err(rando_limits::LockIdError::OutOfRange) => {
+                bad(errs, format!("{what} {k:?} has id {}, outside 1 to 2^53 - 1", e["id"]));
+                continue;
+            }
+            Err(rando_limits::LockIdError::Repeated(id)) => {
+                bad(errs, format!("two {what}s have id {id}"));
+                continue;
+            }
+        };
         let published = match e.get("published") {
             None => false,
             Some(Value::Bool(b)) => *b,
@@ -87,7 +89,7 @@ fn checked(old: &Value, game: &str, errs: &mut Errs) {
         bad(errs, format!("has an unknown top-level key `{k}`"));
     }
     if let Some(f) = o.get("format")
-        && f.as_i64() != Some(FORMAT)
+        && !rando_limits::is_lock_format(f.as_i64())
     {
         errs.in_file(
             LEDGER,

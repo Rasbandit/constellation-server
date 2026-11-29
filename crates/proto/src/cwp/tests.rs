@@ -125,6 +125,15 @@ fn game_ids_checksums_and_item_uids_have_their_grammars() {
     );
 }
 
+#[test]
+fn an_item_uid_is_its_128_bit_value() {
+    let bytes = |s: &str| ItemUid::new(s).unwrap().to_bytes();
+    assert_eq!(bytes("iu_00000000000000000000000001"), 1_u128.to_be_bytes());
+    assert_eq!(bytes("iu_0000000000000000000000000Z"), 31_u128.to_be_bytes(), "Z is 31");
+    assert_eq!(bytes("iu_000000000000000000000000J0"), (18_u128 << 5).to_be_bytes(), "J is 18");
+    assert_eq!(bytes("iu_7ZZZZZZZZZZZZZZZZZZZZZZZZZ"), [0xff; 16], "the top digit holds 3 bits");
+}
+
 /// Every string over a small alphabet, up to `len` pieces.
 fn strings(alphabet: &[&str], len: usize) -> Vec<String> {
     let mut out = vec![String::new()];

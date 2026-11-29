@@ -361,6 +361,16 @@ pub struct Welcome {
     /// The slot's stored applied cursor.
     #[serde(default, deserialize_with = "de_u", serialize_with = "ser_u")]
     pub applied: ItemSeq,
+    /// The slot's item head: the highest `item_seq` the room holds for it. A client may ack
+    /// its saved resume point up to this at once, before any item arrives (doc 21 section 2.3).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_u",
+        serialize_with = "ser_opt_u"
+    )]
+    #[cfg_attr(test, schemars(range(max = 9_007_199_254_740_991_u64)))]
+    pub item_head: Option<ItemSeq>,
     /// The durable range about to be replayed; absent when there is nothing to replay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay: Option<Replay>,

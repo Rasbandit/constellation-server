@@ -140,37 +140,6 @@ struct C<'a> {
     copies: u64,
 }
 
-/// Unicode general category Cf (format), Unicode 15.1: the bidirectional overrides, zero-width
-/// characters and the rest a player name may not hold (doc 20 section 7.1).
-const FORMAT_CHARS: &[(u32, u32)] = &[
-    (0xAD, 0xAD),
-    (0x600, 0x605),
-    (0x61C, 0x61C),
-    (0x6DD, 0x6DD),
-    (0x70F, 0x70F),
-    (0x890, 0x891),
-    (0x8E2, 0x8E2),
-    (0x180E, 0x180E),
-    (0x200B, 0x200F),
-    (0x202A, 0x202E),
-    (0x2060, 0x2064),
-    (0x2066, 0x206F),
-    (0xFEFF, 0xFEFF),
-    (0xFFF9, 0xFFFB),
-    (0x110BD, 0x110BD),
-    (0x110CD, 0x110CD),
-    (0x13430, 0x1343F),
-    (0x1BCA0, 0x1BCA3),
-    (0x1D173, 0x1D17A),
-    (0xE0001, 0xE0001),
-    (0xE0020, 0xE007F),
-];
-
-fn is_format_char(c: char) -> bool {
-    let n = u32::from(c);
-    FORMAT_CHARS.iter().any(|(a, b)| (*a..=*b).contains(&n))
-}
-
 /// A string in canonical form: NFC (doc 20 section 6).
 #[must_use]
 pub fn nfc(s: &str) -> String {
@@ -292,7 +261,7 @@ impl C<'_> {
                     l.settings_player_max_chars, l.settings_player_max_bytes
                 );
                 self.err("settings.limit", p.pos, msg, None);
-            } else if p.v.chars().any(|c| c.is_control() || is_format_char(c)) {
+            } else if p.v.chars().any(rando_limits::is_invisible) {
                 self.err(
                     "settings.limit",
                     p.pos,

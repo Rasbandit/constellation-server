@@ -6,6 +6,8 @@
 //! gate 1 (doc 05 section 20).
 #![no_std]
 
+extern crate alloc;
+
 /// Format and settings-language limits, all with design-value defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -439,12 +441,150 @@ pub const SEED_HINT_COST_PCT: u8 = 10;
 /// Hint points a data-only seed gives per checked location (design value).
 pub const SEED_CHECK_POINTS: u32 = 1;
 
+/// The `rando.lock` format the build tool writes and the SDK reads (doc 19 section 3.1; a
+/// format value, not a limit).
+pub const LOCK_FORMAT: i64 = 1;
+
+/// Whether a lock's `format` value is one this code reads; a lock with no `format` predates
+/// the field and has the same shape, so callers check only a present one.
+#[must_use]
+pub const fn is_lock_format(format: Option<i64>) -> bool {
+    matches!(format, Some(LOCK_FORMAT))
+}
+
+/// Why a `rando.lock` entry's id is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockIdError {
+    /// Missing, not an integer, or outside 1 to [`ID_MAX`].
+    OutOfRange,
+    /// Another entry of the same table has it.
+    Repeated(i64),
+}
+
+/// The ids of one `rando.lock` table (`items` or `checks`), read an entry at a time: the rule
+/// the build tool and the SDK both apply, so a lock one reads the other reads too.
+#[derive(Debug, Default)]
+pub struct LockIds(alloc::collections::BTreeSet<i64>);
+
+impl LockIds {
+    /// Takes an entry's `id`: in 1 to [`ID_MAX`] and not already in this table.
+    pub fn admit(&mut self, id: Option<i64>) -> Result<i64, LockIdError> {
+        let id = id.filter(|id| (1..=ID_MAX).contains(id)).ok_or(LockIdError::OutOfRange)?;
+        if !self.0.insert(id) {
+            return Err(LockIdError::Repeated(id));
+        }
+        Ok(id)
+    }
+}
+
 /// Most players one room's fill takes (a design value; player numbers are 16 bits).
 pub const ROOM_MAX_PLAYERS: usize = 1024;
+
+/// Most items the fill places for one slot (doc 21 section 2.1, design value: one world's
+/// table, since a slot receives its own world's item pool).
+pub const ROOM_SLOT_ITEMS_MAX: usize = WORLD_TABLE_MAX;
+
+/// Most start items one slot receives (doc 21 section 2.1): the per-seed start copy cap.
+pub const START_ITEMS_MAX: usize = WORLD_START_COPIES_MAX;
+
+/// Most admin gifts one slot may receive; the server refuses more with `room.gift_limit`
+/// (doc 21 section 2.1, design value).
+pub const SLOT_GIFTS_MAX: usize = 1024;
+
+/// Most entries a save blob's given set holds (doc 21 section 2.1): bounded by construction.
+pub const SAVE_GIVEN_MAX: usize = ROOM_SLOT_ITEMS_MAX + START_ITEMS_MAX + SLOT_GIFTS_MAX;
+
+/// Largest save blob the SDK reads, bytes (doc 21 section 2.6, design value: a full given set
+/// of raw-id triples is under 1 MiB, the deflated seed a few hundred KB).
+pub const SAVE_BLOB_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Most bytes a local save's seed may inflate to; inflating stops there (doc 21 section 2.6,
+/// design value: the manifest cap).
+pub const SAVE_SEED_MAX_INFLATED_BYTES: usize = 8 * 1024 * 1024;
+
+/// Most hints a local save records (doc 21 section 2.6, design value: one per table entry).
+pub const SAVE_HINTS_MAX: usize = WORLD_TABLE_MAX;
+
+/// Largest CWP message, bytes: what the SDK reads from a server (doc 21 section 2.8) and the
+/// compatible edge's frame and message cap (`config` reads it). Design value: 1 MiB matches the
+/// default message limit of the Python `websockets` library that servers for this protocol
+/// commonly use (that library's documented default, not measured here).
+pub const CWP_FRAME_MAX_BYTES: usize = 1024 * 1024;
+
+/// Most server frames the SDK handles in one `poll`; the rest wait for the next (doc 21
+/// section 2.8, design value).
+pub const CWP_FRAMES_PER_POLL_MAX: usize = 256;
+
+/// First reconnect wait, before jitter, milliseconds (doc 01 D1.7: base 1 s, doubling).
+pub const RECONNECT_BACKOFF_FIRST_MS: u64 = 1_000;
+
+/// Longest reconnect wait, and the most a server's `after_ms` is honoured, milliseconds
+/// (doc 01 D1.7: cap 60 s, estimated).
+pub const RECONNECT_BACKOFF_MAX_MS: u64 = 60_000;
+
+/// A connection up this long is healthy: the backoff starts over (doc 01 D1.7: 30 s).
+pub const RECONNECT_HEALTHY_MS: u64 = 30_000;
+
+/// Unicode general category Cf (format), Unicode 15.1: the bidirectional overrides, zero-width
+/// characters and the rest a player name may not hold (doc 20 section 7.1).
+const FORMAT_CHARS: &[(u32, u32)] = &[
+    (0xAD, 0xAD),
+    (0x600, 0x605),
+    (0x61C, 0x61C),
+    (0x6DD, 0x6DD),
+    (0x70F, 0x70F),
+    (0x890, 0x891),
+    (0x8E2, 0x8E2),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+];
+
+/// A control or format character: text shown to a player (a name, a key, a label) never
+/// holds one, so a bidirectional override cannot reorder what is displayed.
+#[must_use]
+pub fn is_invisible(c: char) -> bool {
+    let n = u32::from(c);
+    c.is_control() || FORMAT_CHARS.iter().any(|(a, b)| (*a..=*b).contains(&n))
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_ids_are_in_range_and_unique_per_table() {
+        let mut ids = LockIds::default();
+        assert_eq!(ids.admit(Some(1)), Ok(1));
+        assert_eq!(ids.admit(Some(ID_MAX)), Ok(ID_MAX));
+        assert_eq!(ids.admit(Some(1)), Err(LockIdError::Repeated(1)));
+        for bad in [None, Some(0), Some(-1), Some(ID_MAX + 1)] {
+            assert_eq!(ids.admit(bad), Err(LockIdError::OutOfRange), "{bad:?}");
+        }
+        assert!(is_lock_format(Some(LOCK_FORMAT)) && !is_lock_format(Some(2)));
+        assert!(!is_lock_format(None), "a present `format` that is not an integer");
+    }
+
+    #[test]
+    fn controls_and_format_characters_are_invisible() {
+        for c in ['\u{7}', '\u{202e}', '\u{200b}', '\u{feff}', '\u{e0041}'] {
+            assert!(is_invisible(c), "{c:?}");
+        }
+        for c in ['a', ' ', '\u{e9}', '\u{4e2d}'] {
+            assert!(!is_invisible(c), "{c:?}");
+        }
+    }
 
     #[test]
     fn format_and_settings_caps_are_their_design_values() {
@@ -511,5 +651,17 @@ mod tests {
             (65_536, 1024, 128)
         );
         assert_eq!(SEED_GENERATOR_VERSION, (0, 6, 8));
+    }
+
+    #[test]
+    fn sdk_caps_are_their_design_values() {
+        assert_eq!((ROOM_SLOT_ITEMS_MAX, START_ITEMS_MAX, SLOT_GIFTS_MAX), (65_536, 1024, 1024));
+        assert_eq!(SAVE_GIVEN_MAX, 67_584);
+        assert_eq!((SAVE_BLOB_MAX_BYTES, SAVE_SEED_MAX_INFLATED_BYTES), (4 << 20, 8 << 20));
+        assert_eq!((CWP_FRAME_MAX_BYTES, CWP_FRAMES_PER_POLL_MAX), (1 << 20, 256));
+        assert_eq!(
+            (RECONNECT_BACKOFF_FIRST_MS, RECONNECT_BACKOFF_MAX_MS, RECONNECT_HEALTHY_MS),
+            (1_000, 60_000, 30_000)
+        );
     }
 }
