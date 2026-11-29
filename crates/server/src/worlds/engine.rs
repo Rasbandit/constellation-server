@@ -217,17 +217,35 @@ pub(super) struct PlayerReq {
     pub(super) instance: Value,
 }
 
+/// A player file's slot name: trimmed and checked ([`data_fill::seed::checked_name`]). The one
+/// reading, for the upload's record and the fill alike, so the listed name is the slot's.
+fn player_name(doc: &Value) -> Result<String, String> {
+    let raw = doc["name"].as_str().ok_or("the player file has no name")?;
+    data_fill::seed::checked_name("player name", raw).map(str::to_owned)
+}
+
+/// A JSON player file's record without the sidecar: its `name` and `game` as `inspect-yaml`
+/// reports them. The file is the instance `rando build --instance` writes plus both fields.
+pub(super) fn json_player(body: &[u8]) -> Result<Value, (StatusCode, String)> {
+    let not = |why: &str| (StatusCode::SERVICE_UNAVAILABLE, format!("{why}; {NO_GENERATION}"));
+    let doc: Value = serde_json::from_slice(body).map_err(|_| not("not a JSON player file"))?;
+    let refused = |why: String| (StatusCode::UNPROCESSABLE_ENTITY, why);
+    let name = player_name(&doc).map_err(refused)?;
+    let game = doc["game"].as_str().map(str::trim).filter(|g| !g.is_empty());
+    let game = game.ok_or_else(|| refused("a JSON player file needs a \"game\"".to_owned()))?;
+    Ok(json!({"players": [{"name": name, "game": game}]}))
+}
+
 /// The players' files as fill request players. Real YAML player files are not read for manifest
 /// worlds yet (see #114).
-fn player_requests(files: &[(String, Vec<u8>)]) -> Result<Vec<PlayerReq>, String> {
+pub(super) fn player_requests(files: &[(String, Vec<u8>)]) -> Result<Vec<PlayerReq>, String> {
     files
         .iter()
         .map(|(label, raw)| {
             let doc: Value = serde_json::from_slice(raw)
                 .map_err(|e| format!("{label}: a manifest world reads JSON player files: {e}"))?;
-            let name =
-                doc["name"].as_str().ok_or(format!("{label}: the player file has no name"))?;
-            Ok(PlayerReq { name: name.to_owned(), instance: doc.clone() })
+            let name = player_name(&doc).map_err(|e| format!("{label}: {e}"))?;
+            Ok(PlayerReq { name, instance: doc.clone() })
         })
         .collect()
 }

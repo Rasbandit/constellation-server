@@ -31,7 +31,7 @@ impl Worlds {
                     let args =
                         [cmd, &inside, "--max-unpacked", &unpacked, "--max-entries", &entries];
                     let mounts = [Mount::Ro(tmp.clone(), JOB.to_owned())];
-                    self.sandbox.run(false, &mounts, &args, inspect).await
+                    self.sandbox()?.run(false, &mounts, &args, inspect).await
                 }
                 Step::Seed { module, seed } => {
                     if !valid_module(module) {
@@ -58,7 +58,7 @@ impl Worlds {
                     ];
                     let mounts = [Mount::Ro(worlds, custom.clone()), Mount::Scratch(out.clone())];
                     let timeout = Duration::from_millis(self.limits.gen_timeout_ms);
-                    self.sandbox.run(true, &mounts, &args, timeout).await
+                    self.sandbox()?.run(true, &mounts, &args, timeout).await
                 }
             }
         };
@@ -117,7 +117,10 @@ async fn inspect_and_store(
     let file = format!("upload.{}", kind.ext());
     std::fs::create_dir_all(tmp).map_err(internal)?;
     std::fs::write(tmp.join(&file), body).map_err(internal)?;
-    let mut meta = inspect_in_sandbox(w, kind, &file, tmp).await?;
+    let mut meta = match (&w.sandbox, kind) {
+        (None, Kind::Yaml) => json_player(body)?,
+        _ => inspect_in_sandbox(w, kind, &file, tmp).await?,
+    };
     // The server's own fields last, so the sidecar can never set them.
     for (k, v) in [("id", json!(id)), ("name", json!(name)), ("bytes", json!(body.len()))] {
         meta[k] = v;
@@ -145,7 +148,8 @@ async fn inspect_in_sandbox(
     };
     let timeout = Duration::from_millis(w.limits.inspect_timeout_ms);
     let found = w
-        .sandbox
+        .sandbox()
+        .map_err(failure_reply)?
         .run(false, &[Mount::Ro(tmp.to_owned(), JOB.to_owned())], &args, timeout)
         .await
         .map_err(failure_reply)?;
@@ -277,7 +281,8 @@ pub(super) async fn generate_sandboxed(
     let args = ["generate", "--ap", AP, "--apworlds", &custom, "--yamls", &yamls, "--out", &out];
     let timeout = Duration::from_millis(w.limits.gen_timeout_ms);
     // The job folder (its copies of the inputs) goes when the job ends ([`generate`]).
-    match w.sandbox.run(true, &mounts, &args, timeout).await {
+    let sandbox = w.sandbox().map_err(|e| e.to_string())?;
+    match sandbox.run(true, &mounts, &args, timeout).await {
         Ok(stdout) => publish(w, stdout).await,
         Err(e) => Err(e.to_string()),
     }

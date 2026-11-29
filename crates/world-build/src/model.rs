@@ -147,6 +147,8 @@ pub struct Item {
     pub count: Option<At<i64>>,
     /// Copies as an options-only number expression, settled per seed (instead of `count`).
     pub count_rule: Option<RuleAt>,
+    /// Its name on the compatible wire, in place of the key (doc 22 of the docs repo).
+    pub label: Option<At<String>>,
     /// Fields not carried (a class table, an option-read count).
     pub later: Vec<At<String>>,
 }
@@ -206,6 +208,8 @@ pub struct Check {
     /// A repeat of a check declared in another region (`also`): the same location, reachable
     /// from this region too.
     pub also: bool,
+    /// Its name on the compatible wire, in place of the key (doc 22 of the docs repo).
+    pub label: Option<At<String>>,
     /// Fields not carried.
     pub later: Vec<At<String>>,
 }

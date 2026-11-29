@@ -263,3 +263,107 @@ fn the_fill_report_flags_worlds_with_little_room_early_on() {
     let light = report(&Shape { checks: 200, ..Shape::default() }, 3, 1);
     assert_eq!((light.tight_players, light.capacity_milli, light.attempts), (0, u32::MAX, 1));
 }
+
+/// The fixture with a `compat` table and labels (doc 22 of the docs repo, sections 2.1 and
+/// 2.3): the wire game, data package names and top-level `slot_data` an unchanged
+/// Archipelago-compatible client reads.
+fn compat_fixture() -> (Value, Vec<Player>) {
+    let (mut m, p) = players();
+    m["compat"] = json!({
+        "game": "Fixture Game (Compat)",
+        "top_level_options": true,
+        "constants": {"game_build_version": "0.11.0", "death_link": false, "tier": 3},
+    });
+    m["items"][2]["label"] = json!("Lantern");
+    m["locations"][0]["label"] = json!("First Chest");
+    (m, p)
+}
+
+/// One test for both paths every caller goes through: the manifest (`generate`) and the
+/// prepared world (`generate_on`, local generate and the server). Fails without `compat`: the
+/// slot game is the key, names are keys, and `slot_data` has no top-level keys.
+#[test]
+fn a_compat_world_names_its_wire_game_labels_and_top_level_slot_data() {
+    let (m, mut p) = compat_fixture();
+    p[1].instance.options.insert("hard".into(), 1);
+    let (file, _) = data_fill::prepared::build(&m).unwrap();
+    let prepared = data_fill::prepared::Prepared::open(&file).unwrap();
+    let on = data_fill::seed::generate_on(&prepared, "seed-c", &p, 7).unwrap().0;
+    for b in [generate(&m, "seed-c", &p, 7).unwrap(), on] {
+        let game = "Fixture Game (Compat)";
+        assert!(b.slots.iter().all(|s| s.game == game));
+        assert_eq!(b.games.keys().collect::<Vec<_>>(), [game]);
+        let g = &b.games[game];
+        assert_eq!(g.item_name_to_id.get("Lantern"), Some(&3));
+        assert!(!g.item_name_to_id.contains_key("lamp"));
+        assert_eq!(g.location_name_to_id.get("First Chest"), Some(&1));
+        assert_eq!(g.item_name_to_id.get("key_a"), Some(&1), "an unlabelled item keeps its key");
+        let want = |hard: i64| {
+            json!({"hard": hard, "short": 0, "game_build_version": "0.11.0",
+                   "death_link": false, "tier": 3})
+        };
+        assert_eq!(b.slots[0].slot_data, want(0), "no other key, no placements");
+        assert_eq!(b.slots[1].slot_data, want(1));
+    }
+}
+
+/// Without `top_level_options` only the constants go in; without `compat` nothing changes.
+#[test]
+fn compat_slot_data_is_opt_in() {
+    let (mut m, p) = compat_fixture();
+    m["compat"]["top_level_options"] = json!(false);
+    let b = generate(&m, "seed-c", &p, 7).unwrap();
+    assert_eq!(b.slots[0].slot_data["hard"], Value::Null);
+    assert_eq!(b.slots[0].slot_data["tier"], json!(3));
+    let (plain, p) = players();
+    let b = generate(&plain, "seed-c", &p, 7).unwrap();
+    assert_eq!((b.slots[0].game.as_str(), &b.slots[0].slot_data), ("Fixture", &json!({})));
+}
+
+/// What a manifest's `compat` may not hold: a repeated label, a constant named as an option or
+/// as a key the engine writes, a bad wire game. Each is refused by name.
+#[test]
+fn a_bad_compat_table_or_label_is_refused() {
+    let refused = |edit: &dyn Fn(&mut Value), needle: &str| {
+        let (mut m, p) = compat_fixture();
+        edit(&mut m);
+        let e = generate(&m, "s", &p, 7).unwrap_err();
+        assert!(e.contains(needle), "want {needle:?} in {e}");
+        assert!(data_fill::prepared::build(&m).is_err(), "{needle}");
+    };
+    refused(&|m| m["items"][1]["label"] = json!("Lantern"), "the name \"Lantern\" repeats");
+    // A label equal to another item's key is the same clash on the wire.
+    refused(&|m| m["items"][2]["label"] = json!("key_a"), "the name \"key_a\" repeats");
+    refused(&|m| m["compat"]["constants"][""] = json!(1), "compat constant \"\"");
+    refused(&|m| m["compat"]["constants"]["a\u{7}"] = json!(1), "compat constant");
+    let big = "x".repeat(rando_limits::COMPAT_CONSTANTS_MAX_BYTES);
+    refused(&|m| m["compat"]["constants"]["big"] = json!(big), "compat constants take at most");
+    refused(&|m| m["compat"]["constants"]["hard"] = json!(1), "constant \"hard\"");
+    refused(&|m| m["compat"]["constants"]["shuffles"] = json!(1), "constant \"shuffles\"");
+    refused(&|m| m["compat"]["constants"]["x"] = json!([1]), "constant \"x\"");
+    refused(&|m| m["compat"]["game"] = json!(" padded"), "compat.game");
+    refused(&|m| m["compat"]["game"] = json!(""), "compat.game");
+}
+
+/// Option values are bounded by their declared kind once, where the fill reads them: a value
+/// outside the manifest's `min` and `max` is refused on both paths (it would otherwise reach
+/// `slot_data` as is), and so is a default outside them. Fails without the bounds check.
+#[test]
+fn an_option_value_outside_its_bounds_is_refused() {
+    let (mut m, mut p) = compat_fixture();
+    for o in m["options"].as_array_mut().unwrap() {
+        o["min"] = json!(0);
+        o["max"] = json!(1);
+    }
+    assert!(generate(&m, "s", &p, 7).is_ok(), "in bounds");
+    p[1].instance.options.insert("hard".into(), -7);
+    let e = generate(&m, "s", &p, 7).unwrap_err();
+    assert!(e.contains("hard") && e.contains("-7 is outside 0 to 1"), "{e}");
+    let (file, _) = data_fill::prepared::build(&m).unwrap();
+    let prepared = data_fill::prepared::Prepared::open(&file).unwrap();
+    let e = String::from(data_fill::seed::generate_on(&prepared, "s", &p, 7).unwrap_err());
+    assert!(e.contains("is outside 0 to 1"), "{e}");
+    m["options"][0]["default"] = json!(2);
+    let e = data_fill::prepared::build(&m).unwrap_err();
+    assert!(e.contains("default"), "{e}");
+}

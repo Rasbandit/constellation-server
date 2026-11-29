@@ -10,6 +10,7 @@ use seed_bundle::{GameData, Mode, SeedBundle, ServerOptions, Slot, SlotKind, Ver
 use serde_json::{Value, json};
 use spec_rng::SpecRng;
 
+use crate::compat::{self, Compat, SlotData};
 use crate::fill::{FillError, Instance};
 use crate::prepared::Prepared;
 use crate::room::{self, Seat};
@@ -58,7 +59,7 @@ pub fn manifest_game(manifest: &Value) -> Result<&str, String> {
 }
 
 /// Fill a room of `players`, all playing the world `manifest` describes (its `game` key names
-/// it), and assemble the seed named `seed_name`. The same `rng_seed` gives the same bundle.
+/// it, or `compat.game` on the wire: [`crate::compat`]), and assemble the seed named `seed_name`. The same `rng_seed` gives the same bundle.
 ///
 /// # Errors
 /// A message for a manifest the engine refuses or without a `game`, a player without a name
@@ -70,11 +71,13 @@ pub fn generate(
     players: &[Player],
     rng_seed: u64,
 ) -> Result<SeedBundle, String> {
-    let game = manifest_game(manifest)?;
+    let c = compat::read(manifest)?;
     named(players)?;
     let w = World::load(manifest)?;
-    let data = game_data(&w)?;
-    fill_on((&w, game, data), seed_name, players, rng_seed).map(|x| x.0).map_err(String::from)
+    let data = game_data(&w, &c)?;
+    fill_on((&w, &c.game, data, &c.slot_data), seed_name, players, rng_seed)
+        .map(|x| x.0)
+        .map_err(String::from)
 }
 
 /// Why [`generate_on`] made no seed: a fill that could not finish, typed (a stuck fill names
@@ -176,7 +179,7 @@ pub fn generate_on(
     rng_seed: u64,
 ) -> Result<(SeedBundle, FillReport), GenerateError> {
     named(players)?;
-    let on = (prepared.world(), prepared.game(), prepared.data().clone());
+    let on = (prepared.world(), prepared.game(), prepared.data().clone(), prepared.slot_data());
     fill_on(on, seed_name, players, rng_seed)
 }
 
@@ -194,7 +197,7 @@ pub fn assemble_on(
     placed: &[Vec<Option<room::Given>>],
     spheres: &RoomSpheres,
 ) -> Result<SeedBundle, String> {
-    let on = (prepared.world(), prepared.game(), prepared.data().clone());
+    let on = (prepared.world(), prepared.game(), prepared.data().clone(), prepared.slot_data());
     assemble(on, seed_name, players, seats, placed, spheres)
 }
 
@@ -234,9 +237,9 @@ pub fn encode_on(
     seed_bundle::v2::encode_on(bundle, &hash?, max_bytes, tables).map_err(|e| e.to_string())
 }
 
-/// A loaded world, its game's name and the game's tables ([`game_data`], which depend only on
-/// the world).
-type On<'a> = (&'a World, &'a str, GameData);
+/// A loaded world, its game's wire name, the game's tables ([`game_data`], which depend only on
+/// the world) and what each slot's `slot_data` gets.
+type On<'a> = (&'a World, &'a str, GameData, &'a SlotData);
 
 /// Fill a room of `players` on a loaded world and assemble its seed.
 fn fill_on(
@@ -320,7 +323,7 @@ fn capacity(seats: &[Seat<'_>], insts: &[&Instance]) -> (u32, u32) {
 
 /// The bundle for filled `placed` (one row per seat) and the `spheres` that reached them.
 fn assemble(
-    (w, game, data): On<'_>,
+    (w, game, data, slot_data): On<'_>,
     seed_name: &str,
     players: &[Player],
     seats: &[Seat<'_>],
@@ -347,7 +350,7 @@ fn assemble(
             minimum_client_version: Version { major: 0, minor: 0, build: 0 },
             group_members: Vec::new(),
             locations,
-            slot_data: json!({}),
+            slot_data: slot_data.of(w, &p.instance).map_err(|e| room::player(k, e))?,
             start_inventory,
             entrances: BTreeMap::new(),
         });
@@ -377,15 +380,22 @@ fn assemble(
     })
 }
 
-/// The world's names and ids as the game's data package; the checksum is the hash of both
+/// The world's names and ids as the game's data package, each name its label where it has one
+/// ([`Compat`], which also checks that no two share a name); the checksum is the hash of both
 /// tables, so it changes with them.
-pub(crate) fn game_data(w: &World) -> Result<GameData, String> {
+///
+/// # Errors
+/// A world too large.
+pub(crate) fn game_data(w: &World, c: &Compat) -> Result<GameData, String> {
+    let name = |labels: &std::collections::HashMap<String, String>, key: &str| {
+        labels.get(key).cloned().unwrap_or_else(|| key.to_owned())
+    };
     let items: BTreeMap<String, i64> = (0..u16::try_from(w.items()).map_err(|e| e.to_string())?)
-        .map(|i| (w.item_key(i).to_owned(), w.item_id(i)))
+        .map(|i| (name(&c.items, w.item_key(i)), w.item_id(i)))
         .collect();
     let locations: BTreeMap<String, i64> = (0..u32::try_from(w.locations())
         .map_err(|e| e.to_string())?)
-        .map(|l| (w.loc_key(l).to_owned(), w.loc_id(l)))
+        .map(|l| (name(&c.locations, w.loc_key(l)), w.loc_id(l)))
         .collect();
     let tables = serde_json::to_string(&json!({"items": items, "locations": locations}))
         .map_err(|e| e.to_string())?;

@@ -157,6 +157,18 @@ pub fn build(files: &dyn front::Files, opts: &front::Options) -> Result<Built, V
     built.warnings = warnings;
     built.ledger = Some(read.ledger);
     built.meta = read.meta;
+    if let Some(c) = built.meta.as_ref().and_then(|m| m.compat.clone()) {
+        built.manifest["compat"] = c;
+        built.text = canon::to_string(&built.manifest).map_err(|e| {
+            vec![Error::new(meta::FILE.to_owned(), None, format!("the manifest: {e}"), None)]
+        })?;
+    }
+    // The one check of `compat` and labels, the one the server's upload runs too.
+    #[cfg(feature = "engine")]
+    data_fill::compat::read(&built.manifest).map_err(|e| {
+        let file = if e.contains("label") { read.entry.clone() } else { meta::FILE.to_owned() };
+        vec![Error::new(file, None, e, None)]
+    })?;
     Ok(built)
 }
 

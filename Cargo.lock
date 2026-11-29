@@ -419,6 +419,7 @@ version = "0.1.0"
 dependencies = [
  "bits",
  "config",
+ "data-fill",
  "futures-util",
  "log 0.1.0",
  "proto",
@@ -429,6 +430,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "yawc",
 ]
 

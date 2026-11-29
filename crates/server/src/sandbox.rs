@@ -46,12 +46,14 @@ pub enum Failure {
     Refused(String),
     /// The sandbox itself failed: no bwrap, a timeout, unreadable or oversized output.
     Broken(String),
+    /// The server has no sandbox: it runs without the generation paths.
+    Unavailable(String),
 }
 
 impl core::fmt::Display for Failure {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Refused(s) | Self::Broken(s) => f.write_str(s),
+            Self::Refused(s) | Self::Broken(s) | Self::Unavailable(s) => f.write_str(s),
         }
     }
 }

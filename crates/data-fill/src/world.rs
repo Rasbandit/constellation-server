@@ -155,6 +155,8 @@ pub struct World {
     bits: Arc<Bits>,
 }
 
+/// Bytes of one option in the rules section: default, lowest, highest.
+const OPTION_BYTES: usize = 12;
 const ITEMS: usize = 0;
 const LOCS: usize = 1;
 const REGIONS: usize = 2;
@@ -373,7 +375,7 @@ impl World {
         if names[N_REGIONS..=N_DEFS].iter().zip(want).any(|(n, c)| n.spans.len() != c) {
             return Err(bad("name tables do not match the header counts"));
         }
-        let n_opts = dir[sub::OPTIONS].len() / 4;
+        let n_opts = dir[sub::OPTIONS].len() / OPTION_BYTES;
         if names[N_OPTIONS].spans.len() != n_opts || start as usize >= counts[REGIONS] {
             return Err(bad("options or start region out of range"));
         }
@@ -964,7 +966,7 @@ impl World {
                 idx(k, c[COUNTERS])?;
                 state = true;
             }
-            Node::Opt(o) => idx(u16::from(o), self.options.len() / 4)?,
+            Node::Opt(o) => idx(u16::from(o), self.options())?,
             Node::Roll(s) => idx(s, self.roll_ids.len)?,
             Node::Fold(_, k) => {
                 for _ in 0..k {
@@ -1097,9 +1099,30 @@ impl World {
         self.hot.time_dep.contains(s)
     }
 
+    /// Option `k`'s default, lowest and highest value (field 0, 1 or 2).
+    fn option_field(&self, k: usize, f: usize) -> i32 {
+        u32_at(&self.rules, self.options.start + OPTION_BYTES * k + 4 * f)
+            .map_or(0, u32::cast_signed)
+    }
+
     /// Default value of option `k`.
     pub(crate) fn option_default(&self, k: usize) -> i32 {
-        u32_at(&self.rules, self.options.start + 4 * k).map_or(0, u32::cast_signed)
+        self.option_field(k, 0)
+    }
+
+    /// Option `k`'s value in `given` (its default when left out), checked against its bounds:
+    /// the one reading of an instance's option, for the fill and `slot_data` alike.
+    ///
+    /// # Errors
+    /// A value outside the option's bounds.
+    pub fn option_value(&self, k: usize, given: &std::collections::HashMap<String, i64>) -> R<i32> {
+        let key = self.option_key(k);
+        let Some(v) = given.get(key) else { return Ok(self.option_default(k)) };
+        let (lo, hi) = (self.option_field(k, 1), self.option_field(k, 2));
+        i32::try_from(*v)
+            .ok()
+            .filter(|v| (lo..=hi).contains(v))
+            .ok_or_else(|| format!("option {key:?}: {v} is outside {lo} to {hi}"))
     }
 
     /// Roll slot `k`: roll name and location.
@@ -1204,7 +1227,7 @@ impl World {
     /// Option count.
     #[must_use]
     pub fn options(&self) -> usize {
-        self.options.len() / 4
+        self.options.len() / OPTION_BYTES
     }
 
     /// Roll names.

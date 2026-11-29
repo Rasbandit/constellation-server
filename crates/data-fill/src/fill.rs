@@ -170,12 +170,7 @@ impl Plan {
         }
         let mut opts = Vec::with_capacity(w.options());
         for k in 0..w.options() {
-            let key = w.option_key(k);
-            opts.push(match inst.options.get(key) {
-                Some(v) => i32::try_from(*v)
-                    .map_err(|_| e(format!("option {key:?}: {v} does not fit 32 bits")))?,
-                None => w.option_default(k),
-            });
+            opts.push(w.option_value(k, &inst.options).map_err(e)?);
         }
         let mut rolls = Vec::with_capacity(w.roll_slots());
         for k in 0..w.roll_slots() {

@@ -437,7 +437,7 @@ pub(crate) fn option_defaults(m: &Model) -> Vec<(String, i64)> {
 }
 
 /// An option's lowest and highest value.
-fn bounds(ty: &OptTy) -> (i64, i64) {
+pub(crate) fn bounds(ty: &OptTy) -> (i64, i64) {
     match ty {
         OptTy::Toggle => (0, 1),
         OptTy::Choice(vs) => (0, i64::try_from(vs.len()).unwrap_or(1) - 1),

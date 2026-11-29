@@ -47,7 +47,7 @@ Item and location indexes are manifest order in this implementation, and the gam
 
 | # | Subsection | Layout |
 |---|---|---|
-| 1 | options | per option: default value `i32` (values come from the seed; the key is in names) |
+| 1 | options | per option: default, lowest and highest value, `i32` each (values come from the seed, refused outside the bounds; the key is in names; a manifest option row without `min`/`max` takes any `i32`). Section version 2 |
 | 2 | roll slots | packed roll ids, then packed location indexes, one pair per distinct roll read; the seed supplies one value per slot |
 | 3 | time | slices `u8` (1 to 64), `start_mask u64`, owned flag `u8`; when owned: `when` rule offset `u32` (options only, checked), `none_owned_mask u64`, half-day count `u8`, per half-day its slice mask `u64` and rule offset `u32` |
 | 4 | mask table | distinct `x.time_any` masks, `u64` each; rules refer to them by index |
@@ -160,7 +160,7 @@ Current numbers on committed synthetic worlds come from the `bench-room` CI job 
 
 ## Prepared worlds
 
-A manifest is compiled once, when it is uploaded, and kept in its ready form (`crates/data-fill/src/prepared.rs`): the package file above with one more section, `SECTION_SEED_GAME` (3), which holds the game's package file as seeds of that world name it (names, ids and checksum, `seed_bundle::GamePackage::file`). The server stores that file as a blob by content hash and finds it by the manifest's id and the engine that made it (table `prepared_worlds`): the file's layout (`data_fill::prepared::layout`: this section's format version, the package file version and `rando_limits::PREPARED_WORLD_LAYOUT`) and the server build (`GET /version`). A generation sends the stored file to its fill child, which loads it, fills and prints the seed file (v2) itself.
+A manifest is compiled once, when it is uploaded, and kept in its ready form (`crates/data-fill/src/prepared.rs`): the package file above with one more section, `SECTION_SEED_GAME` (3), which holds the game's package file as seeds of that world name it (names, ids and checksum, `seed_bundle::GamePackage::file`; the game and names are the manifest's `compat.game` and labels where it has them, `crates/data-fill/src/compat.rs`), and, for a manifest whose `compat` adds to `slot_data`, `SECTION_COMPAT` (5): that part as JSON. The server stores that file as a blob by content hash and finds it by the manifest's id and the engine that made it (table `prepared_worlds`): the file's layout (`data_fill::prepared::layout`: this section's format version, the package file version and `rando_limits::PREPARED_WORLD_LAYOUT`) and the server build (`GET /version`). A generation sends the stored file to its fill child, which loads it, fills and prints the seed file (v2) itself.
 
 A stored world is prepared again from the stored manifest, by the generation that needs it, when there is none for the running build (so each deploy prepares each world once more, on its first generation, and a compiler fix reaches every world), when its blob is missing or torn, or when the fill child cannot load it. Builds that share a version text (local and test builds carry no commit in theirs) share stored worlds: there, raise `rando_limits::PREPARED_WORLD_LAYOUT` with any change to the file.
 

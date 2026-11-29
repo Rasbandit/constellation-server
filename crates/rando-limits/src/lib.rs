@@ -278,7 +278,7 @@ pub const FILL_MAX_ATTEMPTS: u32 = 3;
 /// sections the file holds and what is in them. Raise it with any change to that. A world is
 /// also prepared again by every new server build, so this guards builds that share a version
 /// text (local and test builds).
-pub const PREPARED_WORLD_LAYOUT: u16 = 2;
+pub const PREPARED_WORLD_LAYOUT: u16 = 3;
 
 /// Attempts one world's shuffles get per seed (`data_fill::shuffle`): a failed layout or
 /// whole-world check starts every shuffle of that world again on the next attempt's random
@@ -353,6 +353,10 @@ pub const FILL_CAPACITY_ORDERS: u32 = 30;
 /// listing columns and an index). Also the longest name in a shuffle's vocabulary (a slot, a
 /// thing, a group, an exit key, a door).
 pub const MANIFEST_NAME_MAX_BYTES: usize = 128;
+
+/// Most bytes a manifest's `compat.constants` take, names plus values as JSON text: every
+/// slot's `slot_data` gets a copy, sent on each `Connected` (doc 22 of the docs repo).
+pub const COMPAT_CONSTANTS_MAX_BYTES: usize = 64 * 1024;
 
 /// Deepest a rule string may nest (parentheses, `not`, function arguments), as written: the
 /// provisional author cap of design doc 16 (question 2, a design value), well inside the

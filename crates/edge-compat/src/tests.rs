@@ -1857,3 +1857,65 @@ fn a_view_starts_after_its_cursor_unless_it_is_past_the_head_or_too_far_behind()
         assert_eq!((got.0.0, got.1), want, "after {after}, head {head}, cap {cap}");
     }
 }
+
+/// A seed of a world whose manifest sets `compat.game` (doc 22 of the docs repo): a client
+/// that sends that game connects, and one that sends the world's key is refused `InvalidGame`
+/// with one log line naming the seed, the slot and both games. Fails without `compat`: the
+/// slot game is the key.
+#[tokio::test]
+async fn a_compat_game_connects_and_the_bare_key_is_refused_with_one_log_line() {
+    let doc: Value =
+        serde_json::from_str(include_str!("../../data-fill/tests/fixtures/room_world.json"))
+            .unwrap();
+    let (m, insts) = data_fill::room::from_doc(&doc).unwrap();
+    let mut m = m.clone();
+    m["game"] = json!("fixture");
+    m["version"] = json!("1");
+    m["compat"] = json!({"game": "Fixture Game (Compat)"});
+    let players = [data_fill::seed::Player { name: "A".into(), instance: insts[0].clone() }];
+    let b = data_fill::seed::generate(&m, "seed-compat", &players, 7).unwrap();
+    let room = spawn_with(seed(&serde_json::to_value(&b).unwrap()), None, &Limits::DESIGN);
+    let logs = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let sink = Arc::clone(&logs);
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || LogSink(Arc::clone(&sink)))
+            .finish(),
+    );
+    let mut s = Session::new(Arc::clone(&room));
+    let mut bare = connect_packet("A", &json!(7));
+    bare[0]["game"] = json!("fixture");
+    assert_eq!(send(&mut s, &bare).await[0]["errors"], json!(["InvalidGame"]));
+    let text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("InvalidGame")).collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    for want in
+        ["seed-compat", "slot=\"A\"", "sent=\"fixture\"", "expected=\"Fixture Game (Compat)\""]
+    {
+        assert!(lines[0].contains(want), "want {want:?} in {}", lines[0]);
+    }
+    // Client text is quoted, so a newline in it cannot start a forged log line.
+    let mut forged = connect_packet("A", &json!(7));
+    forged[0]["game"] = json!("x\nINFO forged");
+    send(&mut s, &forged).await;
+    let text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert!(!text.lines().any(|l| l.starts_with("INFO forged")), "{text}");
+    assert!(text.contains(r#"sent="x\nINFO forged""#), "{text}");
+    let mut compat = connect_packet("A", &json!(7));
+    compat[0]["game"] = json!("Fixture Game (Compat)");
+    assert_eq!(send(&mut s, &compat).await[0]["cmd"], "Connected");
+}
+
+/// A log writer into a shared buffer.
+struct LogSink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}

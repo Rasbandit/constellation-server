@@ -5,6 +5,7 @@
 mod bitrules;
 pub mod capacity;
 pub mod check;
+pub mod compat;
 pub mod decode;
 mod depth;
 pub mod fairness;

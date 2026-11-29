@@ -84,7 +84,8 @@ use view::*;
 /// The API's shared state.
 pub(crate) struct Worlds {
     dir: PathBuf,
-    sandbox: Sandbox,
+    /// The Archipelago sandbox; none without the generation paths ([`NO_GENERATION`]).
+    sandbox: Option<Sandbox>,
     limits: Limits,
     /// Generations running at once (`gen_concurrency`).
     one_gen: Arc<Semaphore>,
@@ -146,8 +147,14 @@ fn failure_reply(e: Failure) -> (StatusCode, String) {
     match e {
         Failure::Refused(why) => (StatusCode::UNPROCESSABLE_ENTITY, why),
         Failure::Broken(why) => internal(why),
+        Failure::Unavailable(why) => (StatusCode::SERVICE_UNAVAILABLE, why),
     }
 }
+
+/// Why `.apworld` and YAML files are refused on a server without the generation paths.
+pub(crate) const NO_GENERATION: &str = "no Archipelago generation on this server: it takes \
+    packages and JSON player files only; set CONSTELLATION_AP_DIR, CONSTELLATION_AP_PYTHON and \
+    CONSTELLATION_AP_GEN_SCRIPT for .apworld and YAML files";
 
 /// Run work that blocks and can fail off the runtime's threads; a panic in it is its error.
 /// One of four ways `worlds` does this, apart only in what a panic becomes: see #220.
@@ -181,7 +188,11 @@ fn json_text(status: StatusCode, text: String) -> Response {
 ///
 /// # Errors
 /// When the data folder cannot be made or read.
-pub(crate) fn open(dir: &Path, paths: Generation, limits: Limits) -> Result<Worlds, String> {
+pub(crate) fn open(
+    dir: &Path,
+    paths: Option<Generation>,
+    limits: Limits,
+) -> Result<Worlds, String> {
     let io = |e: std::io::Error| format!("{}: {e}", dir.display());
     // Uploads a previous process was inspecting when it stopped.
     if dir.join("tmp").exists() {
@@ -191,17 +202,17 @@ pub(crate) fn open(dir: &Path, paths: Generation, limits: Limits) -> Result<Worl
         std::fs::create_dir_all(dir.join(sub)).map_err(io)?;
     }
     let mem = Arc::new(log::MemLogStore::new());
-    let generator = generator_version(&paths.ap_dir);
-    if generator.is_none() {
+    let generator = paths.as_ref().and_then(|p| generator_version(&p.ap_dir));
+    if let Some(p) = paths.as_ref().filter(|_| generator.is_none()) {
         tracing::warn!(
-            ap = %paths.ap_dir.display(),
+            ap = %p.ap_dir.display(),
             "no __version__ in the checkout's Utils.py: catalogue versions will fail their checks"
         );
     }
     let exe = crate::sandbox::exe_path()?;
     Ok(Worlds {
         dir: dir.to_owned(),
-        sandbox: Sandbox::new(paths, limits, dir)?,
+        sandbox: paths.map(|p| Sandbox::new(p, limits, dir)).transpose()?,
         limits,
         one_gen: Arc::new(Semaphore::new(limits.gen_concurrency.max(1))),
         queued: Arc::new(AtomicUsize::new(0)),
@@ -251,6 +262,16 @@ impl core::fmt::Debug for Worlds {
 }
 
 impl Worlds {
+    /// Whether the Archipelago generation paths are set (a sandbox runs `.apworld` code).
+    pub(crate) const fn has_generation(&self) -> bool {
+        self.sandbox.is_some()
+    }
+
+    /// The Archipelago sandbox, or [`Failure::Unavailable`] without the generation paths.
+    fn sandbox(&self) -> Result<&Sandbox, Failure> {
+        self.sandbox.as_ref().ok_or_else(|| Failure::Unavailable(NO_GENERATION.to_owned()))
+    }
+
     /// The host's store.
     pub(crate) const fn db(&self) -> &store::Db {
         &self.store
