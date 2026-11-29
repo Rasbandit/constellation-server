@@ -53,6 +53,10 @@ struct Term {
 
 /// Marks a test as a time window: the rest of it is the window's place in `times`.
 const TIME: u16 = 1 << 15;
+/// The largest threshold magnitude [`Builder::at_least`] lowers: far from both ends of `i64`,
+/// where the bytecode's clamped arithmetic and the exact arithmetic could disagree.
+const THRESHOLD_MAX: u64 = 1 << 62;
+
 /// A rule's range for "stays bytecode".
 const BYTECODE: (u32, u32) = (u32::MAX, 0);
 
@@ -431,7 +435,18 @@ impl Builder<'_> {
     /// is both, `a + c >= k` is `a >= k - c`, `a * f >= k` is `a >= ceil(k / f)` and
     /// `a / d >= k` is `a >= k * d` (`d > 0`). `None` for a sum of two values a solve changes
     /// and for options or rolls beside one (the bytecode answers those).
+    ///
+    /// That is the exact arithmetic; the bytecode clamps at the ends of `i64` (`Env::i`). The
+    /// two agree on "at least `k`" at every node whose threshold is within [`THRESHOLD_MAX`]:
+    /// a clamp compares as the exact value against any threshold inside the range, a product
+    /// or quotient passes such a comparison on unchanged, and a sum's constants (at most 255
+    /// of 16 bits, under 2^24) cannot carry a value clamped near an end back inside it. So
+    /// every threshold on the way down is checked, and a rule that needs one past it stays
+    /// bytecode.
     fn at_least(&mut self, pc: usize, k: i64) -> Option<(Vec<And>, usize)> {
+        if k.unsigned_abs() > THRESHOLD_MAX {
+            return None;
+        }
         let w = self.w;
         let (n, at) = node(w.code(), pc, w.widths)?;
         let holds = |v: bool| if v { vec![And::default()] } else { Vec::new() };
@@ -634,6 +649,137 @@ mod tests {
         let (w, _) = world(&["a", "b", "e", "f", "g"].map(|i| json!({"has": i})));
         assert!(w.bits().atoms.len() >= 7);
         assert_eq!(Bits::within(&w, 2).atoms.len(), 2);
+    }
+
+    /// A threshold over random arithmetic on `count(a)`: sums with constants (negative ones
+    /// included), products and quotients by constants drawn from the ends of 16 bits, layered
+    /// deep enough that the bytecode's values clamp at the ends of `i64` and thresholds pass
+    /// near them. A third of the rules stack the layers in the order that reaches those ends
+    /// (sums, then products, then a sum, then quotients), a third also pick quotients whose
+    /// product with a 16-bit threshold is 2^63 exactly, and a third take any order.
+    fn random_arithmetic(rng: &mut SpecRng) -> Value {
+        let mut below = |n: usize| usize::try_from(rng.below(n as u64).unwrap_or(0)).unwrap_or(0);
+        let adds = [-32768, -32767, -1, 0, 1, 2, 32767];
+        let factors = [0, 1, 2, 3, 64, 16384, 32767];
+        let divisors = [1, 2, 3, 64, 16384, 32767];
+        let tops = [-32768, -32767, -1, 0, 1, 2, 3, 32767];
+        let mode = below(3);
+        let mut kinds: Vec<usize> = if mode < 2 {
+            let mut v = vec![0; 1 + below(2)];
+            v.extend(vec![1; below(6)]);
+            v.extend(vec![0; 1 + below(2)]);
+            v.extend(vec![2; if mode == 1 { 4 } else { below(6) }]);
+            v
+        } else {
+            (0..1 + below(8)).map(|_| below(3)).collect()
+        };
+        kinds.truncate(14);
+        // 2^15 * 2^6 * 2^42 = 2^63: quotients that carry a threshold to the very end.
+        let mut edge = vec![64, 16384, 16384, 16384];
+        let mut x = json!({"count": "a"});
+        for k in kinds {
+            x = match k {
+                0 => {
+                    let mut args = vec![json!("+"), x];
+                    for _ in 0..1 + below(2) {
+                        let c = adds[below(adds.len())];
+                        args.insert(1 + below(args.len()), json!(c));
+                    }
+                    json!({"int": args})
+                }
+                1 => json!({"int": ["*", x, factors[below(factors.len())]]}),
+                _ if mode == 1 && !edge.is_empty() => {
+                    json!({"int": ["div", x, edge.swap_remove(below(edge.len()))]})
+                }
+                _ => json!({"int": ["div", x, divisors[below(divisors.len())]]}),
+            };
+        }
+        let k = tops[below(tops.len())];
+        match below(3) {
+            0 => json!({"ge": [x, k]}),
+            1 => json!({"gt": [x, k]}),
+            _ => json!({"le": [k, x]}),
+        }
+    }
+
+    /// Bits decide what the bytecode does on thousands of [`random_arithmetic`] thresholds,
+    /// with 0 to 3 copies of the item held. Without the threshold bound of
+    /// `Builder::at_least` this finds rules where the two disagree.
+    #[test]
+    fn random_arithmetic_thresholds_decide_as_their_bytecode_does() {
+        let mut rng = SpecRng::from_u64(7);
+        let (mut lowered, mut rules) = (0, 0);
+        for round in 0..1500 {
+            let batch: Vec<Value> = (0..8).map(|_| random_arithmetic(&mut rng)).collect();
+            let keys: Vec<String> = ('a'..='j').map(String::from).collect();
+            let (m, inst) = manifest_of(&keys, &json!({}), &batch);
+            // A layer the loader refuses (a product past 16 bits, say) is not a rule to test.
+            let Ok(w) = crate::World::load(&m) else { continue };
+            rules += batch.len();
+            lowered += batch.len() + 2 - bytecode(&w) as usize;
+            let plan = Plan::new(&w, &inst).unwrap();
+            let plain = plan.clone().interpreted();
+            for copies in 0..=3usize {
+                let held = vec![0u16; copies];
+                let (a, b) = (plan.solve(&w, &held), plain.solve(&w, &held));
+                let at = format!("round {round}, {copies} copies: {batch:?}");
+                crate::reach::assert_same(&w, &a, &b, &at);
+            }
+        }
+        assert!(rules > 8000 && lowered > rules / 4, "{lowered} of {rules} rules on bits");
+    }
+
+    /// Bits against bytecode on `rule` (check 0) with no `a` held, then one and two copies.
+    fn same_as_bytecode(rule: Value) -> u32 {
+        let (w, inst) = world(&[rule, json!({"has": "a"})]);
+        let plan = Plan::new(&w, &inst).unwrap();
+        let plain = plan.clone().interpreted();
+        for held in [&[][..], &[0], &[0, 0]] {
+            let (a, b) = (plan.solve(&w, held), plain.solve(&w, held));
+            crate::reach::assert_same(&w, &a, &b, &format!("holding {held:?}"));
+        }
+        bytecode(&w)
+    }
+
+    /// The bytecode saturates at the ends of `i64`: a value the interpreter clamped to
+    /// `i64::MIN` and then lowered by 1 stays `i64::MIN`, so a threshold at exactly `i64::MIN`
+    /// (reached through divisions) holds there while the exact sum says it does not. The bit
+    /// rules must not decide such a rule.
+    #[test]
+    fn a_sum_on_a_value_clamped_at_the_bottom_decides_as_the_bytecode() {
+        // (count(a) - 32768) * 32767^4 is below i64::MIN for a few copies: it clamps.
+        let mut b = json!({"int": ["+", {"count": "a"}, -32768]});
+        for _ in 0..4 {
+            b = json!({"int": ["*", b, 32767]});
+        }
+        let mut x = json!({"int": ["+", b, -1]});
+        // -2^15 * 64 * 16384^3 = -2^63: the threshold at the sum.
+        for d in [64, 16384, 16384, 16384] {
+            x = json!({"int": ["div", x, d]});
+        }
+        same_as_bytecode(json!({"ge": [x, -32768]}));
+    }
+
+    /// The mirror at the top: (count(a) + 32767) * 32767^4 clamps to `i64::MAX`, and
+    /// `1 + that - 32768` folds left to `i64::MAX - 32768` in the bytecode, below a threshold of
+    /// `i64::MAX - 32767` that the exact sum meets. A bit rule that said "holds" here would let
+    /// a fill count a location as reached that the bytecode does not reach.
+    #[test]
+    fn a_sum_on_a_value_clamped_at_the_top_decides_as_the_bytecode() {
+        let mut x = json!({"int": ["+", {"count": "a"}, 32767]});
+        for _ in 0..4 {
+            x = json!({"int": ["*", x, 32767]});
+        }
+        let mut node = json!({"int": ["+", 1, x, -32768]});
+        // Divisions and constants above it that carry a small top threshold down to
+        // exactly i64::MAX - 32767 at the sum: each layer is div(node + c, 16384).
+        let (mut k, d) = (i64::MAX - 32767, 16384i64);
+        while k > 32767 {
+            let c = -(k % d);
+            node = json!({"int": ["div", {"int": ["+", node, c]}, d]});
+            k = (k + c) / d;
+        }
+        same_as_bytecode(json!({"ge": [node, k]}));
     }
 
     /// Divisions multiply the threshold: -2^15 times 64 times 16384^3 is -2^63, which a
