@@ -444,8 +444,10 @@ pub const WORLD_START_COPIES_MAX: usize = 1024;
 
 /// Most option combinations the build tool's pool test tries (design doc 16 section 3.4): past
 /// it the test is skipped with a warning, and generation still checks the actual settings (a
-/// design value).
-pub const WORLD_POOL_TEST_MAX_COMBINATIONS: usize = 4096;
+/// design value: 14 toggles. A setting costs about 70 us on the MM-derived world of 2,641 checks
+/// once each distinct check rule is evaluated once, measured, so the most it allows is about
+/// 1.2 s of a build, estimated).
+pub const WORLD_POOL_TEST_MAX_COMBINATIONS: usize = 1 << 14;
 
 /// The generator version a data-only seed records (what clients of the compatible protocol
 /// expect; a format value, not a limit).

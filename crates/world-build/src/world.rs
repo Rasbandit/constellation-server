@@ -215,6 +215,8 @@ pub(crate) struct Model {
     pub confined: BTreeMap<String, String>,
     /// The lowered defs, which settled fields may name.
     pub defs: BTreeMap<String, Value>,
+    /// The checks' rules, each distinct one once (`instance::Conds`).
+    pub conds: crate::instance::Conds,
 }
 
 /// The shape of a name the rule language can read: `[a-z_][a-z0-9_]*` with at least one
@@ -1202,6 +1204,7 @@ fn check(w: &World, errs: &mut Errs) -> Option<(Value, Model)> {
         items: ordered,
         copies,
         fill_with,
+        conds: crate::instance::Conds::of(&checks_m),
         checks: checks_m,
         start_items,
         assumed,

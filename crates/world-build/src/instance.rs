@@ -106,9 +106,38 @@ struct Settled<'m> {
     counts: HashMap<&'m str, i64>,
 }
 
+/// The checks' `when` and `no_progression` rules, each distinct rule once: a world writes the
+/// same few conditions on many checks (the MM-derived world has 13 over 2,641 checks), so a
+/// setting evaluates each once, not once per check. Built with the model ([`Model::conds`]).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Conds {
+    rules: Vec<Value>,
+    /// Per check: its `when` and its `no_progression`, as indexes into `rules`.
+    of: Vec<(usize, usize)>,
+}
+
+impl Conds {
+    pub(crate) fn of(checks: &[CheckM]) -> Self {
+        let mut index: HashMap<String, usize> = HashMap::new();
+        let mut rules = Vec::new();
+        let mut id = |v: &Value| {
+            *index.entry(v.to_string()).or_insert_with(|| {
+                rules.push(v.clone());
+                rules.len() - 1
+            })
+        };
+        let of = checks.iter().map(|c| (id(&c.when), id(&c.no_progression))).collect();
+        Conds { rules, of }
+    }
+}
+
 /// Settle `m` for `given` option values.
 fn settle<'m>(m: &'m Model, given: &HashMap<String, i64>) -> Result<Settled<'m>, String> {
-    let mut o: HashMap<&str, i64> = HashMap::new();
+    let conds = &m.conds;
+    if conds.of.len() != m.checks.len() {
+        return Err("the model's check rules were not indexed".to_owned());
+    }
+    let mut o: HashMap<&str, i64> = HashMap::with_capacity(m.options.len());
     for opt in &m.options {
         let v = given.get(&opt.key).copied().unwrap_or(opt.default);
         let (lo, hi) = bounds(&opt.ty);
@@ -127,12 +156,20 @@ fn settle<'m>(m: &'m Model, given: &HashMap<String, i64>) -> Result<Settled<'m>,
         let mut ev = Ev { o: &o, defs: &m.defs, memo: HashMap::new() };
         let mut holds =
             |v| ev.rule(v).ok_or_else(|| format!("a rule here reads more than options: {v}"));
-        for c in &m.checks {
-            if !holds(&c.when)? {
+        // Each distinct check rule once, when a check first needs it.
+        let mut known: Vec<Option<bool>> = vec![None; conds.rules.len()];
+        let mut cond = |k: usize, holds: &mut dyn FnMut(&'m Value) -> Result<bool, String>| {
+            if known[k].is_none() {
+                known[k] = Some(holds(&conds.rules[k])?);
+            }
+            Ok::<bool, String>(known[k] == Some(true))
+        };
+        for (c, &(when, no_progression)) in m.checks.iter().zip(&conds.of) {
+            if !cond(when, &mut holds)? {
                 continue;
             }
             included.push(c);
-            if holds(&c.no_progression)? {
+            if cond(no_progression, &mut holds)? {
                 excluded.push(c.key.as_str());
             }
             if let Some(i) = &c.holds {
@@ -151,7 +188,7 @@ fn settle<'m>(m: &'m Model, given: &HashMap<String, i64>) -> Result<Settled<'m>,
             }
         }
     }
-    let mut counts: HashMap<&str, i64> = HashMap::new();
+    let mut counts: HashMap<&str, i64> = HashMap::with_capacity(m.items.len());
     for (key, _, count) in &m.items {
         let count = match m.copies.get(key) {
             None => *count,
@@ -471,6 +508,63 @@ mod tests {
         assert_eq!(split(3, &w(&[("coin", 9), ("gust", 1)])), w(&[("coin", 3), ("gust", 0)]));
         assert_eq!(split(3, &w(&[("a", 1), ("b", 1)])), w(&[("a", 2), ("b", 1)]));
         assert_eq!(split(0, &w(&[("a", 1)])), w(&[("a", 0)]));
+    }
+
+    /// Many checks behind a few conditions: each distinct rule is indexed once, every check
+    /// points at its own rules, and settling through the index includes and excludes what
+    /// settling check by check does.
+    #[test]
+    fn each_distinct_check_rule_is_indexed_once() {
+        let on = |k: &str| json!({"ge": [{"opt": k}, 1]});
+        let check = |i: usize| CheckM {
+            key: format!("c{i}"),
+            when: if i % 3 == 0 {
+                json!({"true": {}})
+            } else {
+                on(if i % 3 == 1 { "a" } else { "b" })
+            },
+            no_progression: if i % 4 == 0 { on("a") } else { json!({"false": {}}) },
+            holds: None,
+            set: None,
+        };
+        let toggle = |k: &str| OptM {
+            key: k.to_owned(),
+            default: 0,
+            ty: OptTy::Toggle,
+            scope: "seed".to_owned(),
+            label: None,
+        };
+        let checks: Vec<CheckM> = (0..300).map(check).collect();
+        let m = Model {
+            conds: Conds::of(&checks),
+            checks,
+            options: vec![toggle("a"), toggle("b")],
+            ..Model::default()
+        };
+        let conds = &m.conds;
+        assert_eq!(conds.rules.len(), 4, "true, a, b and false");
+        for (c, (w, n)) in m.checks.iter().zip(&conds.of) {
+            assert_eq!((&conds.rules[*w], &conds.rules[*n]), (&c.when, &c.no_progression));
+        }
+        // A model whose checks were not indexed is refused, not settled wrong.
+        let bare = Model { conds: Conds::default(), ..m.clone() };
+        assert!(settle(&bare, &HashMap::new()).is_err());
+        for (a, b) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let given: HashMap<String, i64> = [("a".to_owned(), a), ("b".to_owned(), b)].into();
+            let s = settle(&m, &given).unwrap();
+            let want: Vec<&str> = m
+                .checks
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| i % 3 == 0 || (i % 3 == 1 && a == 1) || (i % 3 == 2 && b == 1))
+                .map(|(_, c)| c.key.as_str())
+                .collect();
+            let got: Vec<&str> = s.included.iter().map(|c| c.key.as_str()).collect();
+            assert_eq!(got, want, "a {a}, b {b}");
+            let excluded =
+                want.iter().filter(|k| a == 1 && k[1..].parse::<usize>().unwrap() % 4 == 0);
+            assert_eq!(s.excluded, excluded.copied().collect::<Vec<_>>(), "a {a}, b {b}");
+        }
     }
 
     #[test]
