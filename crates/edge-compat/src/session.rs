@@ -1013,6 +1013,14 @@ fn refusals<'a>(
     };
     let no_game = c.game.is_empty() && c.tags.iter().any(|t| NO_GAME_TAGS.contains(&t.as_str()));
     if !no_game && c.game != slot.game() {
+        // The client is told only the error's name; the host sees both games (doc 22).
+        tracing::warn!(
+            seed = b.seed_name(),
+            slot = %c.name,
+            sent = %c.game,
+            expected = %slot.game(),
+            "Connect refused InvalidGame: the client's game is not the slot's"
+        );
         errors.push("InvalidGame");
     }
     let min = slot.minimum_client_version();

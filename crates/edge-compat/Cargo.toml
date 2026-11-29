@@ -26,8 +26,12 @@ tracing.workspace = true
 yawc.workspace = true
 
 [dev-dependencies]
+# A seed of a world with `compat` (doc 22), filled as the server fills one.
+data-fill = { path = "../data-fill" }
 log = { path = "../log" }
 tokio = { workspace = true, features = ["sync", "macros", "rt"] }
+# Reads the refusal's log line in a test.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [lints]
 workspace = true
