@@ -1231,8 +1231,9 @@ impl Steps<'_, '_> {
     /// once with none of the groups' items (`also_held` held); [`Steps::halve`] then walks the
     /// groups in order, adding for each half what its groups share and taking it back after.
     ///
-    /// The room is left holding what it held before the groups, and `prev` their placements:
-    /// the caller adds every placement for the finished room.
+    /// The room is left as the last group's state with its placements held (nothing after the
+    /// last group needs its additions taken back), and `prev` the groups' placements: the
+    /// caller adds every placement for the finished room, which only adds to that state.
     fn split(
         &mut self,
         groups: &[&[Given]],
@@ -1257,7 +1258,7 @@ impl Steps<'_, '_> {
         let picked = self.profile.nanos[2];
         self.room.models.iter_mut().for_each(Reach::keep_journal);
         prev.clear();
-        let done = self.halve(groups, locs, placed, prev);
+        let done = self.halve(groups, locs, placed, prev, true);
         self.room.models.iter_mut().for_each(Reach::end_journal);
         self.room.absorb(&mut self.stats);
         self.profile.journaled = self.profile.journaled.max(self.room.journal_peak);
@@ -1272,20 +1273,22 @@ impl Steps<'_, '_> {
     /// group that fits the state ([`Steps::fits`]): place it, adding to `put`. One that does
     /// not: its two halves as groups. Several: the first half with the second half's items
     /// held too, then the second half with the first half's items where they now are; each
-    /// addition is taken back when its half is done.
+    /// addition is taken back when its half is done, unless `last`: nothing comes after these
+    /// groups, so what the last half added stays (taking it back would only be redone).
     fn halve(
         &mut self,
         groups: &[&[Given]],
         locs: &mut Live<(u16, u32)>,
         placed: &mut [Vec<Option<Given>>],
         put: &mut Vec<((u16, u32), Given)>,
+        last: bool,
     ) -> Result<(), FillError> {
         if let [group] = groups {
             if !self.fits(group, locs) {
                 self.charge_division(group)?;
                 self.divided += 1;
                 let (first, second) = group.split_at(group.len() / 2);
-                return self.halve(&[first, second], locs, placed, put);
+                return self.halve(&[first, second], locs, placed, put, last);
             }
             self.rounds += 1;
             self.note_reached();
@@ -1298,14 +1301,16 @@ impl Steps<'_, '_> {
         }
         self.room.settle();
         let from = put.len();
-        self.halve(first, locs, placed, put)?;
+        self.halve(first, locs, placed, put, false)?;
         self.room.undo(&marks);
         for &((p, l), g) in &put[from..] {
             self.room.hold(usize::from(p), l, g);
         }
         self.room.settle();
-        self.halve(second, locs, placed, put)?;
-        self.room.undo(&marks);
+        self.halve(second, locs, placed, put, last)?;
+        if !last {
+            self.room.undo(&marks);
+        }
         Ok(())
     }
 }
