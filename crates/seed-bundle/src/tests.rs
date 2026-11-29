@@ -282,3 +282,14 @@ fn slots_out_of_order_with_gaps_in_their_ids_are_valid() {
     assert_eq!(b.slot(40).map(|s| s.name.as_str()), Some("B"));
     assert!(import_v1(v.to_string().as_bytes(), 1 << 26).is_ok());
 }
+
+/// A slot is found by its id at its index, and by a search when slots are numbered otherwise;
+/// an id no slot has finds none.
+#[test]
+fn a_slot_is_found_by_id_in_any_numbering() {
+    let mut b = parse(&good()).unwrap();
+    assert_eq!((b.slot(1).unwrap().name.as_str(), b.slot(2).unwrap().name.as_str()), ("A", "B"));
+    assert!(b.slot(0).is_none() && b.slot(3).is_none());
+    b.slots.reverse();
+    assert_eq!((b.slot(1).unwrap().name.as_str(), b.slot(2).unwrap().name.as_str()), ("A", "B"));
+}
