@@ -1,7 +1,7 @@
 //! The session state machine (doc 21 sections 2.1 to 2.4 and 2.8): items deduplicated by
 //! delivery uid, checks kept in one bitset and re-sent on every `Live`, acks gated on
 //! `saved(gen)`, backoff, and checks on every frame from the server.
-use crate::blob::{Blob, LocalSave, Mode, Source, Token, sdk_version};
+use crate::blob::{Blob, LocalSave, Mode, Source, Token, cap, sdk_version};
 use crate::{Error, World, keys, text::clean};
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::{format, string::String, string::ToString, vec, vec::Vec};
@@ -308,15 +308,18 @@ impl Session {
     }
 
     /// A new multiworld session. With no token it waits in `Pairing`. `jitter_seed` feeds the
-    /// backoff's jitter (the host's entropy; the core has no rng of its own).
-    #[must_use]
+    /// backoff's jitter (the host's entropy; the core has no rng of its own). A host or room key
+    /// above its blob cap is `sdk.bad_address`.
     pub fn online(
         world: World,
         host: &str,
         room: &str,
         token: Option<Secret>,
         jitter_seed: u64,
-    ) -> Self {
+    ) -> Result<Self, Error> {
+        if host.len() > cap::HOST || room.len() > cap::ROOM {
+            return Err(Error::new(keys::BAD_ADDRESS, "host or room key above its cap"));
+        }
         let token = token.map(|secret| Token { host: host.into(), room: room.into(), secret });
         let mode = Mode::Online {
             host: host.into(),
@@ -327,7 +330,7 @@ impl Session {
             epoch: Epoch(0),
         };
         let state = Self::fresh_blob(&world, mode);
-        Self::with(world, state, jitter_seed)
+        Ok(Self::with(world, state, jitter_seed))
     }
 
     /// A new room of one over a filled seed (raw deflate of the v2 seed file).
@@ -612,7 +615,14 @@ impl Session {
     }
 
     fn welcome(&mut self, w: &Welcome) {
-        self.slot = w.caller.slot.or(w.slot.as_ref().map(|s| s.index));
+        let slot = w.caller.slot.or(w.slot.as_ref().map(|s| s.index));
+        if slot.is_some_and(|s| !cap::slot(s)) {
+            // Stored, it would make the save unloadable.
+            self.error(keys::FRAME_INVALID, Retry::Never);
+            self.out.push(Output::Close);
+            return self.closed();
+        }
+        self.slot = slot;
         self.limits = Some(w.limits);
         // The server already holds its stored cursor; an ack at or below it says nothing.
         self.acked = w.applied.0;
@@ -757,7 +767,8 @@ impl Session {
     /// and not delivered.
     fn grant(&mut self, g: &ItemGrant, seq: Option<Seq>) {
         let name = self.world.item_name(g.item).map(String::from);
-        let (Some(name), true) = (name, g.is_consistent()) else {
+        let finder_ok = g.from.is_none_or(cap::slot);
+        let (Some(name), true, true) = (name, g.is_consistent(), finder_ok) else {
             return self.error(keys::FRAME_INVALID, Retry::Never);
         };
         let source = source_of(g);

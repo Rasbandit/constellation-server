@@ -16,10 +16,10 @@
 use crate::{Error, World, keys};
 use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
 use bits::BitSet;
-use proto::cwp::{MAX_SAFE, MAX_SAFE_I64, NAME_MAX, Secret};
+use proto::cwp::{MAX_SAFE, MAX_SAFE_I64, Secret};
 use proto::{Epoch, ItemSeq, Seq, SlotNo};
 use rando_limits::{
-    Limits, ROOM_MAX_PLAYERS, SAVE_BLOB_MAX_BYTES, SAVE_GIVEN_MAX, SAVE_HINTS_MAX,
+    ROOM_MAX_PLAYERS, SAVE_BLOB_MAX_BYTES, SAVE_GIVEN_MAX, SAVE_HINTS_MAX,
     SAVE_SEED_MAX_INFLATED_BYTES, START_ITEMS_MAX,
 };
 
@@ -115,6 +115,27 @@ pub struct Blob {
 
 fn invalid(detail: impl Into<String>) -> Error {
     Error::new(keys::SAVE_INVALID, detail)
+}
+
+/// The caps a blob's fields must meet. `decode` refuses a blob past them, and the session checks
+/// every value against them where it enters, so it never saves a blob it could not load.
+pub(crate) mod cap {
+    use proto::SlotNo;
+    use rando_limits::{Limits, ROOM_MAX_PLAYERS};
+
+    /// World name, bytes.
+    pub const WORLD_NAME: usize = Limits::DESIGN.world_name_max_bytes;
+    /// World version, bytes.
+    pub const WORLD_VERSION: usize = Limits::DESIGN.world_version_max_bytes;
+    /// Server host, bytes, for the session and its token.
+    pub const HOST: usize = Limits::DESIGN.world_url_max_bytes;
+    /// Room key, bytes, for the session and its token.
+    pub const ROOM: usize = proto::cwp::NAME_MAX;
+
+    /// A slot number a room can have: the session's own, or a placed item's finder.
+    pub const fn slot(s: SlotNo) -> bool {
+        s.0 as usize <= ROOM_MAX_PLAYERS
+    }
 }
 
 /// This SDK's version, from the crate version.
@@ -364,9 +385,8 @@ impl Blob {
             }
             _ => {}
         }
-        let l = Limits::DESIGN;
-        let name = r.str(l.world_name_max_bytes, "world name")?;
-        let version = r.str(l.world_version_max_bytes, "world version")?;
+        let name = r.str(cap::WORLD_NAME, "world name")?;
+        let version = r.str(cap::WORLD_VERSION, "world version")?;
         let hash = r.fixed::<32>()?;
         if (&name, &version, hash) != (&world.name, &world.version, world.hash) {
             return Err(Error::new(keys::WORLD_MISMATCH, format!("saved for {name} {version}")));
@@ -380,15 +400,17 @@ impl Blob {
         let locations = world.location_count();
         let mut checked = BitSet::new(locations);
         let mode = if online {
-            let host = r.str(l.world_url_max_bytes, "host")?;
-            let room = r.str(NAME_MAX, "room key")?;
-            let slot = r.upto(ROOM_MAX_PLAYERS as u64 + 1, "slot")?;
-            let slot = slot.checked_sub(1).map(|s| SlotNo(s as u32));
+            let host = r.str(cap::HOST, "host")?;
+            let room = r.str(cap::ROOM, "room key")?;
+            let slot = r.u()?.checked_sub(1).map(|s| SlotNo(u32::try_from(s).unwrap_or(u32::MAX)));
+            if slot.is_some_and(|s| !cap::slot(s)) {
+                return Err(invalid("slot above the room cap"));
+            }
             let token = match r.take(1)?[0] {
                 0 => None,
                 1 => Some(Token {
-                    host: r.str(l.world_url_max_bytes, "token host")?,
-                    room: r.str(NAME_MAX, "token room")?,
+                    host: r.str(cap::HOST, "token host")?,
+                    room: r.str(cap::ROOM, "token room")?,
                     secret: Secret::new(r.str(proto::cwp::SECRET_MAX, "token")?)
                         .map_err(|_| invalid("token is not a CWP secret"))?,
                 }),
@@ -468,8 +490,8 @@ fn decode_given(r: &mut R<'_>) -> Result<BTreeSet<Source>, Error> {
             Some((pf, _, _)) => (pf + d, r.i()?),
             None => (d, r.i()?),
         };
-        if from as usize > ROOM_MAX_PLAYERS {
-            return Err(invalid(format!("slot {from} is above {ROOM_MAX_PLAYERS}")));
+        if !cap::slot(SlotNo(from)) {
+            return Err(invalid(format!("slot {from} is above the room cap")));
         }
         let copy = r.upto(u64::from(u32::MAX), "copy")? as u32;
         let t = (from, location, copy);

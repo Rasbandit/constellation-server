@@ -2,7 +2,7 @@
 //! match) and its id tables, read from `rando.lock` (doc 19 section 3.1). A location is its
 //! dense index here (position in id order), which the checked bitset and the local check list
 //! use; ids appear only on the wire and in the API.
-use crate::{Error, keys, text::clean};
+use crate::{Error, blob::cap, keys, text::clean};
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use rando_limits::{
     LOCK_FORMAT, LockIdError, LockIds, MANIFEST_NAME_MAX_BYTES, WORLD_TABLE_MAX, is_lock_format,
@@ -68,6 +68,9 @@ impl World {
         }
         let name =
             lock.get("world").and_then(Value::as_str).ok_or_else(|| bad("no `world` string"))?;
+        if name.len() > cap::WORLD_NAME || version.len() > cap::WORLD_VERSION {
+            return Err(bad("world name or version above its cap"));
+        }
         let location_names = table(&lock, "checks")?;
         let items = table(&lock, "items")?.into_iter().map(|(n, id)| (id, n)).collect();
         let mut locations: Vec<i64> = location_names.values().copied().collect();

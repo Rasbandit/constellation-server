@@ -47,6 +47,8 @@ pub mod keys {
     pub const FRAME_INVALID: &str = "sdk.frame_invalid";
     /// The world's id table (`rando.lock`) could not be read.
     pub const WORLD_INVALID: &str = "sdk.world_invalid";
+    /// The host or room key is malformed or above its cap.
+    pub const BAD_ADDRESS: &str = "sdk.bad_address";
 }
 
 /// A synchronous error: a mistake in the call (doc 21 section 1.3).

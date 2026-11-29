@@ -72,7 +72,9 @@ impl Rig {
         }
     }
     fn online() -> Self {
-        Self::new(Session::online(world(), HOST, ROOM, Some(Secret::new(TOKEN).unwrap()), 1))
+        Self::new(
+            Session::online(world(), HOST, ROOM, Some(Secret::new(TOKEN).unwrap()), 1).unwrap(),
+        )
     }
     fn resume(blob: &[u8]) -> Self {
         Self::new(Session::resume(world(), blob, 1).unwrap())
@@ -658,6 +660,54 @@ fn frame_checks() {
     assert_eq!(r.offered.len(), rando_limits::CWP_FRAMES_PER_POLL_MAX, "per-poll frame cap");
     r.poll();
     assert_eq!(r.offered.len(), 300, "the rest on the next poll");
+}
+
+/// Whatever a session accepted, its blob loads again: one hostile frame must not make the save
+/// unloadable (doc 21 section 2.4, last row).
+fn saves_and_resumes(r: &mut Rig) {
+    let blob = r.save();
+    assert!(Session::resume(world(), &blob, 1).is_ok(), "the save stays loadable");
+}
+
+#[test]
+fn a_hostile_welcome_or_grant_never_reaches_the_save() {
+    let mut r = Rig::online();
+    let mut w: Value = serde_json::from_str(&welcome("ok")).unwrap();
+    w["caller"]["slot"] = json!(5000);
+    r.connect(&w.to_string());
+    assert_eq!(r.errors(), [keys::FRAME_INVALID], "a slot above the room cap");
+    assert_ne!(r.s.status(), &Status::Live);
+    assert!(matches!(r.s.state().mode, Mode::Online { slot: None, .. }), "not stored");
+    saves_and_resumes(&mut r);
+
+    let (mut r, _) = played(0);
+    let mut g = grant_n(1, 2);
+    g["data"]["from"] = json!(5000);
+    r.recv(&g.to_string());
+    assert!(r.offered.is_empty(), "a finder above the room cap is not delivered");
+    assert_eq!(r.errors(), [keys::FRAME_INVALID]);
+    r.recv(&grants(1..=1));
+    assert_eq!(r.offered, [1], "a good grant still is");
+    saves_and_resumes(&mut r);
+}
+
+#[test]
+fn over_long_names_are_refused_where_they_enter() {
+    let l = rando_limits::Limits::DESIGN;
+    let online = |host: &str, room: &str| Session::online(world(), host, room, None, 1);
+    let host = "h".repeat(l.world_url_max_bytes + 1);
+    assert_eq!(online(&host, ROOM).unwrap_err().key, keys::BAD_ADDRESS);
+    let room = "r".repeat(proto::cwp::NAME_MAX + 1);
+    assert_eq!(online(HOST, &room).unwrap_err().key, keys::BAD_ADDRESS);
+    let host = "h".repeat(l.world_url_max_bytes);
+    let room = "r".repeat(proto::cwp::NAME_MAX);
+    let mut r = Rig::new(online(&host, &room).unwrap());
+    saves_and_resumes(&mut r);
+    let name = "w".repeat(l.world_name_max_bytes + 1);
+    let lock = format!(r#"{{"world":"{name}","items":{{}},"checks":{{}}}}"#);
+    assert_eq!(World::from_lock(&lock, "1", HASH).unwrap_err().key, keys::WORLD_INVALID);
+    let version = "1".repeat(l.world_version_max_bytes + 1);
+    assert_eq!(World::from_lock(LOCK, &version, HASH).unwrap_err().key, keys::WORLD_INVALID);
 }
 
 #[test]
