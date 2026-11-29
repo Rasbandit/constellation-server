@@ -270,11 +270,17 @@ fn fill_on(
         (room::Compiled::shared(on.0.clone(), &insts)?, Vec::new())
     };
     let seats = room.seats();
-    let (filled, spheres) = room::fill_room_spheres(
-        &seats,
-        &mut SpecRng::from_u64(rng_seed),
-        rando_limits::FILL_MAX_ATTEMPTS,
-    )?;
+    // The one routing of a room to its fill.
+    let (filled, spheres) = if seats.len() > rando_limits::FILL_EXACT_MAX_PLAYERS {
+        let level = crate::spread::Interdependence::for_room(seats.len());
+        crate::spread::fill_room_spread(&seats, rng_seed, level)?
+    } else {
+        room::fill_room_spheres(
+            &seats,
+            &mut SpecRng::from_u64(rng_seed),
+            rando_limits::FILL_MAX_ATTEMPTS,
+        )?
+    };
     if let Some(p) = filled.beatable.iter().position(|b| !b) {
         return Err(GenerateError::Unbeatable { player: p });
     }
@@ -439,6 +445,50 @@ mod tests {
         let (flagged, lowest) = super::capacity(&c.seats(), &insts);
         assert_eq!(flagged, 2);
         assert!(lowest < 1000, "{lowest}");
+    }
+
+    /// The one routing: a room of `FILL_EXACT_MAX_PLAYERS` is filled by the exact fill, one
+    /// more player by the sphere-preserving fill, and the two fills place otherwise (so the
+    /// test tells them apart). Fails if the threshold or the routing moves.
+    #[test]
+    fn rooms_over_the_exact_cap_take_the_sphere_preserving_fill() {
+        use crate::room::{self, Given};
+        use crate::spread::{Interdependence, fill_room_spread};
+        let (m, inst) = crate::synth::uploaded(&Shape { checks: 120, ..Shape::default() }, 3, 0);
+        let w = World::load(&m).unwrap();
+        for n in [rando_limits::FILL_EXACT_MAX_PLAYERS, rando_limits::FILL_EXACT_MAX_PLAYERS + 1] {
+            let players = crate::synth::players(&inst, n);
+            let bundle = super::generate(&m, "s", &players, 7).unwrap();
+            let insts: Vec<_> = players.iter().map(|p| &p.instance).collect();
+            let c = Compiled::shared(w.clone(), &insts).unwrap();
+            let seats = c.seats();
+            let spread = fill_room_spread(&seats, 7, Interdependence::for_room(n)).unwrap().0;
+            let exact = room::fill_room_spheres(
+                &seats,
+                &mut spec_rng::SpecRng::from_u64(7),
+                rando_limits::FILL_MAX_ATTEMPTS,
+            )
+            .unwrap()
+            .0;
+            let rows = |placed: &[Vec<Option<Given>>]| {
+                let rows = room::placements(&seats, placed, None).unwrap();
+                rows.into_iter()
+                    .map(|r| r.into_iter().map(|x| (x.location, x.item, x.receiver)).collect())
+                    .collect::<Vec<Vec<_>>>()
+            };
+            let got: Vec<Vec<_>> = bundle
+                .slots
+                .iter()
+                .map(|s| s.locations.iter().map(|x| (x.location, x.item, x.receiver)).collect())
+                .collect();
+            let (want, other) = if n > rando_limits::FILL_EXACT_MAX_PLAYERS {
+                (rows(&spread.placed), rows(&exact.placed))
+            } else {
+                (rows(&exact.placed), rows(&spread.placed))
+            };
+            assert_eq!(got, want, "{n} players");
+            assert_ne!(got, other, "{n} players: the fills cannot be told apart");
+        }
     }
 
     #[test]
