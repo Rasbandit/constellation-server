@@ -986,18 +986,24 @@ mod tests {
     }
 
     /// Issue 212: rooms of worlds where one key hides everything behind it, on seeds the
-    /// rounds in drawn order were stuck on at every attempt (keys at 16 and 22 players; since
-    /// rounds hold at most `rando_limits::FILL_ROUND_MAX` items, chain at 22 is no longer
-    /// stuck, and on chain at 17, seed 1, the one chain room found still stuck, deepest first
-    /// now gives the longer chains, 76 spheres to 70; keys at 22, seed 1, divides but moves
-    /// nothing). In the order drawn, rounds divided where they do not fit and items moved in place,
-    /// they fill in one pass, sound, and the item chains stay at least as long as deepest first
-    /// gives (counted in spheres). The rounds as they were are stuck on the same room and seed.
+    /// rounds in drawn order were stuck on at every attempt (chain at 17 players, keys at 16
+    /// and 22; since rounds hold at most `rando_limits::FILL_ROUND_MAX` items, chain at 22 is
+    /// no longer stuck, and keys at 22, seed 1, divides but moves nothing). In the order drawn,
+    /// rounds divided where they do not fit and items moved in place, they fill in one pass,
+    /// sound. On the key rooms the item chains are longer than deepest first gives (counted in
+    /// spheres); on chain at 17 they are shorter, 70 spheres to 76, pinned so a change shows.
+    /// The rounds as they were are stuck on the same room and seed.
     #[test]
     fn rooms_of_chains_fill_in_one_pass_by_repair_where_drawn_order_was_stuck() {
-        let rooms: [(Hostile, usize, &[u64]); 2] =
-            [(Hostile::Keys, 16, &[1, 2]), (Hostile::Keys, 22, &[2])];
-        for (how, players, seeds) in rooms {
+        // Per room: the seeds, and the spheres pinned (filled, deepest first) where the
+        // filled chains are not the longer.
+        type Case = (Hostile, usize, &'static [u64], Option<(usize, usize)>);
+        let rooms: [Case; 3] = [
+            (Hostile::Chain, 17, &[1], Some((70, 76))),
+            (Hostile::Keys, 16, &[1, 2], None),
+            (Hostile::Keys, 22, &[2], None),
+        ];
+        for (how, players, seeds, pinned) in rooms {
             let c = room(&Shape::hostile(how), 1, players).unwrap();
             let seats = c.seats();
             for &seed in seeds {
@@ -1016,12 +1022,11 @@ mod tests {
                 };
                 let deepest =
                     baseline(&c, seed, |_| Rule { deepest: true, repair: true }).expect(&at);
-                assert!(
-                    spheres(&f) > spheres(&deepest),
-                    "{at}: {} against {}",
-                    spheres(&f),
-                    spheres(&deepest)
-                );
+                let got = (spheres(&f), spheres(&deepest));
+                match pinned {
+                    Some(want) => assert_eq!(got, want, "{at}"),
+                    None => assert!(got.0 > got.1, "{at}: {} against {}", got.0, got.1),
+                }
                 let drawn = baseline(&c, seed, drawn);
                 assert!(drawn.is_err_and(|e| e.contains("Stuck")), "{at}: drawn order filled");
             }

@@ -326,6 +326,8 @@ pub const SHUFFLE_ERROR_MAX_BYTES: usize = 4096;
 /// light, heavy and mixed bench rooms at 100 players, measured on PR 243). A room of this
 /// many players or fewer is filled as without the cap.
 pub const FILL_ROUND_MAX: usize = 16;
+// A round is cut by `chunks`, which panics on 0.
+const _: () = assert!(FILL_ROUND_MAX > 0);
 
 /// Placed items an exact fill tries to move, one fresh solve of the room each, for one item
 /// that has nowhere to go (`data_fill::room`, `displace`), before the attempt counts as stuck
