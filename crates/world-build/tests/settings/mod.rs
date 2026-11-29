@@ -5,34 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use super::support::{rando, text};
+use super::support::{Temp, rando, text};
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cinderfall")
-}
-
-/// A fresh folder for one test, removed on drop.
-struct Temp(PathBuf);
-
-impl Temp {
-    fn new(name: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("rando-settings-{name}-{}", std::process::id()));
-        drop(std::fs::remove_dir_all(&p));
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-    fn write(&self, rel: &str, t: &str) -> String {
-        let p = self.0.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, t).unwrap();
-        p.to_str().unwrap().to_owned()
-    }
-}
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        drop(std::fs::remove_dir_all(&self.0));
-    }
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -50,7 +26,7 @@ fn copy_dir(from: &Path, to: &Path) {
 
 #[test]
 fn check_reports_each_error_with_its_place_and_help() {
-    let t = Temp::new("check");
+    let t = Temp::new("settings-check");
     let f = t
         .write("mira.randoset", "settings for cinderfall\ndifficulty = expret\nrelics_neded = 2\n");
     let world = fixture();
@@ -70,7 +46,7 @@ fn check_reports_each_error_with_its_place_and_help() {
 
 #[test]
 fn settings_json_prints_canonical_json_and_the_hash() {
-    let t = Temp::new("json");
+    let t = Temp::new("settings-json");
     let f = t.write(
         "mira.randoset",
         "settings for cinderfall\nplayer \"Mira\"\nrelics_needed = between(1, 3)\n",
@@ -92,7 +68,7 @@ fn settings_json_prints_canonical_json_and_the_hash() {
 
 #[test]
 fn the_world_is_found_by_from_and_by_walking_up() {
-    let t = Temp::new("find");
+    let t = Temp::new("settings-find");
     copy_dir(&fixture(), &t.0.join("cinderfall"));
     let preset = t.write(
         "cinderfall/presets/quick.randoset",
@@ -126,7 +102,7 @@ fn the_world_is_found_by_from_and_by_walking_up() {
 
 #[test]
 fn a_randopack_serves_as_the_world() {
-    let t = Temp::new("pack");
+    let t = Temp::new("settings-pack");
     copy_dir(&fixture(), &t.0.join("w"));
     t.write("w/LICENSE", "All rights reserved.\n");
     let pack = t.0.join("w.randopack");
@@ -146,7 +122,7 @@ fn a_randopack_serves_as_the_world() {
 
 #[test]
 fn fmt_formats_settings_files_too() {
-    let t = Temp::new("fmt");
+    let t = Temp::new("settings-fmt");
     let f = t.write("mira.randoset", "settings for cinderfall\ndifficulty=expert # mine\n");
     let o = rando(&["fmt", t.0.to_str().unwrap(), "--check"]);
     assert!(!o.status.success());
@@ -174,7 +150,7 @@ const ROLLED: &str = "settings for cinderfall\nplayer \"Mira\"\ndifficulty = any
 
 #[test]
 fn settings_roll_prints_the_rolled_file_the_same_every_time() {
-    let t = Temp::new("roll");
+    let t = Temp::new("settings-roll");
     let f = t.write("mira.randoset", ROLLED);
     let world = fixture();
     let w = world.to_str().unwrap();
@@ -236,7 +212,7 @@ fn generate_with(t: &Temp, settings: &str, out: &str, extra: &[&str]) -> Output 
 
 #[test]
 fn generate_with_settings_rolls_places_and_records_the_draws() {
-    let t = Temp::new("generate");
+    let t = Temp::new("settings-generate");
     let a = generate_with(&t, ROLLED, "a", &[]);
     assert!(a.status.success(), "{}", text(&a.stderr));
     let b = generate_with(&t, ROLLED, "b", &[]);
@@ -381,7 +357,7 @@ fn with_lamp(t: &Temp) -> PathBuf {
 /// as its spec. Nothing is dropped (D-121).
 #[test]
 fn cosmetic_values_reach_the_engine_and_the_seat() {
-    let t = Temp::new("cosmetic");
+    let t = Temp::new("settings-cosmetic");
     let w = with_lamp(&t);
     let (made, slots) = generated(&w, "settings for cinderfall\nlamp_color = red\n", 1);
     assert_eq!(made.spoiler["settings"]["P1"]["options"]["lamp_color"], "red");
@@ -510,14 +486,14 @@ fn a_soft_line_that_breaks_the_seed_is_dropped_and_the_seed_made_again() {
             .iter()
             .all(|p| !(p["location"] == "cliff_cave" && p["item"] == "bombs"))
     );
-    let t = Temp::new("strict-breaks");
+    let t = Temp::new("settings-strict-breaks");
     let r = generate_with(&t, "settings for cinderfall\nplace bombs at cliff_cave\n", "out", &[]);
     assert!(!r.status.success());
 }
 
 #[test]
 fn what_the_engine_does_not_read_yet_is_refused_by_name() {
-    let t = Temp::new("not-yet");
+    let t = Temp::new("settings-not-yet");
     let cases = [
         ("keep_moving = strong\n", "`keep_moving`, other than its default, is not supported yet"),
         (
