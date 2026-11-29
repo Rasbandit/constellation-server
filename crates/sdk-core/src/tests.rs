@@ -113,8 +113,8 @@ impl Rig {
         assert!(matches!(self.io.pop(), Some(Output::Connect { .. })), "asks to connect");
         self.s.feed(Input::Opened);
         self.poll();
-        let hello = self.sent.pop_front().unwrap();
-        assert!(matches!(hello, ClientFrame::Hello(_)));
+        let at = self.sent.iter().rposition(|f| matches!(f, ClientFrame::Hello(_)));
+        let hello = self.sent.remove(at.expect("a hello is sent")).unwrap();
         self.recv(welcome);
         hello
     }
@@ -801,6 +801,30 @@ fn backoff_has_full_jitter_under_its_ceiling() {
         r.s.feed(Input::Opened);
         r.poll();
     }
+}
+
+#[test]
+fn a_heartbeat_timeout_counts_once_and_a_healthy_link_resets_the_backoff() {
+    let (mut r, _) = played(0);
+    r.now += 75_000; // hb_ms 30 s times hb_slack 2.5
+    r.poll();
+    assert!(!r.io.contains(&Output::Close), "not yet silent past the slack");
+    r.now += 1;
+    r.poll();
+    assert!(r.io.contains(&Output::Close), "a silent server is dropped");
+    assert_eq!(r.s.status(), &Status::Offline { attempt: 1 });
+    r.s.feed(Input::Closed); // the host reports the close the session asked for
+    r.poll();
+    assert_eq!(r.s.status(), &Status::Offline { attempt: 1 }, "one failure, counted once");
+    r.now += 60_001;
+    r.connect(&welcome("ok"));
+    r.drop_link();
+    assert_eq!(r.s.status(), &Status::Offline { attempt: 2 }, "a short link is no reset");
+    r.connect(&welcome("ok"));
+    r.now += rando_limits::RECONNECT_HEALTHY_MS;
+    r.poll();
+    r.drop_link();
+    assert_eq!(r.s.status(), &Status::Offline { attempt: 1 }, "a healthy link starts over");
 }
 
 // ---- Give::Later, names, worlds -----------------------------------------------------------

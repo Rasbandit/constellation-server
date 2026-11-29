@@ -600,7 +600,8 @@ impl Session {
         self.in_flight.clear();
         self.paging = None;
         (self.conn_top, self.acked) = (0, 0);
-        if matches!(self.conn, Conn::Stopped | Conn::Idle) {
+        // Already down: the host reporting a close the session asked for is not a new failure.
+        if matches!(self.conn, Conn::Stopped | Conn::Idle | Conn::Down { .. }) {
             return;
         }
         self.attempt = self.attempt.saturating_add(1);
