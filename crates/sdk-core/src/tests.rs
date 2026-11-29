@@ -661,7 +661,8 @@ fn frame_checks() {
 #[test]
 fn a_never_retry_error_closes_and_cleans_its_key() {
     let (mut r, _) = played(0);
-    let revoked = json!({"op":"error","code":2012,"key":"auth.token_revoked\u{7}","retry":"never"});
+    let revoked =
+        json!({"op":"error","code":2012,"key":"auth.token\u{202e}_revoked\u{7}","retry":"never"});
     r.recv(&revoked.to_string());
     assert_eq!(r.s.status(), &Status::Closed { key: "auth.token_revoked".into() });
     r.s.feed(Input::Closed);

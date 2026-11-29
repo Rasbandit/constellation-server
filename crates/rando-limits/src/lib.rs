@@ -469,9 +469,53 @@ pub const RECONNECT_BACKOFF_MAX_MS: u64 = 60_000;
 /// A connection up this long is healthy: the backoff starts over (doc 01 D1.7: 30 s).
 pub const RECONNECT_HEALTHY_MS: u64 = 30_000;
 
+/// Unicode general category Cf (format), Unicode 15.1: the bidirectional overrides, zero-width
+/// characters and the rest a player name may not hold (doc 20 section 7.1).
+const FORMAT_CHARS: &[(u32, u32)] = &[
+    (0xAD, 0xAD),
+    (0x600, 0x605),
+    (0x61C, 0x61C),
+    (0x6DD, 0x6DD),
+    (0x70F, 0x70F),
+    (0x890, 0x891),
+    (0x8E2, 0x8E2),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+];
+
+/// A control or format character: text shown to a player (a name, a key, a label) never
+/// holds one, so a bidirectional override cannot reorder what is displayed.
+#[must_use]
+pub fn is_invisible(c: char) -> bool {
+    let n = u32::from(c);
+    c.is_control() || FORMAT_CHARS.iter().any(|(a, b)| (*a..=*b).contains(&n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controls_and_format_characters_are_invisible() {
+        for c in ['\u{7}', '\u{202e}', '\u{200b}', '\u{feff}', '\u{e0041}'] {
+            assert!(is_invisible(c), "{c:?}");
+        }
+        for c in ['a', ' ', '\u{e9}', '\u{4e2d}'] {
+            assert!(!is_invisible(c), "{c:?}");
+        }
+    }
 
     #[test]
     fn format_and_settings_caps_are_their_design_values() {
