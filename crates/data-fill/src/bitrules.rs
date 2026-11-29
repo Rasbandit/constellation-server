@@ -2,7 +2,8 @@
 //! windows that must all hold. An atom is "at least n of this item", "this counter
 //! (or group sum) is at least n", "this region is reached", or a comparison over options and
 //! rolls alone, which a seed decides once. A solve keeps one bit per atom and answers such a
-//! rule with a few bit tests; a rule of any other shape, of more than
+//! rule with a few bit tests. A threshold over `max`, `min`, a constant sum or a product passes
+//! into its operands (`Builder::at_least`). A rule of any other shape, of more than
 //! `rando_limits::RULE_BITS_MAX_TERMS` terms or of a term of more than
 //! `rando_limits::RULE_BITS_MAX_TERM_TESTS` tests, stays bytecode, and so does every rule once the
 //! world holds `rando_limits::RULE_BITS_MAX_WORLD_TESTS` tests.
@@ -129,14 +130,6 @@ pub(crate) static NONE: Bits = Bits {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct And {
     atoms: Vec<u16>,
-}
-
-/// An integer node while compiling: a value an atom can count, a constant, or anything else
-/// that reads options and rolls only.
-enum Int {
-    Read(usize, u16),
-    K(i64),
-    Fixed,
 }
 
 struct Builder<'a> {
@@ -380,22 +373,25 @@ impl Builder<'_> {
                 (acc, at + usize::from(k) * usize::from(iw))
             }
             Node::Cmp(o) => {
-                let (x, e) = self.int(at)?;
-                let (y, e) = self.int(e)?;
-                // `CMP_OPS` order: 2 lt, 3 le, 4 gt, 5 ge. A value against a constant floor.
-                let (kind, idx, floor) = match (x, y, o) {
-                    (Int::Read(kind, i), Int::K(k), 5) | (Int::K(k), Int::Read(kind, i), 3) => {
-                        (kind, i, k)
-                    }
-                    (Int::Read(kind, i), Int::K(k), 4) | (Int::K(k), Int::Read(kind, i), 2) => {
-                        (kind, i, k + 1)
-                    }
-                    (Int::Read(..), ..) | (_, Int::Read(..), _) => return None,
-                    // Options and rolls on both sides: the seed decides it.
-                    _ => return Some((self.fixed(pc)?, e)),
+                let mid = self.skip(at)?;
+                let end = self.skip(mid)?;
+                // Options and rolls on both sides: the seed decides it.
+                if self.fixed_ints(at, 2).is_some() {
+                    return Some((self.fixed(pc)?, end));
+                }
+                let konst = |p: usize| match node(code, p, w.widths) {
+                    Some((Node::Int(v), _)) => Some(i64::from(v)),
+                    _ => None,
                 };
-                let n = u16::try_from(floor).ok().filter(|n| *n >= 1)?;
-                (self.atom(kind, idx, n)?, e)
+                // `CMP_OPS` order: 2 lt, 3 le, 4 gt, 5 ge. A value against a constant floor.
+                let (side, floor) = match (o, konst(at), konst(mid)) {
+                    (5, _, Some(k)) => (at, k),
+                    (4, _, Some(k)) => (at, k + 1),
+                    (3, Some(k), _) => (mid, k),
+                    (2, Some(k), _) => (mid, k + 1),
+                    _ => return None,
+                };
+                (self.at_least(side, floor)?.0, end)
             }
             Node::TimeAny(m) => {
                 let mask = w.mask(usize::from(m));
@@ -428,30 +424,121 @@ impl Builder<'_> {
         })
     }
 
-    /// The integer node at `pc` and the offset after it; `None` for arithmetic over values a
-    /// solve changes.
-    fn int(&self, pc: usize) -> Option<(Int, usize)> {
-        let (n, at) = node(self.w.code(), pc, self.w.widths)?;
+    /// "The integer node at `pc` is at least `k`" as terms, and the offset after it. Every value
+    /// a solve reads (copies, counters, group sums) is at least 0 and only grows, and the
+    /// loader allows only operations that keep that order (`World::node_ok`), so a threshold
+    /// passes into the operands: `max(a, b) >= k` is `a >= k` or `b >= k`, `min(a, b) >= k`
+    /// is both, `a + c >= k` is `a >= k - c`, `a * f >= k` is `a >= ceil(k / f)` and
+    /// `a / d >= k` is `a >= k * d` (`d > 0`). `None` for a sum of two values a solve changes
+    /// and for options or rolls beside one (the bytecode answers those).
+    fn at_least(&mut self, pc: usize, k: i64) -> Option<(Vec<And>, usize)> {
+        let w = self.w;
+        let (n, at) = node(w.code(), pc, w.widths)?;
+        let holds = |v: bool| if v { vec![And::default()] } else { Vec::new() };
+        let read = |b: &mut Self, kind: usize, idx: u16| match u16::try_from(k) {
+            _ if k <= 0 => Some(holds(true)),
+            Ok(n) => b.atom(kind, idx, n),
+            Err(_) => None,
+        };
         Some(match n {
-            Node::Int(v) => (Int::K(i64::from(v)), at),
-            Node::Count(i) => (Int::Read(ITEM, i), at),
-            Node::Counter(c) => (Int::Read(COUNTER, c), at),
-            Node::Group(g) => (Int::Read(GROUP, g), at),
-            Node::Opt(_) | Node::Roll(_) => (Int::Fixed, at),
-            Node::Fold(_, k) => (Int::Fixed, self.fixed_ints(at, usize::from(k))?),
-            Node::Pair(_) => (Int::Fixed, self.fixed_ints(at, 2)?),
+            Node::Int(v) => (holds(i64::from(v) >= k), at),
+            Node::Count(i) => (read(self, ITEM, i)?, at),
+            Node::Counter(c) => (read(self, COUNTER, c)?, at),
+            Node::Group(g) => (read(self, GROUP, g)?, at),
+            // No operands: the fold is 0 (`Env::i`).
+            Node::Fold(_, 0) => (holds(0 >= k), at),
+            Node::Fold(op @ (crate::section::op::MIN | crate::section::op::MAX), len) => {
+                let all = op == crate::section::op::MIN;
+                let mut acc = if all { holds(true) } else { Vec::new() };
+                let mut p = at;
+                for _ in 0..len {
+                    let (d, e) = self.at_least(p, k)?;
+                    p = e;
+                    acc = if all { Self::and(&acc, &d)? } else { Self::or(acc, d)? };
+                }
+                (acc, p)
+            }
+            Node::Fold(crate::section::op::ADD, len) => {
+                // Constants and at most one other operand.
+                let (mut sum, mut other, mut p) = (0i64, None, at);
+                for _ in 0..len {
+                    let e = self.skip(p)?;
+                    match node(w.code(), p, w.widths)? {
+                        (Node::Int(v), _) => sum = sum.checked_add(i64::from(v))?,
+                        _ if other.is_none() => other = Some(p),
+                        _ => return None,
+                    }
+                    p = e;
+                }
+                let terms = match other {
+                    Some(x) => self.at_least(x, k.checked_sub(sum)?)?.0,
+                    None => holds(sum >= k),
+                };
+                (terms, p)
+            }
+            Node::Pair(op) => {
+                let mid = self.skip(at)?;
+                let end = self.skip(mid)?;
+                let konst = |p: usize| match node(w.code(), p, w.widths) {
+                    Some((Node::Int(v), _)) => Some(i64::from(v)),
+                    _ => None,
+                };
+                let terms = match (op, konst(at), konst(mid)) {
+                    (_, Some(a), Some(b)) => {
+                        let v = if op == crate::section::op::MUL {
+                            a.saturating_mul(b)
+                        } else {
+                            a.checked_div_euclid(b).unwrap_or(0)
+                        };
+                        holds(v >= k)
+                    }
+                    (crate::section::op::MUL, Some(f), None)
+                    | (crate::section::op::MUL, None, Some(f)) => {
+                        let x = if konst(at).is_some() { mid } else { at };
+                        match f {
+                            0 => holds(0 >= k),
+                            // `ceil(k / f)` for any sign of `k`.
+                            f if f > 0 => self.at_least(x, -((-k).div_euclid(f)))?.0,
+                            _ => return None,
+                        }
+                    }
+                    (crate::section::op::DIV, None, Some(d)) if d > 0 => {
+                        self.at_least(at, k.checked_mul(d)?)?.0
+                    }
+                    _ => return None,
+                };
+                (terms, end)
+            }
             _ => return None,
         })
+    }
+
+    /// The offset after the integer node at `pc`.
+    fn skip(&self, pc: usize) -> Option<usize> {
+        let (n, at) = node(self.w.code(), pc, self.w.widths)?;
+        match n {
+            Node::Int(_)
+            | Node::Count(_)
+            | Node::Counter(_)
+            | Node::Group(_)
+            | Node::Opt(_)
+            | Node::Roll(_) => Some(at),
+            Node::Fold(_, k) => (0..k).try_fold(at, |p, _| self.skip(p)),
+            Node::Pair(_) => self.skip(self.skip(at)?),
+            _ => None,
+        }
     }
 
     /// The offset after `k` integer nodes from `pc` that read options, rolls and constants only.
     fn fixed_ints(&self, mut pc: usize, k: usize) -> Option<usize> {
         for _ in 0..k {
-            let (x, e) = self.int(pc)?;
-            if matches!(x, Int::Read(..)) {
-                return None;
-            }
-            pc = e;
+            let (n, at) = node(self.w.code(), pc, self.w.widths)?;
+            pc = match n {
+                Node::Int(_) | Node::Opt(_) | Node::Roll(_) => at,
+                Node::Fold(_, k) => self.fixed_ints(at, usize::from(k))?,
+                Node::Pair(_) => self.fixed_ints(at, 2)?,
+                _ => return None,
+            };
         }
         Some(pc)
     }
@@ -530,7 +617,9 @@ mod tests {
         let def = |d: usize| json!({"all": keys[d * 30..(d + 1) * 30].iter().map(|k| json!({"has": k})).collect::<Vec<_>>()});
         let defs: serde_json::Map<String, Value> =
             (0..5).map(|d| (format!("d{d}"), def(d))).collect();
-        let odd = json!({"ge": [{"int": ["*", {"count": "c"}, 2]}, 2]});
+        // A sum of two values a solve changes that is not a group sum stays bytecode.
+        let odd =
+            json!({"ge": [{"int": ["+", {"count": "c"}, {"int": ["max", {"count": "d"}, 0]}]}, 2]});
         let mut rules: Vec<Value> =
             (0..4).map(|d| json!({"all": [{"ref": format!("d{d}")}, odd]})).collect();
         rules.push(json!({"ref": "d4"}));
@@ -549,10 +638,10 @@ mod tests {
 
     /// The term cap at its edge: an OR of 16 distinct atoms is a bit rule, of 17 it is not.
     #[test]
-    fn the_seventeenth_term_stays_bytecode() {
-        assert_eq!(rando_limits::RULE_BITS_MAX_TERMS, 16);
+    fn the_term_past_the_cap_stays_bytecode() {
+        let cap = u32::try_from(rando_limits::RULE_BITS_MAX_TERMS).unwrap();
         let any = |n: u32| json!({"any": (1..=n).map(|k| json!({"has": "a", "n": k})).collect::<Vec<_>>()});
-        let (w, inst) = world(&[any(16), any(17)]);
+        let (w, inst) = world(&[any(cap), any(cap + 1)]);
         assert_eq!(bytecode(&w), 1);
         let none = vec![0u64; w.bits().words()];
         let by_bits: Vec<bool> =
@@ -600,7 +689,14 @@ mod tests {
             return json!({op: kids});
         }
         let (x, y, n) = (item(below(10)), item(below(10)), 1 + below(3));
-        match below(7) {
+        let (cx, cy) = (json!({"count": x}), json!({"count": y}));
+        match below(11) {
+            // Thresholds over `max`, `min`, products, quotients and constant sums, which the
+            // bit rules pass into their operands.
+            7 => json!({"ge": [{"int": ["max", cx, {"int": ["min", cy, 2]}]}, n]}),
+            8 => json!({"gt": [{"int": ["min", 3, {"int": ["max", cx, cy]}]}, n - 1]}),
+            9 => json!({"le": [n, {"int": ["*", {"int": ["max", cx, cy]}, 2]}]}),
+            10 => json!({"ge": [{"int": ["div", {"int": ["+", cx, 1]}, 2]}, n - 1]}),
             0 | 1 => json!({"has": x, "n": n}),
             2 => json!({"ge": [{"counter": "lit"}, 1 + n % 2]}),
             3 => json!({"ref": "d"}),
@@ -936,7 +1032,12 @@ mod tests {
             (json!({"all": [{"x.time_any": 1}, {"x.time_any": 3}, {"has": "b"}]}), "timed"),
             (json!({"le": [3, {"count": "a"}]}), "counted"),
             (json!({"ge": [{"count": "a"}, {"int": ["+", {"opt": "hard"}, 1]}]}), "bytecode"),
-            (json!({"ge": [{"int": ["*", {"count": "a"}, 2]}, 2]}), "bytecode"),
+            (json!({"ge": [{"int": ["*", {"count": "a"}, 2]}, 2]}), "plain"),
+            (
+                json!({"gt": [{"int": ["max", {"count": "a"}, {"int": ["min", 2, {"count": "b"}]}]}, 1]}),
+                "counted",
+            ),
+            (json!({"ge": [{"int": ["max", {"count": "a"}, {"opt": "hard"}]}, 2]}), "bytecode"),
             (wide(4), "plain"),
             (wide(5), "bytecode"),
         ];
