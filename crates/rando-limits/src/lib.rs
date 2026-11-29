@@ -317,6 +317,18 @@ pub const SHUFFLE_MAX_READ_THINGS: usize = 255;
 /// manifest, and a name's length is not known to be small when it is quoted (a design value).
 pub const SHUFFLE_ERROR_MAX_BYTES: usize = 4096;
 
+/// Most items one round of a room fill places together (`data_fill::room`, `groups`): a round
+/// is one item from every player's pile, cut into pieces of at most this many. Larger rounds
+/// are placed against a state short of every one of their items, get stuck and are repaired by
+/// fresh solves of the whole room; smaller ones settle the room more often. A design value, the
+/// fastest of caps 4 to 24 on a 32-player room of a 318-region world (measured, release
+/// build, 8 seeds). Rooms whose rounds never stick pay for the extra settles instead (the
+/// light, heavy and mixed bench rooms at 100 players, measured on PR 243). A room of this
+/// many players or fewer is filled as without the cap.
+pub const FILL_ROUND_MAX: usize = 16;
+// A round is cut by `chunks`, which panics on 0.
+const _: () = assert!(FILL_ROUND_MAX > 0);
+
 /// Placed items an exact fill tries to move, one fresh solve of the room each, for one item
 /// that has nowhere to go (`data_fill::room`, `displace`), before the attempt counts as stuck
 /// (a design value).
