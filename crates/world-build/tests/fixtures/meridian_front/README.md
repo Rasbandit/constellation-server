@@ -14,6 +14,8 @@ Conventions it shows:
 - **Campaign order.** `campaign_order` is `tree` or `open` (any mission of a reached planet), through `opt.campaign_order == open or ...` on each exit.
 - **A goal counted over chapters**: each finale fires `chapter_won`, and the goal is `counter(chapter_won) >= opt.chapters`.
 
+Settings file: `campaign.randoset`, a campaign player's file: `campaign_order = one_of(tree, open)`, `chapters = between(3, 4)`, an extra starting unit (`start_with = { items = [scout_buggy] }`) and a `with 25%` block that drops the side operations one seed in four.
+
 Invented: the world, the four planets (`halvar`, `velkas`, `brannoc`, `ilvane`), every mission, unit, upgrade and objective, and every number.
 
 What the language cannot express yet (listed on server issue 226):

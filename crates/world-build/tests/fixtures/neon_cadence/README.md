@@ -10,6 +10,9 @@ What it exercises:
 - **Unlock items per tier**: `tier_pass x 3`, `count(tier_pass) >= s.tier - 1` (tier 1 folds to `true`), and one pack item per pack from a family over a hand-written table.
 - **A goal of "beat N songs"**: every song region fires `song_cleared`, and the goal reads `counter(song_cleared) >= opt.songs_needed`.
 - **Weighted sums**: stars worth 1, 2 and 5, `count(bronze_star) + 2 * count(silver_star) + 5 * count(gold_star) >= n`, through a def with a parameter.
+- **A cosmetic option**: `note_skin` is declared `cosmetic`, so it never changes the seed, and a surprise on it is drawn on the player's device.
 - **The id ledger across a regeneration** (test only): rows reordered and one inserted in the middle keep every id, the new song gets new ids, a song removed from the source makes the overlay that names it fail with `overlay.target_missing`, and a hand edit of the generated file is refused.
+
+Settings file: `session.randoset`, a rhythm player's session: `songs_needed = between(16, 32, middle)` (leaning to the middle), `star_target` by `chance(...)` with a nested `between(40, 50)` entry, and `note_skin = any`, drawn on the device.
 
 `rando.lock` is what `rando build` writes; the test holds it fixed.

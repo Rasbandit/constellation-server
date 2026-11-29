@@ -1,0 +1,9 @@
+settings for neon_cadence
+player "Kai"
+
+# A medium session: 16 to 32 songs, leaning to the middle of that.
+songs_needed = between(16, 32, middle)
+# Usually a light star target, sometimes a hard one.
+star_target = chance(20 50%, 30 30%, between(40, 50) 20%)
+expert_charts = on
+note_skin = any # looks only: drawn on the player's device

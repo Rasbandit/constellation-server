@@ -12,6 +12,10 @@ Conventions it shows:
 - **Moves gate places in every world**: a ground pound, a glide, fins, a bounce and a roll, and `can_reach_high` over a group of the two moves that get up a ledge.
 - **Many minor collectibles.** Each world has eight seed pods, four by its entrance and four further in; `pods_per_world` sets how many of them are checks (a family's `where`). Filler fills what the marbles and moves leave.
 
+Settings file: `hundred_percent.randoset`, a completionist's file: every seed pod, `marbles_for_summit = between(20, 30, high)`, a `when marbles_for_summit = 30` block that adds a place to `no_important_at` with `+=`, and a placement that applies half the time (`place one_of(glide_cape, high_bounce) at meadow_stump 50%`).
+
 Invented: the world, the five worlds, every marble, move and collectible, and every cost.
 
 What the language cannot express yet: nothing this world needed. A collect-a-thon whose doors count collectibles picked up at their places (rather than items placed anywhere) would need a rule to read checks done, which rules never do by design.
+
+What its settings file cannot do yet: a hand placement at the places reachable from the start. A collect-a-thon player would write `place glide_cape at early_places`; `rando check` takes it, but `generate` refuses `early_places` and `later_places` (the engine does not expose its start sweep), so the file names `meadow_stump` instead.

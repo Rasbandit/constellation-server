@@ -1,0 +1,15 @@
+settings for cinderfall
+player "Ren"
+
+# Surprise me on how hard the fights are, mostly standard.
+difficulty = chance(casual 20%, standard 60%, expert 20%)
+relics_needed = between(2, 4)
+sunken_vault = on
+
+# A gentle seed hands over the lantern at the start.
+when difficulty = casual {
+  start_lantern = on
+}
+
+# By hand: the lantern somewhere in town. Soft, since a casual seed starts with it.
+place lantern at [well_bucket, fountain_coin, notice_board] if_possible

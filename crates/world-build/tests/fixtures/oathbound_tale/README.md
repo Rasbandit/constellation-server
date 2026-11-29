@@ -13,6 +13,8 @@ Conventions it shows:
 - **A boss that holds a story item**: `goblin_chief` always holds the ferry pass (`holds`).
 - **A final gate on party size**: the keep wants `party(opt.party_needed)` and the war writ, and the last fight wants rank 6 and Ilse in particular (`can_endure`), so even `party_needed = 1` asks for her.
 
+Settings file: `story.randoset`, an RPG player's file: `party_needed = between(2, 4, high)`, a `when party_needed = 4` block that takes a place off `no_important_at` with `-=`, a strict hand placement (`place iron_sword at millbrook_inn_chest`) and extra copies with `copy` (`place revival_tonic x 2 at [...] copy`, each replacing a filler).
+
 Invented: the world, its towns, companions, key items, bosses and every number.
 
 What the language cannot express yet (listed on server issue 226):

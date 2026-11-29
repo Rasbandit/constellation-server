@@ -1,0 +1,8 @@
+settings for tidewell_isle
+player "Mira"
+preset relaxed
+
+# Anything not written here comes from the preset, then from the world's defaults.
+market_stalls = on
+# Start with the oar, taken out of the shuffle (a shell takes its place).
+start_with = { from_shuffle = [oar] }

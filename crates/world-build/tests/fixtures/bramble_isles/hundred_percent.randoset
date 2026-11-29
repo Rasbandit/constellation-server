@@ -1,0 +1,15 @@
+settings for bramble_isles
+player "Pip"
+
+# A long seed: every seed pod, and most of the marbles for the summit.
+pods_per_world = 8
+marbles_for_summit = between(20, 30, high)
+no_important_at = [summit_lookout]
+
+# At the full thirty, keep the hub pond free of key items too.
+when marbles_for_summit = 30 {
+  no_important_at += [pond_bottom]
+}
+
+# Half the time, one of the two lift moves sits on the stump by the start.
+place one_of(glide_cape, high_bounce) at meadow_stump 50%

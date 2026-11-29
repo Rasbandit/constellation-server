@@ -1,0 +1,13 @@
+settings for cobalt_warrens
+player "Juno"
+
+tricks = chance(none 50%, basic 35%, advanced 15%)
+bosses_needed = 1
+
+# A seed with no tricks in logic starts with the thruster, so the map opens up sooner.
+when tricks = none {
+  start_thruster = on
+}
+
+# Nothing important at the bottom of the one-way drop.
+no_important_at = [cave_in_crate, fallen_lift]
