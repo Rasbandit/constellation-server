@@ -348,6 +348,22 @@ fn row_check_made_offline_saved_then_restart() {
 }
 
 #[test]
+fn start_fresh_forgets_which_checks_the_old_history_answered() {
+    let (mut r, _) = played(0);
+    r.s.checked(9).unwrap();
+    r.poll();
+    r.recv(&json!({"op":"result","cid":"loc9","upto":3,"ok":{"items":[]}}).to_string());
+    r.drop_link();
+    r.connect(&welcome("ok"));
+    assert_eq!(r.checks_sent(), ["loc9"], "answered on this timeline: not re-sent");
+    r.drop_link();
+    r.connect(&welcome_with("new_timeline", 2, 20));
+    r.s.start_fresh().unwrap();
+    r.connect(&welcome_with("ok", 2, 20));
+    assert_eq!(r.checks_sent(), ["loc9", "loc9"], "the new history never saw it");
+}
+
+#[test]
 fn row_checked_before_any_save() {
     let (mut r, base) = played(0);
     r.s.checked(105).unwrap();
@@ -696,8 +712,31 @@ fn tampered_blobs_are_refused() {
     let mut b = online_blob(BTreeSet::new(), 0).encode();
     b[3] = 2;
     assert_eq!(key(&b), keys::SAVE_TOO_NEW);
-    b.truncate(20);
-    assert_eq!(key(&b[..2]), keys::SAVE_INVALID, "truncated");
+}
+
+#[test]
+fn every_truncated_blob_is_refused_without_a_panic() {
+    let w = world();
+    let mut online = online_blob(
+        BTreeSet::from([
+            Source::Placed { from: SlotNo(1), location: 104, copy: 0 },
+            Source::Placed { from: SlotNo(3), location: -7, copy: 2 },
+            Source::Start(4),
+            Source::Gift(9),
+            Source::Other([5; 16]),
+        ]),
+        3,
+    );
+    online.checked.insert(2);
+    let seed = miniz_oxide::deflate::compress_to_vec(b"v2 seed", 6);
+    for blob in [online, local_blob(seed, vec![1, 0])] {
+        let b = blob.encode();
+        assert_eq!(Blob::decode(&b, &w).unwrap(), blob, "the full blob round-trips");
+        for n in 0..b.len() {
+            let e = Blob::decode(&b[..n], &w).unwrap_err();
+            assert_eq!(e.key, keys::SAVE_INVALID, "a {n}-byte prefix");
+        }
+    }
 }
 
 #[test]
@@ -814,23 +853,40 @@ fn a_never_retry_error_closes_and_cleans_its_key() {
     assert!(!r.io.iter().any(|o| matches!(o, Output::Connect { .. })), "never reconnects");
 }
 
-#[test]
-fn backoff_has_full_jitter_under_its_ceiling() {
-    let (mut r, _) = played(0);
+/// The waits before each reconnect, measured in 5 ms steps, for one jitter seed.
+fn backoff_waits(seed: u64) -> Vec<u64> {
+    let blob = online_blob(BTreeSet::new(), 0).encode();
+    let mut r = Rig::new(Session::resume(world(), &blob, seed).unwrap());
+    r.connect(&welcome("ok"));
+    let mut waits = Vec::new();
     for attempt in 1..=8_u32 {
         r.s.feed(Input::Closed);
         r.poll();
         assert_eq!(r.s.status(), &Status::Offline { attempt });
         let ceiling = (1000_u64 << (attempt - 1)).min(60_000);
         r.io.clear();
-        r.now += ceiling;
-        r.poll();
-        assert!(
-            matches!(r.io.as_slice(), [Output::Connect { .. }]),
-            "reconnects within {ceiling} ms"
-        );
+        let start = r.now;
+        while r.io.is_empty() {
+            assert!(r.now - start <= ceiling, "reconnects within {ceiling} ms");
+            r.now += 5;
+            r.poll();
+        }
+        assert!(matches!(r.io.as_slice(), [Output::Connect { .. }]));
+        waits.push(r.now - start);
         r.s.feed(Input::Opened);
         r.poll();
+    }
+    waits
+}
+
+#[test]
+fn backoff_has_full_jitter_under_its_ceiling() {
+    let (a, b) = (backoff_waits(1), backoff_waits(2));
+    assert_ne!(a, b, "the jitter comes from the seed");
+    for waits in [&a, &b] {
+        let ceilings: Vec<u64> = (0..8).map(|i| (1000_u64 << i).min(60_000)).collect();
+        assert!(waits.iter().zip(&ceilings).any(|(w, c)| w + 5 < *c), "not always the ceiling");
+        assert!(waits.iter().any(|w| *w > 5), "not always at once");
     }
 }
 
