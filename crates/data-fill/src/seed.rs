@@ -300,18 +300,15 @@ fn fill_on(
 /// The room's early capacity ([`crate::capacity::early`]): players under 1, and the lowest
 /// ratio in thousandths. Once per world and instance: players with the same pair share it.
 fn capacity(seats: &[Seat<'_>], insts: &[&Instance]) -> (u32, u32) {
-    let mut seen: Vec<(usize, Option<f64>)> = Vec::new();
+    let first = room::first_alike(seats.len(), |q, p| {
+        std::ptr::eq(seats[q].w, seats[p].w) && insts[q] == insts[p]
+    });
+    let mut ratios: Vec<Option<f64>> = Vec::with_capacity(seats.len());
     let (mut tight, mut lowest) = (0u32, u32::MAX);
     for (p, s) in seats.iter().enumerate() {
-        let same = |q: usize| std::ptr::eq(seats[q].w, s.w) && insts[q] == insts[p];
-        let ratio = match seen.iter().find(|(q, _)| same(*q)) {
-            Some((_, r)) => *r,
-            None => {
-                let r = crate::capacity::early(s.w, s.plan);
-                seen.push((p, r));
-                r
-            }
-        };
+        let ratio =
+            if first[p] < p { ratios[first[p]] } else { crate::capacity::early(s.w, s.plan) };
+        ratios.push(ratio);
         if let Some(r) = ratio {
             tight += u32::from(r < 1.0);
             // A ratio is at most the locations of a world: far below `u32::MAX` thousandths.

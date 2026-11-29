@@ -214,7 +214,7 @@ fn one(
                     .ok_or("--entrances vanilla: the world declares no shuffle")?;
                 c.progression.push(inst.progression(&s.world));
                 c.worlds.push(s.world);
-                c.plans.push(s.plan);
+                c.plans.push(std::sync::Arc::new(s.plan));
             }
             Ok(c)
         } else if shape.doors || shape.guards {
@@ -258,7 +258,7 @@ fn one(
     }
     let plain = |p: Plan| if bits { p } else { p.interpreted() };
     let whole = |p: Plan| if skip { p } else { p.with_absent_checks() };
-    c.plans = c.plans.into_iter().map(|p| whole(plain(p))).collect();
+    c = c.map_plans(|p| whole(plain(p)));
     let seats = c.seats();
     let fill = || {
         let mut rng = SpecRng::from_u64(seed);

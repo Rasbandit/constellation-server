@@ -622,6 +622,7 @@ mod tests {
     use crate::room::{Given, Rule, fill_room, fill_room_spheres, fill_room_test};
     use crate::spheres::RoomSpheres;
     use crate::world::World;
+    use std::sync::Arc;
 
     /// Every drawn world has a location that can take progression and is reached with nothing
     /// held, so a fill has somewhere to put a first item: without one no placement is beatable
@@ -660,6 +661,73 @@ mod tests {
             }
         }
         assert_eq!(worlds, 11 * (3 * 40 + 4));
+    }
+
+    /// The fill's hard rules over many seeds and room sizes, whatever it places where: every
+    /// goal holds (by the fill's report and by a fresh solve and sweep of what it placed),
+    /// every placed item is reached, every existing location holds exactly one item, and each
+    /// player's items are exactly their pool (locked items where they are locked): nothing
+    /// lost, nothing made twice. The same seed fills the same twice in one process. Rooms of
+    /// one shared world (as a seed request makes them) and of mixed worlds.
+    #[test]
+    fn every_fill_is_beatable_and_conserves_every_item() {
+        let shapes = [
+            Shape { checks: 80, layers: 3, ..Shape::default() },
+            Shape { checks: 80, layers: 3, clocks: true, ..Shape::heavy() },
+            Shape { checks: 60, layers: 3, sums: Sums::Weighted, ..Shape::default() },
+            Shape { checks: 60, confined: true, ..Shape::default() },
+        ];
+        let mut rooms = 0;
+        for players in [1usize, 2, 3, 5, 8, 17] {
+            let (m, inst) = world(&shapes[players % 2], 23, 0);
+            let one = vec![&inst; players];
+            let shared = Compiled::shared(World::load(&m).unwrap(), &one).unwrap();
+            let mix = mixed(&shapes, 23, players).unwrap();
+            for c in [&shared, &mix] {
+                let seats = c.seats();
+                for seed in 1..=4 {
+                    let run = || {
+                        let mut rng = SpecRng::from_u64(seed);
+                        fill_room_spheres(&seats, &mut rng, rando_limits::FILL_MAX_ATTEMPTS)
+                            .unwrap_or_else(|e| panic!("{players} players, seed {seed}: {e:?}"))
+                    };
+                    let (f, sp) = run();
+                    let what = format!("{players} players, seed {seed}");
+                    assert!(f.all_beatable() && sp.all_beatable(), "{what}");
+                    assert!(sp.unreachable.is_empty(), "{what}: a placed item is not reached");
+                    let (beatable, _) = crate::room::validate_room(&seats, &f.placed).unwrap();
+                    assert!(beatable.iter().all(|b| *b), "{what}: a fresh solve is not beatable");
+                    // Per owner: the items placed, against the pool and the locked items.
+                    let mut got: Vec<Vec<u16>> = vec![Vec::new(); players];
+                    for (p, row) in f.placed.iter().enumerate() {
+                        let plan = seats[p].plan;
+                        for l in 0..row.len() {
+                            let exists = plan.included.contains(&u32::try_from(l).unwrap());
+                            let locked = plan.locked.iter().any(|(at, _)| *at as usize == l);
+                            assert_eq!(row[l].is_some(), exists || locked, "{what}: location {l}");
+                        }
+                        row.iter().flatten().for_each(|g| got[usize::from(g.to)].push(g.item));
+                    }
+                    for (o, items) in got.iter_mut().enumerate() {
+                        let plan = seats[o].plan;
+                        let mut want: Vec<u16> =
+                            plan.progression.iter().chain(&plan.rest).copied().collect();
+                        want.extend(plan.locked.iter().map(|x| x.1));
+                        want.sort_unstable();
+                        items.sort_unstable();
+                        assert_eq!(*items, want, "{what}: player {o}'s items");
+                    }
+                    let (again, sp_again) = run();
+                    assert_eq!(
+                        (&f.placed, &sp),
+                        (&again.placed, &sp_again),
+                        "{what}: not repeatable"
+                    );
+                    rooms += 1;
+                }
+            }
+        }
+        assert_eq!(rooms, 6 * 2 * 4);
     }
 
     fn small(clocks: bool) -> Shape {
@@ -912,7 +980,7 @@ mod tests {
         // Every rule as bytecode, and every player on one world (`Compiled::shared`).
         for (shape, players) in [(heavy, 3), (hostile(Hostile::Brink), 2), (Shape::wide(), 2)] {
             let mut c = room_with(&shape, 23, players, |_, _| {}).unwrap();
-            c.plans = c.plans.into_iter().map(crate::Plan::interpreted).collect();
+            c = c.map_plans(crate::Plan::interpreted);
             let (m, inst) = world(&shape, 23, 0);
             let one = vec![&inst; 9];
             let shared = Compiled::shared(World::load(&m).unwrap(), &one).unwrap();
@@ -1283,11 +1351,7 @@ mod tests {
             let c = room(&shape, 1, players).unwrap();
             let classes = c.plans[0].bit_rules(&c.worlds[0]).0;
             assert!(classes[2] > 15 && classes[4] > 30, "counted and bytecode rules: {classes:?}");
-            let plain = Compiled {
-                plans: c.plans.iter().cloned().map(crate::Plan::interpreted).collect(),
-                worlds: c.worlds.clone(),
-                progression: c.progression.clone(),
-            };
+            let plain = c.clone().map_plans(crate::Plan::interpreted);
             for seed in 1..=3 {
                 let (a, sa, _) = outcome(&c, seed, false);
                 let (b, sb, _) = outcome(&plain, seed, false);
@@ -1359,9 +1423,11 @@ mod tests {
                     let room =
                         || room_with(&shape, 23, players, |p, inst| change(what, p, inst)).unwrap();
                     let (mut folded, mut unfolded) = (room(), room());
-                    folded.plans = folded.plans.into_iter().map(plain).collect();
+                    folded = folded.map_plans(plain);
                     unfolded.plans = (unfolded.plans.into_iter().zip(&unfolded.worlds))
-                        .map(|(p, w)| plain(p.without_start_fold(w)))
+                        .map(|(p, w)| {
+                            Arc::new(plain(Arc::unwrap_or_clone(p).without_start_fold(w)))
+                        })
                         .collect();
                     for fresh in [false, true] {
                         for seed in 1..=3 {
@@ -1393,11 +1459,7 @@ mod tests {
         ] {
             for players in [1u64, 3, 9] {
                 let c = room_with(&shape, 23, players, |p, inst| change(what, p, inst)).unwrap();
-                let plain = Compiled {
-                    plans: c.plans.iter().cloned().map(crate::Plan::interpreted).collect(),
-                    worlds: c.worlds.clone(),
-                    progression: c.progression.clone(),
-                };
+                let plain = c.clone().map_plans(crate::Plan::interpreted);
                 for seed in 1..=2 {
                     let at = format!("{shape:?}, {what:?}, {players} players, seed {seed}");
                     for fresh in [false, true] {
@@ -1432,11 +1494,7 @@ mod tests {
         {
             for players in [1u64, 3, 9] {
                 let c = room_with(&shape, 23, players, |p, inst| change(what, p, inst)).unwrap();
-                let whole = Compiled {
-                    plans: c.plans.iter().cloned().map(crate::Plan::with_absent_checks).collect(),
-                    worlds: c.worlds.clone(),
-                    progression: c.progression.clone(),
-                };
+                let whole = c.clone().map_plans(crate::Plan::with_absent_checks);
                 let absent = c.plans[0].rules_report(&c.worlds[0])["absent_check_sites"].clone();
                 assert_eq!(absent != 0, shape.absent > 0.0, "{absent} absent check sites");
                 for seed in 1..=2 {

@@ -28,6 +28,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use spec_rng::SpecRng;
@@ -114,12 +115,13 @@ pub fn from_doc(doc: &serde_json::Value) -> Result<(&serde_json::Value, Vec<Inst
 
 /// Every player's compiled world, resolved plan and progression flags, in player order: what
 /// [`Seat`]s borrow.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Compiled {
     /// Per player: the world. Or one world that every player plays ([`Compiled::shared`]).
     pub worlds: Vec<World>,
-    /// Per player: the resolved instance.
-    pub plans: Vec<Plan>,
+    /// Per player: the resolved instance. Players with the same world and instance share one
+    /// plan ([`Compiled::resolve`]).
+    pub plans: Vec<Arc<Plan>>,
     /// Per player, per world item: whether it counts as held.
     pub progression: Vec<Vec<bool>>,
 }
@@ -162,12 +164,30 @@ impl Compiled {
     /// # Errors
     /// As [`plans`].
     pub fn resolve(worlds: Vec<World>, insts: &[&Instance]) -> Result<Self, String> {
-        let world = |p: usize| &worlds[p % worlds.len().max(1)];
-        let pairs: Vec<(&World, &Instance)> =
-            insts.iter().enumerate().map(|(p, i)| (world(p), *i)).collect();
-        let plans = plans(&pairs)?;
-        let progression = pairs.iter().map(|(w, i)| i.progression(w)).collect();
+        too_many(insts.len())?;
+        let n = worlds.len().max(1);
+        // Players on the same world with the same instance get the same plan: resolved once.
+        let first = first_alike(insts.len(), |p, q| p % n == q % n && insts[p] == insts[q]);
+        let mut plans: Vec<Arc<Plan>> = Vec::with_capacity(insts.len());
+        let mut progression: Vec<Vec<bool>> = Vec::with_capacity(insts.len());
+        for (p, inst) in insts.iter().enumerate() {
+            if first[p] < p {
+                plans.push(Arc::clone(&plans[first[p]]));
+                progression.push(progression[first[p]].clone());
+                continue;
+            }
+            let w = &worlds[p % n];
+            plans.push(Arc::new(Plan::new(w, inst).map_err(|e| prefix(p, e))?));
+            progression.push(inst.progression(w));
+        }
         Ok(Compiled { worlds, plans, progression })
+    }
+
+    /// Every plan through `f` (plans shared between players are each changed apart).
+    #[must_use]
+    pub fn map_plans(mut self, mut f: impl FnMut(Plan) -> Plan) -> Self {
+        self.plans = self.plans.into_iter().map(|p| Arc::new(f(Arc::unwrap_or_clone(p)))).collect();
+        self
     }
 
     /// Player `p`'s world.
@@ -187,6 +207,24 @@ impl Compiled {
             })
             .collect()
     }
+}
+
+/// Per player `p` of `n`: the lowest player `q <= p` with `alike(q, p)`, so players that are
+/// alike can share what is built for the first of them. The one dedupe of a room's players.
+pub(crate) fn first_alike(n: usize, alike: impl Fn(usize, usize) -> bool) -> Vec<usize> {
+    let mut first: Vec<usize> = Vec::with_capacity(n);
+    // Only the first of each kind is compared against: O(players x kinds).
+    let mut kinds: Vec<usize> = Vec::new();
+    for p in 0..n {
+        match kinds.iter().find(|q| alike(**q, p)) {
+            Some(q) => first.push(*q),
+            None => {
+                kinds.push(p);
+                first.push(p);
+            }
+        }
+    }
+    first
 }
 
 /// A room takes 1 to `rando_limits::ROOM_MAX_PLAYERS` players.
@@ -446,9 +484,15 @@ pub fn placements_flagged(
     flags: &[Vec<u8>],
 ) -> Result<Vec<Vec<seed_bundle::Placed>>, FillError> {
     check_placed(seats, placed)?;
-    let mut round = std::collections::HashMap::new();
+    // Per player, per location: the sphere that reached it.
+    let mut round: Vec<Vec<Option<u32>>> = placed.iter().map(|row| vec![None; row.len()]).collect();
     for (k, s) in spheres.iter().flat_map(|s| s.spheres.iter()).enumerate() {
-        round.extend(s.iter().map(|x| (*x, u32::try_from(k).unwrap_or(u32::MAX))));
+        for &(p, l) in s {
+            // Spheres of other placements may name a location these rows lack: no sphere then.
+            if let Some(x) = round.get_mut(usize::from(p)).and_then(|r| r.get_mut(l as usize)) {
+                *x = Some(u32::try_from(k).unwrap_or(u32::MAX));
+            }
+        }
     }
     Ok(placed
         .iter()
@@ -467,7 +511,7 @@ pub fn placements_flagged(
                         item: owner.w.item_id(g.item),
                         receiver: u32::from(g.to) + 1,
                         flags: flag.copied().unwrap_or(0),
-                        sphere: round.get(&(p, l)).copied(),
+                        sphere: round[usize::from(p)][l as usize],
                     })
                 })
                 .collect()
@@ -1350,6 +1394,41 @@ mod tests {
 
     fn rng(seed: u64) -> SpecRng {
         SpecRng::from_u64(seed)
+    }
+
+    /// Players alike share the first of them; each kind is compared once.
+    #[test]
+    fn first_alike_points_every_player_at_the_first_of_its_kind() {
+        let kind = [3, 1, 3, 2, 1, 3];
+        assert_eq!(first_alike(kind.len(), |q, p| kind[q] == kind[p]), [0, 1, 0, 3, 1, 0]);
+        assert_eq!(first_alike(0, |_, _| true), Vec::<usize>::new());
+        assert_eq!(first_alike(3, |q, p| q == p), [0, 1, 2]);
+    }
+
+    /// Players on one world with the same instance share one plan (resolved once); a player
+    /// with another instance, or on another world, gets their own. Fails while every seat
+    /// resolves its own plan.
+    #[test]
+    fn players_alike_share_one_plan() {
+        let (w, inst) = world_with(false);
+        let mut other = inst.clone();
+        other.start_inventory.push("key".to_owned());
+        let c = Compiled::shared(w.clone(), &[&inst, &inst, &other, &inst]).unwrap();
+        assert!(Arc::ptr_eq(&c.plans[0], &c.plans[1]) && Arc::ptr_eq(&c.plans[0], &c.plans[3]));
+        assert!(!Arc::ptr_eq(&c.plans[0], &c.plans[2]));
+        assert_eq!(Arc::strong_count(&c.plans[0]), 3);
+        // The same instances on two worlds (players 0 and 2 on one, 1 and 3 on the other).
+        let two = Compiled::resolve(vec![w.clone(), w], &[&inst, &inst, &inst, &inst]).unwrap();
+        assert!(Arc::ptr_eq(&two.plans[0], &two.plans[2]));
+        assert!(!Arc::ptr_eq(&two.plans[0], &two.plans[1]));
+        // A shared plan fills as a plan of its own does: same placements, same report.
+        let own = Compiled {
+            plans: c.plans.iter().map(|p| Arc::new((**p).clone())).collect(),
+            ..c.clone()
+        };
+        let fill = |c: &Compiled| fill_room(&c.seats(), &mut rng(5), 1).unwrap();
+        let (a, b) = (fill(&c), fill(&own));
+        assert_eq!((a.placed, a.beatable), (b.placed, b.beatable));
     }
 
     /// Three players of the richer test world (thresholds, a held-up `any`, events, clocks):

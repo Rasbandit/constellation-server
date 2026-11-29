@@ -87,7 +87,11 @@ fn main() -> Result<(), String> {
     });
     let (plans, progression) = setup?;
     // One world for every seat; the players were resolved one by one above (see the top).
-    let room = Compiled { worlds: vec![w], plans, progression };
+    let room = Compiled {
+        worlds: vec![w],
+        plans: plans.into_iter().map(std::sync::Arc::new).collect(),
+        progression,
+    };
     let seats = room.seats();
     let (filled, fill_ms) = run.phase("fill room", || {
         fill_room_spheres(&seats, &mut SpecRng::from_u64(seed), rando_limits::FILL_MAX_ATTEMPTS)
