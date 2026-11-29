@@ -2253,3 +2253,52 @@ async fn package_worlds_run_without_archipelago_and_apworlds_reply_503() {
         assert!(why.contains("CONSTELLATION_AP_DIR"), "{why}");
     }
 }
+
+/// Without the Archipelago settings a catalogue version cannot be checked: adding one replies
+/// 503 naming what to set, and a version a stopped process left `checking` stays `checking`
+/// across a restart instead of being failed for good. Fails when the check runs without a
+/// sandbox.
+#[tokio::test]
+async fn without_generation_catalogue_versions_reply_503_and_stay_checking() {
+    let (fake, _) = fake_sandbox();
+    let (w, app, ann) = checking("checks-off", 2, fake).await;
+    let up = stored(&w, Kind::Apworld, b"good world", json!({"name": "ww.apworld"})).await;
+    drop(app);
+    let mut w = Arc::try_unwrap(w).map_err(|_| "shared").unwrap();
+    w.sandbox = None;
+    w.catalogue_checks.fake = None;
+    let new = log::NewVersion {
+        game: "ww".to_owned(),
+        version: "1".to_owned(),
+        note: String::new(),
+        apworld: manifests::key_of(up["id"].as_str().unwrap()).unwrap(),
+        generator: String::new(),
+    };
+    assert_eq!(w.store.version_add(&new).await.unwrap(), log::VersionAdded::Added);
+    let w = Arc::new(w);
+    let app = routes(Arc::clone(&w));
+    let req = json!({"version": "2", "apworld": up["id"]}).to_string();
+    let r = call(&app, "POST", "/api/games/ww/versions", &ann, &req).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    crate::checks::resume(Arc::clone(&w)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let all = w.store.versions("ww").await.unwrap();
+    let states: Vec<_> = all.iter().map(|v| (v.version.as_str(), v.state)).collect();
+    assert_eq!(states, [("1", log::VersionState::Checking)]);
+}
+
+/// A JSON player file's name is read once: trimmed, and capped, for its record and its slot
+/// alike. Fails when the record trims and the fill does not.
+#[test]
+fn a_json_player_name_is_trimmed_for_the_record_and_the_slot() {
+    let body = br#"{"name": " Ann ", "game": "tidewell_isle"}"#;
+    assert_eq!(json_player(body).unwrap()["players"][0]["name"], "Ann");
+    let reqs = player_requests(&[("p".to_owned(), body.to_vec())]).unwrap();
+    assert_eq!(reqs[0].name, "Ann");
+    let long = format!(
+        r#"{{"name": "{}", "game": "g"}}"#,
+        "a".repeat(rando_limits::MANIFEST_NAME_MAX_BYTES + 1)
+    );
+    assert!(json_player(long.as_bytes()).is_err());
+    assert!(player_requests(&[("p".to_owned(), long.into_bytes())]).is_err());
+}

@@ -1890,9 +1890,18 @@ async fn a_compat_game_connects_and_the_bare_key_is_refused_with_one_log_line() 
     let text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
     let lines: Vec<&str> = text.lines().filter(|l| l.contains("InvalidGame")).collect();
     assert_eq!(lines.len(), 1, "{text}");
-    for want in ["seed-compat", "slot=A", "sent=fixture", "expected=Fixture Game (Compat)"] {
+    for want in
+        ["seed-compat", "slot=\"A\"", "sent=\"fixture\"", "expected=\"Fixture Game (Compat)\""]
+    {
         assert!(lines[0].contains(want), "want {want:?} in {}", lines[0]);
     }
+    // Client text is quoted, so a newline in it cannot start a forged log line.
+    let mut forged = connect_packet("A", &json!(7));
+    forged[0]["game"] = json!("x\nINFO forged");
+    send(&mut s, &forged).await;
+    let text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert!(!text.lines().any(|l| l.starts_with("INFO forged")), "{text}");
+    assert!(text.contains(r#"sent="x\nINFO forged""#), "{text}");
     let mut compat = connect_packet("A", &json!(7));
     compat[0]["game"] = json!("Fixture Game (Compat)");
     assert_eq!(send(&mut s, &compat).await[0]["cmd"], "Connected");

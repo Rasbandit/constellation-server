@@ -219,6 +219,9 @@ async fn add_version(
     if !owner {
         return Err(not_owner());
     }
+    if !w.has_generation() {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, crate::worlds::NO_GENERATION.to_owned()));
+    }
     let posted: PostedVersion = serde_json::from_slice(&body)
         .map_err(|_| bad("expected {\"version\": text, \"note\": text, \"apworld\": upload id}"))?;
     let l = w.limits();

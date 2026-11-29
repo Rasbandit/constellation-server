@@ -88,6 +88,12 @@ impl Drop for Running<'_> {
 
 /// Check `game`'s `version` in the background, unless it is being checked already.
 pub(crate) fn start(w: &Arc<Worlds>, game: &str, version: &str) {
+    // Without a sandbox no check can run: the version stays `checking` for a server that has
+    // one, never failed for this server's settings.
+    if !w.has_generation() {
+        tracing::warn!(game, version, "catalogue check not run: {}", crate::worlds::NO_GENERATION);
+        return;
+    }
     let key = (log::game_key(game), version.to_owned());
     let fresh =
         w.checks().running.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone());

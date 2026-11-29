@@ -262,6 +262,11 @@ impl core::fmt::Debug for Worlds {
 }
 
 impl Worlds {
+    /// Whether the Archipelago generation paths are set (a sandbox runs `.apworld` code).
+    pub(crate) const fn has_generation(&self) -> bool {
+        self.sandbox.is_some()
+    }
+
     /// The Archipelago sandbox, or [`Failure::Unavailable`] without the generation paths.
     fn sandbox(&self) -> Result<&Sandbox, Failure> {
         self.sandbox.as_ref().ok_or_else(|| Failure::Unavailable(NO_GENERATION.to_owned()))

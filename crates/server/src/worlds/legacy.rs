@@ -167,19 +167,6 @@ async fn inspect_in_sandbox(
     }
 }
 
-/// A JSON player file's record without the sidecar: its `name` and `game` as `inspect-yaml`
-/// reports them. The file is the instance `rando build --instance` writes plus both fields.
-fn json_player(body: &[u8]) -> Result<Value, (StatusCode, String)> {
-    let not = |why: &str| (StatusCode::SERVICE_UNAVAILABLE, format!("{why}; {NO_GENERATION}"));
-    let doc: Value = serde_json::from_slice(body).map_err(|_| not("not a JSON player file"))?;
-    let field = |k: &str| doc[k].as_str().map(str::trim).filter(|v| !v.is_empty());
-    let (Some(name), Some(game)) = (field("name"), field("game")) else {
-        let why = "a JSON player file needs a \"name\" and a \"game\"";
-        return Err((StatusCode::UNPROCESSABLE_ENTITY, why.to_owned()));
-    };
-    Ok(json!({"players": [{"name": name, "game": game}]}))
-}
-
 /// What Archipelago imports as `worlds.<module>`; also the file name in `custom_worlds`, so it
 /// must never hold a path separator (the sidecar checks the same).
 pub(crate) fn valid_module(m: &str) -> bool {
