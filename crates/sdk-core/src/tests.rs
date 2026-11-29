@@ -517,6 +517,20 @@ fn ack_waits_for_saved() {
 }
 
 #[test]
+fn an_item_stored_by_its_full_uid_is_not_given_again_under_its_compact_source() {
+    // An SDK that had no compact form for a kind (start and admin grants until the wire
+    // carries `start_index` and `gift_id`) stored it as `Other(uid)`. A later SDK computes a
+    // compact source for the same grant; the stored uid must still match it.
+    let uid = proto::cwp::ItemUid::new(format!("iu_{:026}", 1)).unwrap().to_bytes();
+    let mut r = Rig::resume(&online_blob(BTreeSet::from([Source::Other(uid)]), 0).encode());
+    r.connect(&welcome("ok"));
+    r.recv(&grants(1..=2));
+    assert_eq!(r.offered, [2], "item 1 is given: its uid is in the save");
+    assert_eq!(r.s.state().h, ItemSeq(2));
+    assert_eq!(r.s.state().given.len(), 2, "no second entry for item 1");
+}
+
+#[test]
 fn given_set_at_the_cap_loads_and_one_more_is_refused() {
     let w = world();
     assert_eq!(

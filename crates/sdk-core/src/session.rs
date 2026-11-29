@@ -221,6 +221,8 @@ fn source_of(g: &ItemGrant) -> Source {
         (true, Some(from), Some(location)) => Source::Placed { from, location, copy: 0 },
         // shortcut: the wire has no `copy`, `start_index` or `gift_id` until doc 21 PR 3, so
         // start, admin and unknown grants are kept by their full uid; read the fields there.
+        // Saves written before then hold those grants as `Other(uid)`, so `Session::given`
+        // must keep matching the full uid as well as the compact source, for good.
         _ => Source::Other(g.item_uid.to_bytes()),
     }
 }
@@ -780,7 +782,7 @@ impl Session {
         if let Some(s) = seq.filter(|_| n > self.state.h.0) {
             self.seq_of.insert(n, s);
         }
-        if self.state.given.contains(&source) || self.unrecorded.contains(&source) {
+        if self.given(source, g) {
             return self.mark_given(n);
         }
         if self.fresh.iter().chain(&self.pending).any(|i| i.source == source) {
@@ -795,6 +797,14 @@ impl Session {
             class: class_of(&g.flags),
             source,
         });
+    }
+
+    /// Whether a grant was given: by its compact source, or by its full uid, the form a save
+    /// holds for a kind its SDK could not store compactly. Both forms name one delivery, so a
+    /// save from an older SDK never gets that item twice.
+    fn given(&self, source: Source, g: &ItemGrant) -> bool {
+        let uid = Source::Other(g.item_uid.to_bytes());
+        [source, uid].iter().any(|s| self.state.given.contains(s) || self.unrecorded.contains(s))
     }
 
     fn mark_given(&mut self, item_seq: u64) {
