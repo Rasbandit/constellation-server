@@ -71,7 +71,7 @@ struct Env<'a, V> {
 /// epoch).
 const TRUE: u32 = u32::MAX;
 
-/// Def values within one evaluation (one root rule, one state or rank, one mask), so a def a
+/// Def values within one evaluation (one root rule, one state, one mask), so a def a
 /// rule reaches twice is evaluated once (a chain of defs that each read the next twice costs
 /// its length, not 2^length). Entries carry the evaluation's stamp, so starting one is O(1)
 /// and a solve step allocates nothing.
@@ -300,9 +300,6 @@ impl Stats {
     }
 }
 
-/// Rank of a fact that does not hold.
-const NONE: u32 = u32::MAX;
-
 /// What one player's state tells another's (see [`crate::room`]): a location of this state holds
 /// an item that belongs to the other player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,17 +307,10 @@ pub(crate) enum Msg {
     /// The location was reached: its item is a new copy for `to`.
     Give { to: u16, item: u16 },
 }
-/// Growths per region the state reserves room for.
-const GROWS: usize = 4;
 
 /// One reachability state. Items are added with [`Reach::add`] and [`Reach::hold`]; what was
 /// added since a mark is taken back with [`Reach::undo_to`]. Reset it to reuse its buffers for
 /// another solve of the same world and plan.
-///
-/// Every fact has a rank, unique and increasing in derivation order: a site that held (an
-/// exit, event or check), a half-day rule that held, a growth of a region's mask (the slices
-/// added at once: the start, an exit passing its source's slices, or waiting forward). A
-/// collected copy has the rank of the check that reached its location.
 #[derive(Debug, Clone)]
 pub struct Reach<'w> {
     w: &'w World,
@@ -367,17 +357,11 @@ pub struct Reach<'w> {
     def_memo: DefMemo,
     /// Bumped on every item or counter change; starts at 1 (0 means unknown in the cache).
     epoch: u32,
-    /// Next rank.
-    seq: u32,
-    /// Per site: its rank (`NONE`: not done).
-    fired: Vec<u32>,
-    /// Per half-day rule: its rank.
-    half_rank: Vec<u32>,
-    /// Per region: its mask growths, ascending by rank; their slices are disjoint and make up
-    /// the mask.
-    grows: Vec<Vec<u64>>,
-    /// Per location: rank it was reached at (the first check that held).
-    loc_rank: Vec<u32>,
+    /// Per half-day rule: whether it holds.
+    halves: Vec<bool>,
+    /// The slices of every journaled growth of a region's mask, in order: what
+    /// [`Step::Grow`] takes back, last first.
+    grown: Vec<u64>,
     gate: Gate,
     /// Every step since [`Reach::keep_journal`], in order, for [`Reach::undo_to`].
     journal: Vec<Step>,
@@ -389,8 +373,8 @@ pub struct Reach<'w> {
 pub(crate) struct Mark {
     /// Journal steps then.
     steps: usize,
-    /// The next rank then.
-    seq: u32,
+    /// Growths in `Reach::grown` then.
+    grown: usize,
 }
 
 impl Mark {
@@ -404,13 +388,15 @@ impl Mark {
 /// take it back when everything after it was taken back first.
 #[derive(Debug, Clone, Copy)]
 enum Step {
-    /// The site held and took a rank.
+    /// The site held.
     Fired(u32),
-    /// The region's mask gained its last growth.
+    /// The check site held and reached its location.
+    Reached(u32),
+    /// The region's mask gained the last slices of `Reach::grown`.
     Grow(u32),
     /// The region was visited for the first time.
     Seen(u32),
-    /// The half-day rule held and took a rank.
+    /// The half-day rule held.
     Half(u32),
     /// A copy of the item was collected.
     Copy(u16),
@@ -467,13 +453,8 @@ impl<'w> Reach<'w> {
             def_cache: (0..w.defs()).map(|_| Cell::new(0)).collect(),
             def_memo: DefMemo::new(w.defs()),
             epoch: 1,
-            seq: 1,
-            fired: vec![NONE; sites],
-            half_rank: vec![NONE; halves],
-            // A few growths per region; a region that needs more grows its list once and the
-            // reused state keeps the capacity.
-            grows: (0..n).map(|_| Vec::with_capacity(GROWS)).collect(),
-            loc_rank: vec![NONE; w.locations()],
+            halves: vec![false; halves],
+            grown: Vec::new(),
             gate: Gate { out: BitSet::new(sites + halves), out_list: Vec::new(), active: false },
             journal: Vec::new(),
             journaling: false,
@@ -493,7 +474,7 @@ impl<'w> Reach<'w> {
         self
     }
 
-    /// Mark the absent locations' checks done: done without a rank.
+    /// Mark the absent locations' checks done.
     fn skip_absent(&mut self) {
         for &s in &self.plan.absent {
             self.done.insert(s as usize);
@@ -502,11 +483,6 @@ impl<'w> Reach<'w> {
 
     /// Back to the empty state, keeping every buffer.
     pub fn reset(&mut self) {
-        self.reset_from(1);
-    }
-
-    /// [`Reach::reset`], handing out ranks from `seq` on.
-    pub(crate) fn reset_from(&mut self, seq: u32) {
         debug_assert!(self.atoms_agree(), "an atom bit went stale");
         self.counts.fill(0);
         self.counters.fill(0);
@@ -529,11 +505,8 @@ impl<'w> Reach<'w> {
         self.stats = Stats::default();
         self.def_cache.iter().for_each(|c| c.set(0));
         self.epoch = 1;
-        self.seq = seq;
-        self.fired.fill(NONE);
-        self.half_rank.fill(NONE);
-        self.grows.iter_mut().for_each(Vec::clear);
-        self.loc_rank.fill(NONE);
+        self.halves.fill(false);
+        self.grown.clear();
         self.journal.clear();
         self.journaling = false;
         self.start();
@@ -544,7 +517,7 @@ impl<'w> Reach<'w> {
 
     fn start(&mut self) {
         let start_mask = if self.plan.clocks {
-            // The clocks the start inventory owns (not the assumed items): they hold from rank 0.
+            // The clocks the start inventory owns (not the assumed items): they hold from the start.
             self.owned = self.plan.owned_start;
             self.owned0 = self.owned;
             self.owned
@@ -552,14 +525,6 @@ impl<'w> Reach<'w> {
             self.w.time.start_mask
         };
         self.grow(self.w.start, start_mask);
-    }
-
-    fn next(&mut self) -> u32 {
-        let k = self.seq;
-        // The rank `NONE` stands for "none": a rank must never reach it, whatever the build.
-        assert!(k < NONE, "the ranks of a solve ran out");
-        self.seq += 1;
-        k
     }
 
     /// Whether location `l` is reached.
@@ -583,7 +548,7 @@ impl<'w> Reach<'w> {
         w.item_sites(usize::from(item)).iter().any(|s| {
             let s = *s as usize;
             if s >= sc {
-                return self.half_rank.contains(&NONE);
+                return self.halves.contains(&false);
             }
             let (r, g) = w.site_place(s);
             let l = w.site_target(s) as usize;
@@ -608,8 +573,7 @@ impl<'w> Reach<'w> {
         let hit = w.item_sites(usize::from(item)).iter().any(|s| {
             let s = *s as usize;
             if s >= sc {
-                return (0..self.half_rank.len())
-                    .any(|h| self.half_rank[h] == NONE && self.now(sc + h, 0));
+                return (0..self.halves.len()).any(|h| !self.halves[h] && self.now(sc + h, 0));
             }
             let (r, g) = w.site_place(s);
             if g == STAYS || self.masks[r] == 0 || self.done.contains(s) {
@@ -664,17 +628,6 @@ impl<'w> Reach<'w> {
         }
     }
 
-    /// The next rank this state hands out. Several states in one room take ranks from one
-    /// sequence, so ranks order every derivation of the room: the room passes the sequence
-    /// from state to state ([`Reach::set_seq`]).
-    pub(crate) fn seq(&self) -> u32 {
-        self.seq
-    }
-
-    pub(crate) fn set_seq(&mut self, seq: u32) {
-        self.seq = seq;
-    }
-
     /// Whether there is nothing left to run.
     pub(crate) fn idle(&self) -> bool {
         self.pending() == 0
@@ -714,26 +667,25 @@ impl<'w> Reach<'w> {
     pub(crate) fn end_journal(&mut self) {
         self.journaling = false;
         self.journal.clear();
+        // The growths only the journal's steps take back go with it.
+        self.grown.clear();
     }
 
-    /// Where the journal and the ranks stand: a fixed point to come back to.
+    /// Where the journal stands: a fixed point to come back to.
     pub(crate) fn mark(&self) -> Mark {
-        Mark { steps: self.journal.len(), seq: self.seq }
+        Mark { steps: self.journal.len(), grown: self.grown.len() }
     }
 
     /// Take back every step after `mark` ([`Reach::mark`], taken at a fixed point), last
     /// first: the state is again the fixed point it was then, value for value. Only additions
     /// followed the mark (rules are monotone, a forward run retracts nothing), so each step is
-    /// undone by removing what it added, and the ranks handed out since are handed out again.
-    /// Returns the steps taken back.
+    /// undone by removing what it added. Returns the steps taken back.
     pub(crate) fn undo_to(&mut self, mark: Mark) -> usize {
         debug_assert!(self.idle(), "undo from a fixed point");
         debug_assert!(mark.steps <= self.journal.len(), "a mark of another state, or a later one");
         let w = self.w;
         let undone = self.journal.len().saturating_sub(mark.steps);
-        // No fact with a rank handed out since the mark is left: the ranks go on from there,
-        // so a state's ranks stay within one state's facts however often it is added to.
-        self.seq = mark.seq;
+        debug_assert!(mark.grown <= self.grown.len(), "growths taken back past the mark");
         let mark = mark.steps;
         while self.journal.len() > mark {
             let Some(step) = self.journal.pop() else { break };
@@ -744,31 +696,29 @@ impl<'w> Reach<'w> {
                 Step::Seen(r) => self.seen.remove(r as usize),
                 Step::Half(h) => {
                     // The owned clocks are what the half-days that hold give (`clocks`).
-                    self.half_rank[h as usize] = NONE;
+                    self.halves[h as usize] = false;
                     self.owned = self.owned();
                 }
                 Step::Grow(r) => {
                     let r = r as usize;
-                    if let Some(bits) = self.grows[r].pop() {
+                    if let Some(bits) = self.grown.pop() {
                         self.masks[r] &= !bits;
-                        self.rules.set(&mut self.atoms, REGION, r, i64::from(self.masks[r] != 0));
+                        if self.masks[r] == 0 {
+                            self.rules.set(&mut self.atoms, REGION, r, 0);
+                        }
                     }
+                }
+                Step::Reached(s) => {
+                    self.done.remove(s as usize);
+                    self.reached.remove(w.site_target(s as usize) as usize);
                 }
                 Step::Fired(s) => {
                     let s = s as usize;
-                    let k = std::mem::replace(&mut self.fired[s], NONE);
                     self.done.remove(s);
-                    let t = w.site_target(s) as usize;
-                    match w.site_place(s).1 {
-                        EVENTS => {
-                            self.counters[t] -= 1;
-                            self.rules.set(&mut self.atoms, COUNTER, t, self.counters[t]);
-                        }
-                        CHECKS if self.loc_rank[t] == k => {
-                            self.loc_rank[t] = NONE;
-                            self.reached.remove(t);
-                        }
-                        _ => {}
+                    if w.site_place(s).1 == EVENTS {
+                        let t = w.site_target(s) as usize;
+                        self.counters[t] -= 1;
+                        self.rules.set(&mut self.atoms, COUNTER, t, self.counters[t]);
                     }
                 }
             }
@@ -886,7 +836,7 @@ impl<'w> Reach<'w> {
         if !self.plan.clocks {
             return self.w.time.all;
         }
-        let held = (0..self.half_rank.len()).filter(|h| self.half_rank[*h] != NONE);
+        let held = (0..self.halves.len()).filter(|h| self.halves[*h]);
         held.fold(self.owned0, |a, h| a | self.w.half(h).0)
     }
 
@@ -896,7 +846,7 @@ impl<'w> Reach<'w> {
     pub(crate) fn only_what_holds(&mut self) {
         let sc = self.w.site_count();
         let holding = (0..sc).filter(|s| self.done.contains(*s));
-        let halves = (0..self.half_rank.len()).filter(|h| self.half_rank[*h] != NONE);
+        let halves = (0..self.halves.len()).filter(|h| self.halves[*h]);
         for f in holding.chain(halves.map(|h| sc + h)) {
             self.gate.out.insert(f);
             self.gate.out_list.push(u32::try_from(f).unwrap_or(0));
@@ -915,7 +865,7 @@ impl<'w> Reach<'w> {
     /// Whether the goal rule holds now.
     #[must_use]
     pub fn goal(&self) -> bool {
-        self.now(self.w.site_count() + self.half_rank.len(), 0)
+        self.now(self.w.site_count() + self.halves.len(), 0)
     }
 
     /// For measurements: evaluate the rule of every exit, event and check of every reached
@@ -999,7 +949,10 @@ impl<'w> Reach<'w> {
 
     fn push_site(&mut self, s: u32) {
         let i = s as usize;
-        if !self.done.contains(i) && !self.pending[i] {
+        // A site of a region not reached waits for the region's first visit, which evaluates
+        // every site there that is not done.
+        let unreached = i < self.w.site_count() && self.masks[self.w.site_place(i).0] == 0;
+        if !unreached && !self.done.contains(i) && !self.pending[i] {
             self.pending[i] = true;
             self.stats.pushes += 1;
             self.sites_q.push(s);
@@ -1014,16 +967,19 @@ impl<'w> Reach<'w> {
         }
     }
 
-    /// New slices `new` of region `r`, one growth (it takes a rank, as every fact does).
+    /// New slices `new` of region `r`, one growth.
     fn set_bits(&mut self, r: usize, new: u64) {
         if new == 0 {
             return;
         }
-        self.next();
-        self.log(Step::Grow(u32::try_from(r).unwrap_or(0)));
-        self.grows[r].push(new);
+        if self.journaling {
+            self.journal.push(Step::Grow(u32::try_from(r).unwrap_or(0)));
+            self.grown.push(new);
+        }
+        if self.masks[r] == 0 {
+            self.rules.set(&mut self.atoms, REGION, r, 1);
+        }
         self.masks[r] |= new;
-        self.rules.set(&mut self.atoms, REGION, r, 1);
     }
 
     fn grow(&mut self, r: u32, m: u64) {
@@ -1085,9 +1041,10 @@ impl<'w> Reach<'w> {
             return;
         }
         self.done.insert(s);
-        let k = self.next();
-        self.fired[s] = k;
-        self.log(Step::Fired(u32::try_from(s).unwrap_or(0)));
+        let site = u32::try_from(s).unwrap_or(0);
+        // A check that reaches its location is one step: undoing it takes back both.
+        let reaches = g == CHECKS && !self.reached.contains(target as usize);
+        self.log(if reaches { Step::Reached(site) } else { Step::Fired(site) });
         match g {
             EXITS => self.grow(target, m),
             EVENTS => {
@@ -1103,9 +1060,8 @@ impl<'w> Reach<'w> {
             }
             _ => {
                 let l = target as usize;
-                if !self.reached.contains(l) {
+                if reaches {
                     self.reached.insert(l);
-                    self.loc_rank[l] = k;
                     if let Some(item) = self.holds[l] {
                         self.collect(item);
                     } else if let Some((to, item)) = self.away[l] {
@@ -1121,10 +1077,10 @@ impl<'w> Reach<'w> {
     fn clocks(&mut self) {
         let w = self.w;
         let sc = w.site_count();
-        for h in 0..self.half_rank.len() {
+        for h in 0..self.halves.len() {
             let blocked = self.gate.active && !self.gate.out.contains(sc + h);
-            if self.half_rank[h] == NONE && !blocked && self.now(sc + h, 0) {
-                self.half_rank[h] = self.next();
+            if !self.halves[h] && !blocked && self.now(sc + h, 0) {
+                self.halves[h] = true;
                 self.log(Step::Half(u32::try_from(h).unwrap_or(0)));
             }
         }
@@ -1207,12 +1163,8 @@ impl Reach<'_> {
             (self.away != o.away, "away"),
             (self.seen.words() != o.seen.words(), "seen"),
             (self.done.words() != o.done.words(), "done"),
-            (self.fired != o.fired, "fired"),
-            (self.half_rank != o.half_rank, "half_rank"),
-            (self.loc_rank != o.loc_rank, "loc_rank"),
+            (self.halves != o.halves, "halves"),
             (self.owned != o.owned, "owned"),
-            (self.seq != o.seq, "seq"),
-            (self.grows != o.grows, "grows"),
             (!self.idle() || !o.idle(), "queues"),
         ]
         .into_iter()
@@ -1257,18 +1209,6 @@ mod tests {
         r.run();
         assert!((1..=16).contains(&r.journal_room()), "{} steps of room", r.journal_room());
         assert!(r.undo_to(mark) >= 1);
-    }
-
-    /// A rank never reaches the value that stands for "none": a state that would hand it out
-    /// stops, in every build, instead of wrapping.
-    #[test]
-    #[should_panic(expected = "the ranks of a solve ran out")]
-    fn running_out_of_ranks_stops_the_solve() {
-        let (w, inst) = clock_world(&[]);
-        let plan = Plan::new(&w, &inst).unwrap();
-        let mut r = Reach::new(&w, &plan);
-        r.set_seq(NONE);
-        r.run();
     }
 
     /// A clock world of two slices where `dawn` owns the first and `dusk` the second (none

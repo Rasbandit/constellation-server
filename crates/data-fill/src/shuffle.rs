@@ -379,7 +379,7 @@ pub fn room(worlds: &[&World], insts: &[&Instance], seed: u64) -> R<(Compiled, V
         let staged = staged?;
         c.progression.push(inst.progression(&staged.world));
         c.worlds.push(staged.world);
-        c.plans.push(staged.plan);
+        c.plans.push(std::sync::Arc::new(staged.plan));
         tables.push(staged.table);
     }
     Ok((c, tables))

@@ -101,23 +101,24 @@ fn collect(
         .flat_map(|(p, s)| s.plan.included.iter().map(move |l| (player(p), *l)))
         .filter(|(p, l)| at(*p, *l).is_some())
         .collect();
-    let mut taken: Vec<Vec<bool>> = seats.iter().map(|s| vec![false; s.w.locations()]).collect();
+    // Filled locations not reached yet: each round scans only these.
+    let mut left = filled;
     let mut out = Vec::new();
     loop {
         models.iter_mut().for_each(Reach::run);
-        let mut new: Vec<(u16, u32)> = filled
-            .iter()
-            .copied()
-            .filter(|(p, l)| {
-                !taken[usize::from(*p)][*l as usize] && models[usize::from(*p)].reached(*l)
-            })
-            .collect();
+        let mut new: Vec<(u16, u32)> = Vec::new();
+        left.retain(|&(p, l)| {
+            let reached = models[usize::from(p)].reached(l);
+            if reached {
+                new.push((p, l));
+            }
+            !reached
+        });
         if new.is_empty() {
             break;
         }
         new.sort_unstable();
         for (p, l) in &new {
-            taken[usize::from(*p)][*l as usize] = true;
             if let Some(g) = at(*p, *l)
                 && crate::room::is_progression(seats, g)
             {
@@ -126,7 +127,9 @@ fn collect(
         }
         out.push(new);
     }
-    let unreachable =
-        filled.into_iter().filter(|(p, l)| !taken[usize::from(*p)][*l as usize]).collect();
-    RoomSpheres { spheres: out, beatable: models.iter().map(|m| m.goal()).collect(), unreachable }
+    RoomSpheres {
+        spheres: out,
+        beatable: models.iter().map(|m| m.goal()).collect(),
+        unreachable: left,
+    }
 }

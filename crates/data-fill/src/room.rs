@@ -3,8 +3,7 @@
 //! Each player has one reachability state ([`Reach`]) over their own world. When an item placed
 //! in world B belongs to player A, B's state does not collect it; it sends it to the room, which
 //! gives it to A's state as a new copy. A's state
-//! then goes on, and what it reaches may send items to others in turn. All states take ranks
-//! from one sequence (the room hands it from state to state).
+//! then goes on, and what it reaches may send items to others in turn.
 //!
 //! Items are placed in groups (one confined item, or a round), each against a state that holds
 //! none of the group: the room is solved once, then every group's state is reached by adding to
@@ -28,6 +27,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use spec_rng::SpecRng;
@@ -114,12 +114,13 @@ pub fn from_doc(doc: &serde_json::Value) -> Result<(&serde_json::Value, Vec<Inst
 
 /// Every player's compiled world, resolved plan and progression flags, in player order: what
 /// [`Seat`]s borrow.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Compiled {
     /// Per player: the world. Or one world that every player plays ([`Compiled::shared`]).
     pub worlds: Vec<World>,
-    /// Per player: the resolved instance.
-    pub plans: Vec<Plan>,
+    /// Per player: the resolved instance. Players with the same world and instance share one
+    /// plan ([`Compiled::resolve`]).
+    pub plans: Vec<Arc<Plan>>,
     /// Per player, per world item: whether it counts as held.
     pub progression: Vec<Vec<bool>>,
 }
@@ -162,12 +163,30 @@ impl Compiled {
     /// # Errors
     /// As [`plans`].
     pub fn resolve(worlds: Vec<World>, insts: &[&Instance]) -> Result<Self, String> {
-        let world = |p: usize| &worlds[p % worlds.len().max(1)];
-        let pairs: Vec<(&World, &Instance)> =
-            insts.iter().enumerate().map(|(p, i)| (world(p), *i)).collect();
-        let plans = plans(&pairs)?;
-        let progression = pairs.iter().map(|(w, i)| i.progression(w)).collect();
+        too_many(insts.len())?;
+        let n = worlds.len().max(1);
+        // Players on the same world with the same instance get the same plan: resolved once.
+        let first = first_alike(insts.len(), |p, q| p % n == q % n && insts[p] == insts[q]);
+        let mut plans: Vec<Arc<Plan>> = Vec::with_capacity(insts.len());
+        let mut progression: Vec<Vec<bool>> = Vec::with_capacity(insts.len());
+        for (p, inst) in insts.iter().enumerate() {
+            if first[p] < p {
+                plans.push(Arc::clone(&plans[first[p]]));
+                progression.push(progression[first[p]].clone());
+                continue;
+            }
+            let w = &worlds[p % n];
+            plans.push(Arc::new(Plan::new(w, inst).map_err(|e| prefix(p, e))?));
+            progression.push(inst.progression(w));
+        }
         Ok(Compiled { worlds, plans, progression })
+    }
+
+    /// Every plan through `f` (plans shared between players are each changed apart).
+    #[must_use]
+    pub fn map_plans(mut self, mut f: impl FnMut(Plan) -> Plan) -> Self {
+        self.plans = self.plans.into_iter().map(|p| Arc::new(f(Arc::unwrap_or_clone(p)))).collect();
+        self
     }
 
     /// Player `p`'s world.
@@ -187,6 +206,24 @@ impl Compiled {
             })
             .collect()
     }
+}
+
+/// Per player `p` of `n`: the lowest player `q <= p` with `alike(q, p)`, so players that are
+/// alike can share what is built for the first of them. The one dedupe of a room's players.
+pub(crate) fn first_alike(n: usize, alike: impl Fn(usize, usize) -> bool) -> Vec<usize> {
+    let mut first: Vec<usize> = Vec::with_capacity(n);
+    // Only the first of each kind is compared against: O(players x kinds).
+    let mut kinds: Vec<usize> = Vec::new();
+    for p in 0..n {
+        match kinds.iter().find(|q| alike(**q, p)) {
+            Some(q) => first.push(*q),
+            None => {
+                kinds.push(p);
+                first.push(p);
+            }
+        }
+    }
+    first
 }
 
 /// A room takes 1 to `rando_limits::ROOM_MAX_PLAYERS` players.
@@ -446,9 +483,15 @@ pub fn placements_flagged(
     flags: &[Vec<u8>],
 ) -> Result<Vec<Vec<seed_bundle::Placed>>, FillError> {
     check_placed(seats, placed)?;
-    let mut round = std::collections::HashMap::new();
+    // Per player, per location: the sphere that reached it.
+    let mut round: Vec<Vec<Option<u32>>> = placed.iter().map(|row| vec![None; row.len()]).collect();
     for (k, s) in spheres.iter().flat_map(|s| s.spheres.iter()).enumerate() {
-        round.extend(s.iter().map(|x| (*x, u32::try_from(k).unwrap_or(u32::MAX))));
+        for &(p, l) in s {
+            // Spheres of other placements may name a location these rows lack: no sphere then.
+            if let Some(x) = round.get_mut(usize::from(p)).and_then(|r| r.get_mut(l as usize)) {
+                *x = Some(u32::try_from(k).unwrap_or(u32::MAX));
+            }
+        }
     }
     Ok(placed
         .iter()
@@ -467,7 +510,7 @@ pub fn placements_flagged(
                         item: owner.w.item_id(g.item),
                         receiver: u32::from(g.to) + 1,
                         flags: flag.copied().unwrap_or(0),
-                        sphere: round.get(&(p, l)).copied(),
+                        sphere: round[usize::from(p)][l as usize],
                     })
                 })
                 .collect()
@@ -635,8 +678,6 @@ fn nanos(d: std::time::Duration) -> u64 {
 struct Linked<'a, 'w> {
     seats: &'a [Seat<'w>],
     models: Vec<Reach<'w>>,
-    /// Next rank of the room.
-    seq: u32,
     /// Players with something to run, lowest first (`queued`: already in `ready`).
     ready: BinaryHeap<Reverse<usize>>,
     queued: Vec<bool>,
@@ -654,7 +695,6 @@ impl<'a, 'w> Linked<'a, 'w> {
         Linked {
             seats,
             models: seats.iter().map(|s| Reach::new(s.w, s.plan).lean()).collect(),
-            seq: 1,
             ready: BinaryHeap::new(),
             queued: vec![false; seats.len()],
             outboxes: Vec::new(),
@@ -675,11 +715,8 @@ impl<'a, 'w> Linked<'a, 'w> {
     /// and every placed item is collected when its location is reached.
     fn solve(&mut self, extra: &[Vec<u16>], placed: &[Vec<Option<Given>>]) {
         let start = crate::COUNTED.then(std::time::Instant::now);
-        // Rank 1 is the first fact of the first state: the room's sequence starts over.
-        self.seq = 1;
         for (p, held) in extra.iter().enumerate() {
-            let seq = self.seq;
-            self.with(p, |m| m.reset_from(seq));
+            self.models[p].reset();
             self.seats[p].plan.prime(&mut self.models[p], held);
             self.mark(p);
         }
@@ -691,7 +728,7 @@ impl<'a, 'w> Linked<'a, 'w> {
             }
         }
         for p in 0..self.models.len() {
-            self.with(p, Reach::begin);
+            self.models[p].begin();
         }
         let set_up = start.map(|t| t.elapsed());
         self.settle();
@@ -715,7 +752,7 @@ impl<'a, 'w> Linked<'a, 'w> {
     /// Run states and pass their messages on until nothing is left to do.
     fn settle(&mut self) {
         loop {
-            // Ascending by player, as every delivery has always been: ranks and counters follow.
+            // Ascending by player: counters and outboxes follow one order.
             self.outboxes.sort_unstable();
             self.outboxes.dedup();
             for i in 0..self.outboxes.len() {
@@ -725,19 +762,10 @@ impl<'a, 'w> Linked<'a, 'w> {
             let Some(Reverse(p)) = self.ready.pop() else { return };
             self.queued[p] = false;
             if !self.models[p].idle() {
-                self.with(p, Reach::run);
+                self.models[p].run();
                 self.deliver(p);
             }
         }
-    }
-
-    /// `f` on state `p` with the room's rank sequence.
-    fn with<T>(&mut self, p: usize, f: impl FnOnce(&mut Reach<'w>) -> T) -> T {
-        let m = &mut self.models[p];
-        m.set_seq(self.seq);
-        let out = f(m);
-        self.seq = m.seq();
-        out
     }
 
     /// Hand state `p`'s messages to their receivers.
@@ -751,15 +779,13 @@ impl<'a, 'w> Linked<'a, 'w> {
         self.models[p].outbox.clear();
     }
 
-    /// Where every state's journal stands ([`Reach::mark`]) and the room's next rank, at a
-    /// fixed point of the room.
-    fn marks(&self) -> (Vec<Mark>, u32) {
-        (self.models.iter().map(Reach::mark).collect(), self.seq)
+    /// Where every state's journal stands ([`Reach::mark`]), at a fixed point of the room.
+    fn marks(&self) -> Vec<Mark> {
+        self.models.iter().map(Reach::mark).collect()
     }
 
-    /// Take back everything added to the room since `marks` ([`Reach::undo_to`]); the room's
-    /// ranks go on from where they stood then.
-    fn undo(&mut self, (marks, seq): &(Vec<Mark>, u32)) {
+    /// Take back everything added to the room since `marks` ([`Reach::undo_to`]).
+    fn undo(&mut self, marks: &[Mark]) {
         if crate::COUNTED {
             let held: usize = self.models.iter().map(|m| m.mark().steps()).sum();
             self.journal_peak = self.journal_peak.max(held);
@@ -767,13 +793,12 @@ impl<'a, 'w> Linked<'a, 'w> {
         for (m, mark) in self.models.iter_mut().zip(marks) {
             self.undone += m.undo_to(*mark) as u64;
         }
-        self.seq = *seq;
     }
 
     /// One more copy of `g`'s item held by its owner, to run on the next settle.
     fn add_held(&mut self, g: Given) {
         let o = usize::from(g.to);
-        self.with(o, |m| m.add(g.item, 1));
+        self.models[o].add(g.item, 1);
         self.mark(o);
     }
 
@@ -1206,8 +1231,9 @@ impl Steps<'_, '_> {
     /// once with none of the groups' items (`also_held` held); [`Steps::halve`] then walks the
     /// groups in order, adding for each half what its groups share and taking it back after.
     ///
-    /// The room is left holding what it held before the groups, and `prev` their placements:
-    /// the caller adds every placement for the finished room.
+    /// The room is left as the last group's state with its placements held (nothing after the
+    /// last group needs its additions taken back), and `prev` the groups' placements: the
+    /// caller adds every placement for the finished room, which only adds to that state.
     fn split(
         &mut self,
         groups: &[&[Given]],
@@ -1232,7 +1258,7 @@ impl Steps<'_, '_> {
         let picked = self.profile.nanos[2];
         self.room.models.iter_mut().for_each(Reach::keep_journal);
         prev.clear();
-        let done = self.halve(groups, locs, placed, prev);
+        let done = self.halve(groups, locs, placed, prev, true);
         self.room.models.iter_mut().for_each(Reach::end_journal);
         self.room.absorb(&mut self.stats);
         self.profile.journaled = self.profile.journaled.max(self.room.journal_peak);
@@ -1247,20 +1273,22 @@ impl Steps<'_, '_> {
     /// group that fits the state ([`Steps::fits`]): place it, adding to `put`. One that does
     /// not: its two halves as groups. Several: the first half with the second half's items
     /// held too, then the second half with the first half's items where they now are; each
-    /// addition is taken back when its half is done.
+    /// addition is taken back when its half is done, unless `last`: nothing comes after these
+    /// groups, so what the last half added stays (taking it back would only be redone).
     fn halve(
         &mut self,
         groups: &[&[Given]],
         locs: &mut Live<(u16, u32)>,
         placed: &mut [Vec<Option<Given>>],
         put: &mut Vec<((u16, u32), Given)>,
+        last: bool,
     ) -> Result<(), FillError> {
         if let [group] = groups {
             if !self.fits(group, locs) {
                 self.charge_division(group)?;
                 self.divided += 1;
                 let (first, second) = group.split_at(group.len() / 2);
-                return self.halve(&[first, second], locs, placed, put);
+                return self.halve(&[first, second], locs, placed, put, last);
             }
             self.rounds += 1;
             self.note_reached();
@@ -1273,14 +1301,16 @@ impl Steps<'_, '_> {
         }
         self.room.settle();
         let from = put.len();
-        self.halve(first, locs, placed, put)?;
+        self.halve(first, locs, placed, put, false)?;
         self.room.undo(&marks);
         for &((p, l), g) in &put[from..] {
             self.room.hold(usize::from(p), l, g);
         }
         self.room.settle();
-        self.halve(second, locs, placed, put)?;
-        self.room.undo(&marks);
+        self.halve(second, locs, placed, put, last)?;
+        if !last {
+            self.room.undo(&marks);
+        }
         Ok(())
     }
 }
@@ -1350,6 +1380,41 @@ mod tests {
 
     fn rng(seed: u64) -> SpecRng {
         SpecRng::from_u64(seed)
+    }
+
+    /// Players alike share the first of them; each kind is compared once.
+    #[test]
+    fn first_alike_points_every_player_at_the_first_of_its_kind() {
+        let kind = [3, 1, 3, 2, 1, 3];
+        assert_eq!(first_alike(kind.len(), |q, p| kind[q] == kind[p]), [0, 1, 0, 3, 1, 0]);
+        assert_eq!(first_alike(0, |_, _| true), Vec::<usize>::new());
+        assert_eq!(first_alike(3, |q, p| q == p), [0, 1, 2]);
+    }
+
+    /// Players on one world with the same instance share one plan (resolved once); a player
+    /// with another instance, or on another world, gets their own. Fails while every seat
+    /// resolves its own plan.
+    #[test]
+    fn players_alike_share_one_plan() {
+        let (w, inst) = world_with(false);
+        let mut other = inst.clone();
+        other.start_inventory.push("key".to_owned());
+        let c = Compiled::shared(w.clone(), &[&inst, &inst, &other, &inst]).unwrap();
+        assert!(Arc::ptr_eq(&c.plans[0], &c.plans[1]) && Arc::ptr_eq(&c.plans[0], &c.plans[3]));
+        assert!(!Arc::ptr_eq(&c.plans[0], &c.plans[2]));
+        assert_eq!(Arc::strong_count(&c.plans[0]), 3);
+        // The same instances on two worlds (players 0 and 2 on one, 1 and 3 on the other).
+        let two = Compiled::resolve(vec![w.clone(), w], &[&inst, &inst, &inst, &inst]).unwrap();
+        assert!(Arc::ptr_eq(&two.plans[0], &two.plans[2]));
+        assert!(!Arc::ptr_eq(&two.plans[0], &two.plans[1]));
+        // A shared plan fills as a plan of its own does: same placements, same report.
+        let own = Compiled {
+            plans: c.plans.iter().map(|p| Arc::new((**p).clone())).collect(),
+            ..c.clone()
+        };
+        let fill = |c: &Compiled| fill_room(&c.seats(), &mut rng(5), 1).unwrap();
+        let (a, b) = (fill(&c), fill(&own));
+        assert_eq!((a.placed, a.beatable), (b.placed, b.beatable));
     }
 
     /// Three players of the richer test world (thresholds, a held-up `any`, events, clocks):
@@ -1533,7 +1598,7 @@ mod tests {
     /// What [`Steps::split`] rests on, on random rooms: adding items (held, or put at a
     /// location in any world) to a settled room and settling again gives every state the
     /// fixed point a fresh solve of the larger input gives, and taking the additions
-    /// back gives the state it was, value for value and rank for rank, and so the fixed point
+    /// back gives the state it was, value for value, and so the fixed point
     /// of the smaller input. Random sequences of additions nested several deep and taken back
     /// in any amount, over many seeds, with and without clocks, items crossing worlds.
     #[test]
@@ -1614,14 +1679,8 @@ mod tests {
                     let back = !stack.is_empty() && (items.len() < 6 || pick(5) < 2);
                     if back {
                         let keep = pick(stack.len());
-                        let (marks, was, h, pl, it, lo): (
-                            (Vec<Mark>, u32),
-                            Vec<Reach<'_>>,
-                            _,
-                            _,
-                            _,
-                            _,
-                        ) = stack.swap_remove(keep);
+                        let (marks, was, h, pl, it, lo): (Vec<Mark>, Vec<Reach<'_>>, _, _, _, _) =
+                            stack.swap_remove(keep);
                         stack.truncate(keep);
                         let before = (room.undone, reached(&room));
                         room.undo(&marks);
