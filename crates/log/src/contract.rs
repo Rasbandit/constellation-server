@@ -505,6 +505,8 @@ fn game(name: &str) -> crate::Game {
         name: name.to_owned(),
         description: format!("about {name}"),
         created_by: "admin".to_owned(),
+        approved_by: None,
+        similar_to: None,
     }
 }
 
@@ -574,10 +576,38 @@ async fn catalogue_games_are_unique_ignoring_case_and_listed_bytewise<S: Store>(
     assert_eq!(s.game_get("ŌKAMI").await.unwrap().map(|g| g.name).as_deref(), Some("Ōkami"));
     assert_eq!(s.game_get("nothing").await.unwrap(), None);
     let names = |page: Vec<crate::Game>| page.into_iter().map(|g| g.name).collect::<Vec<_>>();
-    assert_eq!(names(s.game_list(None, 2).await.unwrap()), ["Alpha", "beta"]);
-    let rest = s.game_list(Some("BETA"), 10).await.unwrap();
+    assert_eq!(names(s.game_list(None, 2, None).await.unwrap()), ["Alpha", "beta"]);
+    let rest = s.game_list(Some("BETA"), 10, None).await.unwrap();
     assert_eq!(names(rest), ["Wind Waker", "Zelda", "Ōkami"]);
-    assert_eq!(s.game_list(Some("Ōkami"), 10).await.unwrap(), []);
+    assert_eq!(s.game_list(Some("Ōkami"), 10, None).await.unwrap(), []);
+    let mut all = s.game_names().await.unwrap();
+    all.sort();
+    assert_eq!(all, ["Alpha", "Wind Waker", "Zelda", "beta", "Ōkami"]);
+}
+
+/// A viewer's list holds the approved games and the ones it owns; approving is once (the
+/// first admin is kept), and a game keeps the name it looked like.
+async fn catalogue_games_are_listed_once_approved<S: Store>(s: Arc<S>) {
+    assert!(s.user_create("ann", "hash").await.unwrap());
+    let anns = crate::Game { created_by: "ann".to_owned(), ..game("Ann's") };
+    let similar = crate::Game { similar_to: Some("Ann's".to_owned()), ..game("Anns") };
+    for g in [&anns, &similar, &game("Open")] {
+        assert!(s.game_create(g).await.unwrap(), "{}", g.name);
+    }
+    assert_eq!(s.game_get("anns").await.unwrap(), Some(similar.clone()));
+    let names = |page: Vec<crate::Game>| page.into_iter().map(|g| g.name).collect::<Vec<_>>();
+    assert_eq!(names(s.game_list(None, 10, Some("bob")).await.unwrap()), Vec::<String>::new());
+    assert_eq!(names(s.game_list(None, 10, Some("ann")).await.unwrap()), ["Ann's"]);
+    assert!(s.game_approve("OPEN", "root").await.unwrap());
+    assert!(s.game_approve("open", "other").await.unwrap(), "already: still true");
+    assert!(!s.game_approve("nothing", "root").await.unwrap());
+    let open = s.game_get("Open").await.unwrap().unwrap();
+    assert_eq!(open.approved_by.as_deref(), Some("root"), "the first approval is kept");
+    assert_eq!(names(s.game_list(None, 10, Some("bob")).await.unwrap()), ["Open"]);
+    assert_eq!(names(s.game_list(None, 10, Some("ann")).await.unwrap()), ["Ann's", "Open"]);
+    // A page of a viewer's list counts only what it sees.
+    assert_eq!(names(s.game_list(None, 1, Some("bob")).await.unwrap()), ["Open"]);
+    assert_eq!(s.game_list(None, 10, None).await.unwrap().len(), 3, "an admin sees all");
 }
 
 /// An owner is an existing account of an existing game, granted once (the first grant is
@@ -930,6 +960,7 @@ macro_rules! contract {
                 a_job_put_if_absent_never_replaces_a_stored_status,
                 accounts_are_unique_and_a_login_ends_when_it_expires_or_is_deleted,
                 catalogue_games_are_unique_ignoring_case_and_listed_bytewise,
+                catalogue_games_are_listed_once_approved,
                 catalogue_owners_are_granted_once_and_end_with_their_account,
                 catalogue_versions_follow_their_states_and_the_newest_live_one_is_used,
                 catalogue_checking_versions_are_found_and_scans_recorded,
