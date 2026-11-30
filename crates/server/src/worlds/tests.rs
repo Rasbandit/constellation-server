@@ -1613,10 +1613,18 @@ fn fake_sandbox() -> (crate::checks::FakeRunner, Arc<std::sync::Mutex<Vec<String
                 Err(Failure::Refused("not a zip file".to_owned()))
             }
             Step::Inspect => Ok(br#"{"module":"ww","game":"Wind Waker"}"#.to_vec()),
-            Step::Scan => {
-                Ok(br#"[{"file":"ww/__init__.py","line":1,"reason":"connects to the network"}]"#
-                    .to_vec())
+            Step::Scan if apworld.starts_with(b"hostile") => Ok(br#"[
+                {"file":"ww/a.py","line":2,"reason":"runs other programs","blocks":true},
+                {"file":"ww/a.py","line":3,"reason":"changes files","blocks":false}
+            ]"#
+            .to_vec()),
+            Step::Scan if apworld.starts_with(b"unscannable") => {
+                Err(Failure::Broken("the sidecar crashed".to_owned()))
             }
+            Step::Scan => Ok(
+                br#"[{"file":"ww/__init__.py","line":1,"reason":"changes files","blocks":false}]"#
+                    .to_vec(),
+            ),
             Step::Seed { .. } if apworld.starts_with(b"bad") => {
                 Err(Failure::Refused("KeyError: 'Master Sword'".to_owned()))
             }
@@ -1768,7 +1776,7 @@ async fn a_version_goes_live_only_when_every_check_passes() {
     );
     assert_eq!(*ran.lock().unwrap(), ["inspect", "scan", "seed ww", "seed ww", "seed ww"]);
     let page = json_of_call(&app, "/api/games/ww", &ann).await;
-    assert_eq!(page["versions"][0]["scan"][0]["reason"], json!("connects to the network"));
+    assert_eq!(page["versions"][0]["scan"][0]["reason"], json!("changes files"), "a warning");
 
     ran.lock().unwrap().clear();
     post_version(&w, &app, &ann, "2", b"bad world").await;
@@ -1781,6 +1789,31 @@ async fn a_version_goes_live_only_when_every_check_passes() {
     assert_eq!(*ran.lock().unwrap(), ["inspect", "scan", "seed ww"], "stops at the first");
     let live = w.store.version_latest_live("ww", "gen-1").await.unwrap();
     assert_eq!(live.map(|v| v.version).as_deref(), Some("1"), "the previous one stays live");
+}
+
+/// A serious scan flag fails the version with where and why, before any test seed, and its
+/// flags stay saved for its owner; a warning alone does not (the passing test above), and a
+/// scan that cannot run fails it too.
+#[tokio::test]
+async fn a_serious_scan_flag_fails_the_version_before_any_seed() {
+    let (fake, ran) = fake_sandbox();
+    let (w, app, ann) = checking("checks-scan", 3, fake).await;
+    post_version(&w, &app, &ann, "1", b"hostile world").await;
+    let one = checked(&w, "1").await;
+    assert_eq!(one.state, log::VersionState::Failed);
+    assert_eq!(
+        one.error.as_deref(),
+        Some("check 4 (code scan): 1 serious, ww/a.py:2 runs other programs")
+    );
+    let saved: Value = serde_json::from_str(one.scan.as_deref().unwrap()).unwrap();
+    assert_eq!(saved.as_array().unwrap().len(), 2, "warnings saved too");
+    assert_eq!(*ran.lock().unwrap(), ["inspect", "scan"], "no seed ran");
+
+    post_version(&w, &app, &ann, "2", b"unscannable world").await;
+    let two = checked(&w, "2").await;
+    assert_eq!(two.state, log::VersionState::Failed);
+    let error = two.error.unwrap();
+    assert!(error.starts_with("check 4 (code scan): 1 serious, the scan could not run"), "{error}");
 }
 
 /// Check 1 refuses an `.apworld` over today's cap, check 2 one the sandbox refuses, and a

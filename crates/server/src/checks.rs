@@ -5,10 +5,15 @@
 //! 3. It generates `catalogue_check_seeds` test seeds, each with a random seed and a default
 //!    player, within the generation limits. The sandbox has no network, so a world that needs
 //!    it fails here.
-//! 4. The code scan (`ap_gen.py scan-apworld`) lists code a person should look at. A flag never
-//!    fails a version: the list is saved with it for the admin who reviews it (#192).
+//! 4. The code scan (`ap_gen.py scan-apworld`) lists code to look at, each flag with `blocks`.
+//!    A serious one (other programs, code built or decoded while it runs, native or compiled
+//!    code) fails the version; the others (the network among them: a world's client code talks
+//!    to its game that way, and the sandbox has none; and importing a module named while it
+//!    runs, as worlds load their own parts) are warnings its owner sees. A scan that
+//!    cannot run fails it too, since nothing then says the code is clean.
 //!
-//! The scan runs before the seeds, so its flags are saved even for a version that fails.
+//! The scan runs before the seeds, so its flags are saved even for a version that fails, and
+//! a version it fails never runs a test seed.
 //! A version passes all of them to be `live`; the first that fails makes it `failed`, with
 //! which check and the error. The game's other versions are untouched, so its previous live
 //! version stays live. Each test seed waits its turn for a generation slot in the same line as
@@ -208,15 +213,17 @@ async fn checks(w: &Worlds, v: &GameVersion) -> Result<Outcome, StoreError> {
             "check 2 (inspect): the .apworld has no valid module name".to_owned(),
         ));
     };
-    // A flag never fails a version; a scan that cannot run is itself a flag.
-    let scan = match checks.step(w, &Step::Scan, &apworld).await {
-        Ok(out) if serde_json::from_slice::<Vec<Value>>(&out).is_ok() => {
-            String::from_utf8(out).unwrap_or_else(|_| "[]".to_owned())
-        }
-        Ok(_) => unscanned("the scan printed something that is not a list"),
+    // A scan that cannot run is itself a flag, one that blocks.
+    let flags = match checks.step(w, &Step::Scan, &apworld).await {
+        Ok(out) => serde_json::from_slice::<Vec<Value>>(&out)
+            .unwrap_or_else(|_| unscanned("the scan printed something that is not a list")),
         Err(e) => unscanned(&e.to_string()),
     };
+    let scan = Value::Array(flags.clone()).to_string();
     w.db().version_scan_set(&v.game, &v.version, &scan).await?;
+    if let Some(why) = blocked(&flags) {
+        return Ok(Outcome::Failed(format!("check 4 (code scan): {why}")));
+    }
     let total = l.catalogue_check_seeds;
     for n in 1..=total {
         if still_checking(w, &v.game, &v.version).await?.is_none() {
@@ -238,11 +245,26 @@ async fn checks(w: &Worlds, v: &GameVersion) -> Result<Outcome, StoreError> {
     Ok(Outcome::Passed)
 }
 
-/// The scan's result when it could not run: one flag that says why.
-fn unscanned(why: &str) -> String {
+/// The scan's result when it could not run: one blocking flag that says why.
+fn unscanned(why: &str) -> Vec<Value> {
     let reason = format!("the scan could not run: {why}");
-    let flag = serde_json::json!({"file": "", "line": 0, "reason": reason});
-    Value::Array(vec![flag]).to_string()
+    vec![serde_json::json!({"file": "", "line": 0, "reason": reason, "blocks": true})]
+}
+
+/// How many flags block and the first few, as `file:line reason`; None when none does.
+fn blocked(flags: &[Value]) -> Option<String> {
+    const SHOWN: usize = 3;
+    let serious: Vec<&Value> = flags.iter().filter(|f| f["blocks"] == true).collect();
+    serious.first()?;
+    let at = |f: &Value| {
+        let (file, line) = (f["file"].as_str().unwrap_or(""), f["line"].as_u64().unwrap_or(0));
+        let reason = f["reason"].as_str().unwrap_or("");
+        if file.is_empty() { reason.to_owned() } else { format!("{file}:{line} {reason}") }
+    };
+    let shown: Vec<String> = serious.iter().take(SHOWN).map(|f| at(f)).collect();
+    let more = serious.len().saturating_sub(SHOWN);
+    let tail = if more > 0 { format!("; and {more} more") } else { String::new() };
+    Some(format!("{} serious, {}{tail}", serious.len(), shown.join("; ")))
 }
 
 /// A test seed: random, and small enough to type when reproducing a failure.

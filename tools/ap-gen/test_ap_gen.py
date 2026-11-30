@@ -173,7 +173,7 @@ __import__(name)
         self.assertEqual(got, [
             (1, ap_gen.NETWORK), (2, ap_gen.PROGRAMS), (7, ap_gen.PROGRAMS),
             (8, ap_gen.PROGRAMS), (9, ap_gen.FILES), (10, ap_gen.FILES), (11, ap_gen.FILES),
-            (12, ap_gen.FILES), (13, ap_gen.HIDDEN), (14, ap_gen.HIDDEN), (15, ap_gen.HIDDEN),
+            (12, ap_gen.FILES), (13, ap_gen.HIDDEN), (14, ap_gen.HIDDEN), (15, ap_gen.DYNAMIC_IMPORT),
         ])
 
     def test_a_long_encoded_text_native_and_compiled_files_are_flagged(self):
@@ -185,13 +185,37 @@ __import__(name)
         })
         self.assertEqual([(f["file"], f["line"], f["reason"]) for f in got], [
             ("w/__init__.py", 1, ap_gen.BLOB),
-            ("w/__pycache__/x.cpython-312.pyc", 0, f"{ap_gen.UNREADABLE}: compiled Python"),
+            ("w/__pycache__/x.cpython-312.pyc", 0, ap_gen.COMPILED),
             ("w/lib/fast.so", 0, ap_gen.NATIVE),
         ])
 
     def test_a_file_that_is_not_python_is_flagged_not_refused(self):
         got = self.scan({"w/__init__.py": b"def (:\n"})
         self.assertEqual([f["reason"] for f in got], [f"{ap_gen.UNREADABLE}: SyntaxError"])
+
+    def test_serious_flags_block_and_the_others_warn(self):
+        got = self.scan({
+            "w/__init__.py": b"import socket\nimport subprocess\neval(x)\nopen('/etc/x')\n",
+            "w/c.pyc": b"\x00",
+            "w/n.so": b"\x7fELF",
+            "w/bad.py": b"def (:\n",
+        })
+        blocks = {f["reason"]: f["blocks"] for f in got}
+        self.assertEqual(blocks, {
+            ap_gen.NETWORK: False, ap_gen.PROGRAMS: True, ap_gen.HIDDEN: True,
+            ap_gen.COMPILED: True, ap_gen.NATIVE: True,
+            ap_gen.FILES: False, f"{ap_gen.UNREADABLE}: SyntaxError": False,
+        })
+        imports = self.scan({"w/__init__.py": b"import importlib\nimportlib.import_module(n)\n"})
+        self.assertEqual([(f["reason"], f["blocks"]) for f in imports],
+                         [(ap_gen.DYNAMIC_IMPORT, False)])
+
+    def test_past_the_cap_the_blocking_flags_are_kept(self):
+        many = "".join(f"open('/x{i}')\n" for i in range(ap_gen.MAX_FLAGS + 5))
+        got = self.scan({"w/a.py": many.encode(), "w/z.py": b"import subprocess\n"})
+        self.assertEqual(len(got), ap_gen.MAX_FLAGS)
+        self.assertIn(("w/z.py", ap_gen.PROGRAMS, True), [(f["file"], f["reason"], f["blocks"]) for f in got])
+        self.assertEqual(got, sorted(got, key=lambda f: (f["file"], f["line"], f["reason"])))
 
     def test_flags_are_capped_and_an_unsafe_zip_is_refused_as_inspect_refuses_it(self):
         many = "".join(f"eval(x{i})\n" for i in range(ap_gen.MAX_FLAGS + 50))
