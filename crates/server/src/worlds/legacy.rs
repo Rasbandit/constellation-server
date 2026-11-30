@@ -223,9 +223,11 @@ pub(super) async fn prepare(
 /// world the sidecar generates from the chosen files, laid out in its job folder first.
 /// The catalogue games in `body.games` (by name): each one's newest version that is live and
 /// was checked with the server's generator, as the upload record of its `.apworld` and what
-/// the world's status records (`{game, version, apworld}`). A game that has none is a 400.
+/// the world's status records (`{game, version, apworld}`). A game that has none is a 400, and
+/// a game not yet approved is one only its owners and the admins may name (#192).
 pub(super) async fn chosen_games(
     w: &Worlds,
+    who: &Identity,
     body: &Value,
 ) -> Result<(Vec<Value>, Vec<Value>), (StatusCode, String)> {
     let bad = |e: String| (StatusCode::BAD_REQUEST, e);
@@ -234,7 +236,7 @@ pub(super) async fn chosen_games(
     let (mut metas, mut used) = (Vec::with_capacity(names.len()), Vec::with_capacity(names.len()));
     for raw in names {
         let name = raw.as_str().ok_or_else(|| bad(format!("games: bad name {raw}")))?;
-        let game = w.store.game_get(name).await.map_err(store_error)?;
+        let game = crate::catalogue::visible_game(w, who, name).await.map_err(store_error)?;
         let game = game.ok_or_else(|| bad(format!("games: no game {name:?}")))?;
         if used.iter().any(|u: &Value| u["game"] == game.name.as_str()) {
             return Err(bad(format!("games: {:?} is listed twice", game.name)));
@@ -261,11 +263,12 @@ pub(super) async fn chosen_games(
 pub(super) async fn create_legacy_world(
     w: &Arc<Worlds>,
     req: &Value,
-    owner: Option<&str>,
+    who: &Identity,
     slot: JobSlot,
 ) -> Reply {
     let bad = |e: String| (StatusCode::BAD_REQUEST, e);
-    let (games, used) = chosen_games(w, req).await?;
+    let owner = Some(who.subject.as_str());
+    let (games, used) = chosen_games(w, who, req).await?;
     // A world of catalogue games only needs no uploaded ones.
     let mut apworlds = if req.get("apworlds").is_none() && !games.is_empty() {
         Vec::new()

@@ -1709,12 +1709,27 @@ struct GameRow {
     name: String,
     description: String,
     created_by: String,
+    approved_by: Option<String>,
+    similar_to: Option<String>,
 }
 
 impl From<GameRow> for crate::Game {
     fn from(r: GameRow) -> Self {
-        Self { name: r.name, description: r.description, created_by: r.created_by }
+        Self {
+            name: r.name,
+            description: r.description,
+            created_by: r.created_by,
+            approved_by: r.approved_by,
+            similar_to: r.similar_to,
+        }
     }
+}
+
+/// A game row's columns, in [`GameRow`]'s order (a macro, so queries stay static strings).
+macro_rules! game_columns {
+    () => {
+        "name, description, created_by, approved_by, similar_to"
+    };
 }
 
 /// A catalogue version's row, with its game's name.
@@ -1869,8 +1884,10 @@ impl crate::CatalogueStore for PgLogStore {
                 // One statement: the owner row goes in only with the new game, and only when
                 // its maker is an account.
                 sqlx::query_scalar(
-                    "WITH g AS (INSERT INTO catalogue_games (key, name, description, created_by) \
-                       VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING key), \
+                    "WITH g AS (INSERT INTO catalogue_games \
+                       (key, name, description, created_by, approved_by, approved_at, similar_to) \
+                       VALUES ($1, $2, $3, $4, $5, CASE WHEN $5::text IS NULL THEN NULL \
+                       ELSE now() END, $6) ON CONFLICT DO NOTHING RETURNING key), \
                      o AS (INSERT INTO catalogue_owners (game, username, granted_by) \
                        SELECT g.key, u.name, u.name FROM g, users u WHERE u.name = $4) \
                      SELECT EXISTS (SELECT 1 FROM g)",
@@ -1879,6 +1896,8 @@ impl crate::CatalogueStore for PgLogStore {
                 .bind(&game.name)
                 .bind(&game.description)
                 .bind(&game.created_by)
+                .bind(&game.approved_by)
+                .bind(&game.similar_to)
                 .fetch_one(&mut *c)
                 .await
                 .map_err(|e| db::<StoreError>(&e))
@@ -1892,9 +1911,11 @@ impl crate::CatalogueStore for PgLogStore {
         let row: Option<GameRow> = self
             .isolated(move |c| {
                 Box::pin(async move {
-                    sqlx::query_as(
-                        "SELECT name, description, created_by FROM catalogue_games WHERE key = $1",
-                    )
+                    sqlx::query_as(concat!(
+                        "SELECT ",
+                        game_columns!(),
+                        " FROM catalogue_games WHERE key = $1"
+                    ))
                     .bind(&key)
                     .fetch_optional(&mut *c)
                     .await
@@ -1909,18 +1930,27 @@ impl crate::CatalogueStore for PgLogStore {
         &self,
         after: Option<&str>,
         limit: usize,
+        viewer: Option<&str>,
     ) -> Result<Vec<crate::Game>, StoreError> {
         let after = after.map(crate::game_key);
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let viewer = viewer.map(str::to_owned);
         let rows: Vec<GameRow> = self
             .isolated(move |c| {
                 Box::pin(async move {
-                    sqlx::query_as(
-                        "SELECT name, description, created_by FROM catalogue_games \
-                         WHERE $1::text IS NULL OR key > $1 ORDER BY key LIMIT $2",
-                    )
+                    sqlx::query_as(concat!(
+                        "SELECT ",
+                        game_columns!(),
+                        " FROM catalogue_games g \
+                         WHERE ($1::text IS NULL OR key > $1) \
+                         AND ($3::text IS NULL OR approved_by IS NOT NULL OR EXISTS ( \
+                           SELECT 1 FROM catalogue_owners o \
+                           WHERE o.game = g.key AND o.username = $3)) \
+                         ORDER BY key LIMIT $2",
+                    ))
                     .bind(&after)
                     .bind(limit)
+                    .bind(&viewer)
                     .fetch_all(&mut *c)
                     .await
                     .map_err(|e| db::<StoreError>(&e))
@@ -2004,6 +2034,40 @@ impl crate::CatalogueStore for PgLogStore {
                 };
                 tx.commit().await.map_err(err)?;
                 Ok(done)
+            })
+        })
+        .await
+    }
+
+    async fn game_names(&self) -> Result<Vec<String>, StoreError> {
+        self.isolated(move |c| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT name FROM catalogue_games ORDER BY key")
+                    .fetch_all(&mut *c)
+                    .await
+                    .map_err(|e| db::<StoreError>(&e))
+            })
+        })
+        .await
+    }
+
+    async fn game_approve(&self, game: &str, by: &str) -> Result<bool, StoreError> {
+        let (key, by) = (crate::game_key(game), by.to_owned());
+        self.isolated(move |c| {
+            Box::pin(async move {
+                // A second approval keeps the first.
+                sqlx::query(
+                    "UPDATE catalogue_games \
+                     SET approved_by = COALESCE(approved_by, $2), \
+                         approved_at = COALESCE(approved_at, now()) \
+                     WHERE key = $1",
+                )
+                .bind(&key)
+                .bind(&by)
+                .execute(&mut *c)
+                .await
+                .map(|done| done.rows_affected() == 1)
+                .map_err(|e| db::<StoreError>(&e))
             })
         })
         .await

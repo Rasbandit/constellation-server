@@ -729,12 +729,42 @@ impl crate::CatalogueStore for MemLogStore {
         &self,
         after: Option<&str>,
         limit: usize,
+        viewer: Option<&str>,
     ) -> impl Future<Output = Result<Vec<crate::Game>, StoreError>> + Send {
         use core::ops::Bound::{Excluded, Unbounded};
+        // Locked in game_owner_add's order: games, owners.
         let games = self.games.lock().unwrap_or_else(PoisonError::into_inner);
+        let owners = self.game_owners.lock().unwrap_or_else(PoisonError::into_inner);
         let from = after.map_or(Unbounded, |a| Excluded(crate::game_key(a)));
-        let page = games.range((from, Unbounded)).take(limit).map(|(_, g)| g.clone()).collect();
+        let seen = |key: &String, g: &crate::Game| {
+            viewer.is_none_or(|v| {
+                g.approved_by.is_some() || owners.contains_key(&(key.clone(), v.to_owned()))
+            })
+        };
+        let page = games
+            .range((from, Unbounded))
+            .filter(|(k, g)| seen(k, g))
+            .take(limit)
+            .map(|(_, g)| g.clone())
+            .collect();
         ready(Ok(page))
+    }
+
+    fn game_names(&self) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send {
+        let games = self.games.lock().unwrap_or_else(PoisonError::into_inner);
+        ready(Ok(games.values().map(|g| g.name.clone()).collect()))
+    }
+
+    fn game_approve(
+        &self,
+        game: &str,
+        by: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let mut games = self.games.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = games.get_mut(&crate::game_key(game)).map(|g| {
+            g.approved_by.get_or_insert_with(|| by.to_owned());
+        });
+        ready(Ok(found.is_some()))
     }
 
     fn game_owner_add(

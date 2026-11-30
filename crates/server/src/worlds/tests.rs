@@ -1339,6 +1339,7 @@ const ROUTES: &[(&str, &[&str], Class)] = &[
     ("/api/games/{game}/owners/{name}", &["PUT", "DELETE"], Class::Catalogue),
     ("/api/games/{game}/versions", &["POST"], Class::Catalogue),
     ("/api/games/{game}/versions/{version}/withdraw", &["POST"], Class::Catalogue),
+    ("/api/games/{game}/versions/{version}/approve", &["POST"], Class::Catalogue),
     ("/api", &["ANY"], Class::CatchAll),
     ("/api/", &["ANY"], Class::CatchAll),
     ("/api/{*rest}", &["ANY"], Class::CatchAll),
@@ -1703,12 +1704,12 @@ async fn a_room_made_from_a_catalogue_game_keeps_its_version() {
     let after = read_status(&w, &id).await.unwrap();
     assert_eq!(after, status, "the world keeps the version it was made with");
     assert!(hosted(&w, &after).is_some(), "its room keeps running");
-    let (_, used) = chosen_games(&w, &json!({"games": ["ww"]})).await.unwrap();
+    let (_, used) = chosen_games(&w, &account("ann"), &json!({"games": ["ww"]})).await.unwrap();
     assert_eq!(used[0]["version"], "1", "a new world gets the one before");
 
     let r = call(&app, "POST", "/api/games/ww/versions/1/withdraw", &ann, "").await;
     assert_eq!(r.status(), StatusCode::OK);
-    let e = chosen_games(&w, &json!({"games": ["ww"]})).await.unwrap_err();
+    let e = chosen_games(&w, &account("ann"), &json!({"games": ["ww"]})).await.unwrap_err();
     assert_eq!(
         e,
         (StatusCode::BAD_REQUEST, "games: \"ww\" has no version that passed its checks".into())
@@ -1757,7 +1758,7 @@ async fn bad_catalogue_game_choices_are_refused() {
     assert_eq!(w.store.version_add(&new).await.unwrap(), log::VersionAdded::Added);
     let live = log::VersionState::Live;
     assert!(w.store.version_set("ww", "1", live, "gen-1", None).await.unwrap());
-    let e = chosen_games(&w, &json!({"games": ["ww"]})).await.unwrap_err();
+    let e = chosen_games(&w, &account("ann"), &json!({"games": ["ww"]})).await.unwrap_err();
     assert_eq!(e.0, StatusCode::BAD_REQUEST, "no generator, so no version matches");
 }
 
@@ -1909,6 +1910,100 @@ async fn ann_game(w: &Worlds, app: &Router, ann: &str) -> Value {
     json_of_call(app, "/api/games/annsgame", ann).await
 }
 
+/// A new game is hidden until an admin approves a live version of it: before, anyone but its
+/// owners and the admins gets 404 for its page, does not see it listed and cannot make a room
+/// of it; only an admin approves (an owner gets 403), only a live version (409), once. A
+/// look-alike name is flagged for the review.
+#[tokio::test]
+async fn a_new_game_is_listed_only_once_an_admin_approves_it() {
+    let (fake, _) = fake_sandbox();
+    let limits = Limits { signup_burst: 10, catalogue_check_seeds: 1, ..Limits::DESIGN };
+    let mut w = worlds(&temp("catalogue-review"), limits);
+    w.generator = Some("gen-1".to_owned());
+    w.catalogue_checks.fake = Some(fake);
+    w.set_admins(["root".to_owned()]);
+    let w = Arc::new(w);
+    let app = routes(Arc::clone(&w));
+    let [ann, bob, root] =
+        [signed_up(&app, "ann").await, signed_up(&app, "bob").await, signed_up(&app, "root").await];
+    let r = call(&app, "POST", "/api/games", &ann, r#"{"name":"ww"}"#).await;
+    let made = json_of(r).await;
+    assert_eq!((&made["approved"], &made["similar_to"]), (&json!(false), &Value::Null));
+    let names = |page: Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["name"].as_str().unwrap().into())
+            .collect()
+    };
+    assert_eq!(
+        call(&app, "GET", "/api/games/ww", &bob, "").await.status(),
+        StatusCode::NOT_FOUND,
+        "like no game"
+    );
+    assert_eq!(
+        call(&app, "GET", "/api/games/ww", &ann, "").await.status(),
+        StatusCode::OK,
+        "its owner"
+    );
+    assert_eq!(
+        call(&app, "GET", "/api/games/ww", &root, "").await.status(),
+        StatusCode::OK,
+        "an admin"
+    );
+    assert!(names(json_of_call(&app, "/api/games", &bob).await).is_empty());
+    assert_eq!(names(json_of_call(&app, "/api/games", &ann).await), ["ww"]);
+    assert_eq!(names(json_of_call(&app, "/api/games", &root).await), ["ww"]);
+    let yaml = stored(&w, Kind::Yaml, b"name: Bob", json!({"name": "b.yaml"})).await;
+    let room = json!({"games": ["ww"], "yamls": [yaml["id"]]}).to_string();
+    let r = call(&app, "POST", "/api/worlds", &bob, &room).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "no room of a hidden game");
+    let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("no game"), "as for no game at all");
+    for (path, who) in [("/api/games/ww/versions", &bob), ("/api/games/ww/owners/bob", &bob)] {
+        let method = if path.ends_with("versions") { "POST" } else { "PUT" };
+        let r = call(&app, method, path, who, "{}").await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}: not 403, which would tell");
+    }
+
+    let approve = "/api/games/ww/versions/1/approve";
+    assert_eq!(call(&app, "POST", approve, &root, "").await.status(), StatusCode::NOT_FOUND);
+    let up = stored(&w, Kind::Apworld, b"ww", json!({"name": "ww.apworld", "module": "ww"})).await;
+    let v = json!({"version": "1", "apworld": up["id"]}).to_string();
+    let r = call(&app, "POST", "/api/games/ww/versions", &ann, &v).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    // Not live yet (the check runs in the background): refused. The version may already be
+    // live when the check is quick, so this holds it back with a store write.
+    let checking = log::VersionState::Checking;
+    let _ = checked(&w, "1").await;
+    assert!(w.store.version_set("ww", "1", checking, "gen-1", None).await.unwrap());
+    assert_eq!(call(&app, "POST", approve, &root, "").await.status(), StatusCode::CONFLICT);
+    let live = log::VersionState::Live;
+    assert!(w.store.version_set("ww", "1", live, "gen-1", None).await.unwrap());
+    assert_eq!(call(&app, "POST", approve, &ann, "").await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(call(&app, "POST", approve, &bob, "").await.status(), StatusCode::NOT_FOUND);
+    let r = call(&app, "POST", approve, &root, "").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(json_of(r).await["approved"], json!(true));
+    assert_eq!(call(&app, "POST", approve, &root, "").await.status(), StatusCode::OK, "again");
+    assert_eq!(
+        call(&app, "GET", "/api/games/ww", &bob, "").await.status(),
+        StatusCode::OK,
+        "listed now"
+    );
+    assert_eq!(names(json_of_call(&app, "/api/games", &bob).await), ["ww"]);
+    assert!(w.store.game_get("ww").await.unwrap().unwrap().approved_by.as_deref() == Some("root"));
+
+    // A look-alike of it is flagged, and hidden like any new game.
+    let r = call(&app, "POST", "/api/games", &bob, r#"{"name":"WX"}"#).await;
+    assert_eq!(json_of(r).await["similar_to"], json!(null), "too short to look alike");
+    let r = call(&app, "POST", "/api/games", &ann, r#"{"name":"Wind Waker"}"#).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let r = call(&app, "POST", "/api/games", &bob, r#"{"name":"W1nd Wakker"}"#).await;
+    assert_eq!(json_of(r).await["similar_to"], json!("Wind Waker"));
+}
+
 /// The catalogue routes: make a game (its maker is its owner, a name taken ignoring case
 /// is 409), list it, add and remove owners (never the last), post versions (one the game
 /// has is 409, an unknown upload 400, a non-owner 403) and withdraw one, for good.
@@ -1924,6 +2019,8 @@ async fn a_game_is_made_listed_owned_versioned_and_withdrawn() {
         (&page["name"], &page["description"], &page["owners"], &page["owner"]),
         (&json!("Wind Waker"), &json!("Sail."), &json!(["ann"]), &json!(true))
     );
+    // Listed for everyone (its review is tested on its own).
+    assert!(w.store.game_approve("Wind Waker", "root").await.unwrap());
     let taken = call(&app, "POST", "/api/games", &bob, &make("wind waker")).await;
     assert_eq!(taken.status(), StatusCode::CONFLICT);
     for bad in [

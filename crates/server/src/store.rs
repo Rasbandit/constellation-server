@@ -259,8 +259,17 @@ impl Db {
         &self,
         after: Option<&str>,
         limit: usize,
+        viewer: Option<&str>,
     ) -> Result<Vec<Game>, StoreError> {
-        on!(self, s => s.game_list(after, limit).await)
+        on!(self, s => s.game_list(after, limit, viewer).await)
+    }
+
+    pub(crate) async fn game_names(&self) -> Result<Vec<String>, StoreError> {
+        on!(self, s => s.game_names().await)
+    }
+
+    pub(crate) async fn game_approve(&self, game: &str, by: &str) -> Result<bool, StoreError> {
+        on!(self, s => s.game_approve(game, by).await)
     }
 
     pub(crate) async fn game_owner_add(

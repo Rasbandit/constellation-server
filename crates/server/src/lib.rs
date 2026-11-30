@@ -840,6 +840,7 @@ pub async fn run(
     limits: Limits,
     secrets: Secrets,
     generation: Option<Generation>,
+    admins: Vec<String>,
 ) -> Result<(), RunError> {
     let mut stop = shutdown();
     let startup = async {
@@ -848,7 +849,10 @@ pub async fn run(
         if let (Some(_), Some(g)) = (&args.data_dir, &generation) {
             sandbox::check_host(g.container_mode, &limits)?;
         }
-        let api = worlds_api(args.data_dir.as_deref(), generation, limits)?;
+        let mut api = worlds_api(args.data_dir.as_deref(), generation, limits)?;
+        if let Some(w) = api.as_mut() {
+            w.set_admins(admins);
+        }
         let listener = tokio::net::TcpListener::bind(SocketAddr::new(args.host, args.port))
             .await
             .map_err(|e| format!("bind: {e}"))?;
