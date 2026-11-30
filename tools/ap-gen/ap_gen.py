@@ -276,6 +276,11 @@ HIDDEN = "runs code that is built or decoded while it runs"
 NATIVE = "loads compiled native code"
 BLOB = "holds a long encoded text"
 UNREADABLE = "could not be read as Python"
+COMPILED = "holds compiled Python that cannot be read"
+# The serious reasons: a flag of one of them fails the version (`"blocks": true`); the others
+# are warnings shown to its owner. The network is a warning: a world's client code talks to
+# its game that way, and the sandbox has no network while a world generates.
+BLOCKING = frozenset({PROGRAMS, HIDDEN, NATIVE, COMPILED})
 # Most flags one scan returns, so a hostile world cannot make the result huge.
 MAX_FLAGS = 200
 # A string constant this long made only of base64 or hex characters is flagged.
@@ -378,7 +383,8 @@ def _scan_source(name: str, source: str) -> list[dict[str, Any]]:
 
 def scan_apworld(path: Path, max_unpacked: int, max_entries: int) -> list[dict[str, Any]]:
     """The code scan of an apworld (checked as `inspect-apworld` checks it): flags ordered by
-    file and line, at most MAX_FLAGS. Nothing in it is imported or run."""
+    file and line, at most MAX_FLAGS (the blocking ones kept first), each with `blocks`, whether
+    it fails the version (BLOCKING). Nothing in it is imported or run."""
     inspect_apworld(path, max_unpacked, max_entries)
     flags: list[dict[str, Any]] = []
     with zipfile.ZipFile(path) as zf:
@@ -390,12 +396,17 @@ def scan_apworld(path: Path, max_unpacked: int, max_entries: int) -> list[dict[s
             if lower.endswith(NATIVE_SUFFIXES):
                 flags.append({"file": name, "line": 0, "reason": NATIVE})
             elif lower.endswith(".pyc"):
-                flags.append({"file": name, "line": 0, "reason": f"{UNREADABLE}: compiled Python"})
+                flags.append({"file": name, "line": 0, "reason": COMPILED})
             elif lower.endswith(".py"):
                 source = zf.read(info).decode("utf-8", errors="replace")
                 flags.extend(_scan_source(name, source))
-    flags.sort(key=lambda f: (f["file"], f["line"], f["reason"]))
-    return flags[:MAX_FLAGS]
+    for f in flags:
+        f["blocks"] = f["reason"] in BLOCKING
+    # Past the cap, a blocking flag is never the one dropped.
+    flags.sort(key=lambda f: not f["blocks"])
+    kept = flags[:MAX_FLAGS]
+    kept.sort(key=lambda f: (f["file"], f["line"], f["reason"]))
+    return kept
 
 
 def _quiet_stdout() -> Any:
