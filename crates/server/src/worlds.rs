@@ -132,7 +132,15 @@ pub(crate) struct Worlds {
     generator: Option<String>,
     /// The catalogue's version checks running in this process.
     catalogue_checks: crate::checks::Checks,
+    /// Tests generate a world here instead of in the sandbox: what `ap_gen.py generate` would
+    /// print for the world folder.
+    #[cfg(test)]
+    fake_generation: Option<FakeGeneration>,
 }
+
+/// A test's stand-in for a legacy generation: what the sidecar prints for a world folder.
+#[cfg(test)]
+type FakeGeneration = Arc<dyn Fn(&Path) -> Vec<u8> + Send + Sync>;
 
 type Reply = Result<Response, (StatusCode, String)>;
 
@@ -240,6 +248,8 @@ pub(crate) fn open(
         proxy_header: None,
         generator,
         catalogue_checks: crate::checks::Checks::new(&limits),
+        #[cfg(test)]
+        fake_generation: None,
     })
 }
 

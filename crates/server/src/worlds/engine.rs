@@ -161,8 +161,10 @@ pub(super) async fn create_data_only_world(
     slot: JobSlot,
 ) -> Reply {
     let bad = |e: String| (StatusCode::BAD_REQUEST, e);
-    if req.get("apworlds").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
-        return Err(bad("a manifest world takes no legacy world files".to_owned()));
+    if req.get("apworlds").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+        || req.get("games").is_some()
+    {
+        return Err(bad("a manifest world takes no legacy world files or games".to_owned()));
     }
     // A published package pins its name and version, and the manifest they published.
     let package = match (req.get("package"), req.get("manifest")) {

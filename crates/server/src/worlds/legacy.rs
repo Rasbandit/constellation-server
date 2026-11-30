@@ -221,6 +221,43 @@ pub(super) async fn prepare(
 
 /// The legacy branch of `POST /api/worlds`: `{"apworlds": [<id>...], "yamls": [<id>...]}`, a
 /// world the sidecar generates from the chosen files, laid out in its job folder first.
+/// The catalogue games in `body.games` (by name): each one's newest version that is live and
+/// was checked with the server's generator, as the upload record of its `.apworld` and what
+/// the world's status records (`{game, version, apworld}`). A game that has none is a 400.
+pub(super) async fn chosen_games(
+    w: &Worlds,
+    body: &Value,
+) -> Result<(Vec<Value>, Vec<Value>), (StatusCode, String)> {
+    let bad = |e: String| (StatusCode::BAD_REQUEST, e);
+    let Some(names) = body.get("games") else { return Ok((Vec::new(), Vec::new())) };
+    let names = names.as_array().ok_or_else(|| bad("games must be a list".to_owned()))?;
+    let (mut metas, mut used) = (Vec::with_capacity(names.len()), Vec::with_capacity(names.len()));
+    for raw in names {
+        let name = raw.as_str().ok_or_else(|| bad(format!("games: bad name {raw}")))?;
+        let game = w.store.game_get(name).await.map_err(store_error)?;
+        let game = game.ok_or_else(|| bad(format!("games: no game {name:?}")))?;
+        if used.iter().any(|u: &Value| u["game"] == game.name.as_str()) {
+            return Err(bad(format!("games: {:?} is listed twice", game.name)));
+        }
+        // Without the server's generator version no version can be its match.
+        let live = match w.generator() {
+            Some(generator) => {
+                w.store.version_latest_live(&game.name, generator).await.map_err(store_error)?
+            }
+            None => None,
+        };
+        let v = live.ok_or_else(|| {
+            bad(format!("games: {:?} has no version that passed its checks", game.name))
+        })?;
+        let id = crate::hex(&v.apworld);
+        let meta = w.upload_meta(Kind::Apworld, &id).await.map_err(internal)?;
+        let meta = meta.ok_or_else(|| internal(format!("catalogue upload {id} is missing")))?;
+        metas.push(meta);
+        used.push(json!({"game": game.name, "version": v.version, "apworld": id}));
+    }
+    Ok((metas, used))
+}
+
 pub(super) async fn create_legacy_world(
     w: &Arc<Worlds>,
     req: &Value,
@@ -228,7 +265,19 @@ pub(super) async fn create_legacy_world(
     slot: JobSlot,
 ) -> Reply {
     let bad = |e: String| (StatusCode::BAD_REQUEST, e);
-    let apworlds = chosen(w, req, "apworlds", Kind::Apworld).await?;
+    let (games, used) = chosen_games(w, req).await?;
+    // A world of catalogue games only needs no uploaded ones.
+    let mut apworlds = if req.get("apworlds").is_none() && !games.is_empty() {
+        Vec::new()
+    } else {
+        chosen(w, req, "apworlds", Kind::Apworld).await?
+    };
+    for g in games {
+        if apworlds.iter().any(|m| m["id"] == g["id"]) {
+            return Err(bad(format!("apworlds: {} is also a chosen game's", g["id"])));
+        }
+        apworlds.push(g);
+    }
     let yamls = chosen(w, req, "yamls", Kind::Yaml).await?;
     if yamls.is_empty() {
         return Err(bad("choose at least one yaml".to_owned()));
@@ -247,6 +296,10 @@ pub(super) async fn create_legacy_world(
     }
     let mut status =
         json!({"id": id, "status": "queued", "apworlds": apworld_ids, "yamls": yaml_ids});
+    // The versions it uses: the room keeps them whatever happens to them later.
+    if !used.is_empty() {
+        status["games"] = Value::Array(used);
+    }
     with_owner(&mut status, owner);
     queue(w, status, slot).await
 }
@@ -280,6 +333,10 @@ pub(super) async fn generate_sandboxed(
     ];
     let args = ["generate", "--ap", AP, "--apworlds", &custom, "--yamls", &yamls, "--out", &out];
     let timeout = Duration::from_millis(w.limits.gen_timeout_ms);
+    #[cfg(test)]
+    if let Some(fake) = &w.fake_generation {
+        return publish(w, fake(world)).await;
+    }
     // The job folder (its copies of the inputs) goes when the job ends ([`generate`]).
     let sandbox = w.sandbox().map_err(|e| e.to_string())?;
     match sandbox.run(true, &mounts, &args, timeout).await {
