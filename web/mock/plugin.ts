@@ -3,6 +3,7 @@ import type { Plugin } from 'vite';
 import type { CreateRoomRequest, HintStatus, RoomState } from '../src/api/types';
 import { checkReadiness } from '../src/lib/readiness';
 import { catalogFor, knownGames } from './catalog';
+import { catalogue } from './games';
 import { NotFound, Refused, store, subscribe, Unprocessable } from './store';
 
 // Stub of the web API. Every handler takes the happy path over seeded data in `store.ts`.
@@ -41,8 +42,33 @@ const slotParam = (ctx: Ctx) => Number(ctx.params.slot);
 
 // ---- Games and files -----------------------------------------------------------------------
 
-route('GET', '/api/games', () => ({ builtin: store.builtinGames(), known: knownGames() }));
-route('GET', '/api/games/:game', (ctx) => catalogFor(decodeURIComponent(ctx.params.game)));
+// The stub's own demo lists (a real server has none): /api/games is the catalogue there.
+route('GET', '/api/stub/games', () => ({ builtin: store.builtinGames(), known: knownGames() }));
+route('GET', '/api/stub/games/:game', (ctx) => catalogFor(decodeURIComponent(ctx.params.game)));
+
+// ---- Game catalogue (same paths and shapes as crates/server/src/catalogue.rs) ----------------
+
+const gameParam = (ctx: Ctx) => decodeURIComponent(ctx.params.game);
+route('GET', '/api/games', (ctx) => {
+  const limit = Math.min(Math.max(Number(ctx.query.get('limit') ?? 50) || 50, 1), 50);
+  return catalogue.list(ctx.query.get('after'), limit);
+});
+route('POST', '/api/games', async (ctx) => {
+  const b = await ctx.json<{ name?: string; description?: string }>();
+  ctx.res.statusCode = 201;
+  return catalogue.create(b.name ?? '', b.description ?? '');
+});
+route('GET', '/api/games/:game', (ctx) => catalogue.page(gameParam(ctx)));
+route('POST', '/api/games/:game/versions', async (ctx) => {
+  const out = catalogue.addVersion(gameParam(ctx), await ctx.json());
+  ctx.res.statusCode = 201;
+  return out;
+});
+route('POST', '/api/games/:game/versions/:version/withdraw', (ctx) =>
+  catalogue.withdraw(gameParam(ctx), decodeURIComponent(ctx.params.version)),
+);
+route('PUT', '/api/games/:game/owners/:name', (ctx) => catalogue.addOwner(gameParam(ctx), decodeURIComponent(ctx.params.name)));
+route('DELETE', '/api/games/:game/owners/:name', (ctx) => catalogue.removeOwner(gameParam(ctx), decodeURIComponent(ctx.params.name)));
 
 // Same paths, bodies and records as the server's upload API (see src/api/uploads.ts).
 const uploadName = (ctx: Ctx) => {
@@ -50,6 +76,7 @@ const uploadName = (ctx: Ctx) => {
   if (!name) throw Object.assign(new Error('the name query parameter is required'), { status: 400 });
   return name;
 };
+route('GET', '/api/apworlds', () => store.apworldRecords());
 route('PUT', '/api/apworlds', async (ctx) => {
   const name = uploadName(ctx);
   ctx.res.statusCode = 201;

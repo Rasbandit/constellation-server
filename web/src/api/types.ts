@@ -24,6 +24,8 @@ export interface ApWorld {
   sizeBytes: number;
   /** The Python module the generator loads it as. */
   module?: string;
+  /** From the catalogue: the game's name there. The room asks for the game, not the file. */
+  catalogue?: string;
 }
 
 /** A data-only world manifest the server stored; the engine fills it, no world code runs. */

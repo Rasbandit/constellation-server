@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, liveRooms, HttpError } from '../api/client';
 import type { ApWorld, CollectMode, ManifestWorld, PlayerFile, ReadinessCheck, ReleaseMode, RoomRules } from '../api/types';
 import { Phases } from '../components/phases';
 import { Card, Dropzone, Empty, Modal, useToast } from '../components/ui';
 import { bytes } from '../lib/format';
-import { gamesOf } from '../api/uploads';
+import { gamesOf, toApWorld } from '../api/uploads';
+import { catalogueWorld } from '../api/catalogue';
 import { jsonKind } from '../lib/jsonKind';
 import { NAME_MAX, checkReadiness } from '../lib/readiness';
 
@@ -30,6 +31,8 @@ export function CreateRoom() {
   const [adding, setAdding] = useState(false);
 
   useEffect(() => {
+    // The stub's demo lists; a real server has none.
+    if (liveRooms) return;
     api.games().then(
       (g) => {
         setBuiltin(g.builtin);
@@ -38,6 +41,24 @@ export function CreateRoom() {
       () => undefined,
     );
   }, []);
+
+  // `?game=<name>`: a catalogue game's page sent us here; its newest live version is the room's world file.
+  const [params] = useSearchParams();
+  const fromCatalogue = params.get('game');
+  useEffect(() => {
+    if (!fromCatalogue) return;
+    Promise.all([api.catalogue.page(fromCatalogue), api.apworldRecords().catch(() => [])]).then(
+      ([page, records]) => {
+        const w = catalogueWorld(page, records.map(toApWorld));
+        if (!w) {
+          toast(`${page.name} has no live version yet`, 'error');
+          return;
+        }
+        setWorlds((ws) => (ws.some((x) => x.catalogue === w.catalogue) ? ws : [...ws, w]));
+      },
+      (e: Error) => toast(`${fromCatalogue}: ${e.message}`, 'error'),
+    );
+  }, [fromCatalogue, toast]);
 
   const readiness = useMemo(
     // A live room is named by its key; the name field is not shown then.
@@ -322,6 +343,7 @@ export function CreateRoom() {
                         {' '}
                         {w.game} · v{w.version} · {bytes(w.sizeBytes)}
                       </span>
+                      {w.catalogue && <span className="tag-catalogue">from the catalogue</span>}
                       {!neededGames.includes(w.game) && <span className="tag-warn">not used</span>}
                     </div>
                     <button type="button" className="btn btn-ghost btn-small" onClick={() => setWorlds((ws) => ws.filter((x) => x.id !== w.id))}>

@@ -1,0 +1,297 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { api, HttpError } from '../api/client';
+import { liveVersion, splitFlags, type GamePage as Page, type GameVersion, type ScanFlag, type VersionState } from '../api/catalogue';
+import type { ApWorld } from '../api/types';
+import { Card, Dropzone, Empty, useToast } from '../components/ui';
+import { useLoad } from '../lib/live';
+
+/** How long to wait between looks while a version is being checked. */
+const CHECKING_POLL_MS = 5000;
+
+export const versionStateLabel: Record<VersionState, string> = {
+  checking: 'Being checked',
+  live: 'Live',
+  failed: 'Failed its checks',
+  withdrawn: 'Withdrawn',
+  needs_update: 'Needs an update',
+};
+
+/** What each state means for someone making a room. */
+const versionStateHelp: Record<VersionState, string> = {
+  checking: 'The server is testing it. This can take several minutes.',
+  live: 'Passed every check. New rooms can use it.',
+  failed: 'It did not pass a check, so no room can use it.',
+  withdrawn: 'Its owner took it back. Rooms already made with it keep running.',
+  needs_update: 'It failed on the server’s new generator. Its owner needs to upload a version that passes.',
+};
+
+export function GamePage() {
+  const { name = '' } = useParams();
+  const game = useLoad<Page>(() => api.catalogue.page(name), [name]);
+  const checking = game.data?.versions.some((v) => v.state === 'checking');
+  useEffect(() => {
+    if (!checking) return;
+    const t = setInterval(game.reload, CHECKING_POLL_MS);
+    return () => clearInterval(t);
+  }, [checking, game.reload]);
+
+  if (game.error) {
+    const missing = game.error instanceof HttpError && game.error.status === 404;
+    return (
+      <div className="center-msg">
+        <h1>{missing ? 'No such game' : 'Could not load the game'}</h1>
+        {!missing && <p className="error-text">{game.error.message}</p>}
+        <Link to="/games" className="btn">
+          All games
+        </Link>
+      </div>
+    );
+  }
+  if (!game.data) return <Empty>Loading…</Empty>;
+  return <GameView page={game.data} onChange={game.setData} />;
+}
+
+/** The game page for `page`; `onChange` takes the page an owner's action answered with. */
+export function GameView({ page, onChange }: { page: Page; onChange: (p: Page) => void }) {
+  const live = liveVersion(page);
+  return (
+    <div className="game">
+      <div className="page-head">
+        <div>
+          <p className="muted small">
+            <Link to="/games">Games</Link> /
+          </p>
+          <h1>{page.name}</h1>
+          {page.description && <p className="lead">{page.description}</p>}
+          <p className="muted small">Owners: {page.owners.join(', ') || 'none'}</p>
+        </div>
+        <div className="head-actions">
+          {live ? (
+            <Link to={`/create?game=${encodeURIComponent(page.name)}`} className="btn btn-primary">
+              Make a room
+            </Link>
+          ) : (
+            <span className="muted small">No version is live yet, so no room can use it.</span>
+          )}
+        </div>
+      </div>
+      <p className="callout" role="note">
+        Each player brings their own copy of the game. This site never provides the game itself.
+      </p>
+      <div className="create-grid">
+        <div>
+          <Card title="Latest version">
+            {live ? (
+              <>
+                <p>
+                  <strong>{live.version}</strong> <StatePill state="live" />
+                </p>
+                {live.note ? <p className="note">{live.note}</p> : <p className="muted small">No notes for this version.</p>}
+              </>
+            ) : (
+              <Empty>No live version yet.</Empty>
+            )}
+          </Card>
+          <Card title="Version history">
+            <VersionHistory versions={page.versions} owner={page.owner} game={page.name} onChange={onChange} />
+          </Card>
+        </div>
+        {page.owner && (
+          <div className="stack">
+            <NewVersion game={page.name} onChange={onChange} />
+            <Owners page={page} onChange={onChange} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function StatePill({ state }: { state: VersionState }) {
+  return <span className={`pill version-${state}`}>{versionStateLabel[state]}</span>;
+}
+
+/**
+ * Every version, newest upload first, with its state. Its owners also see why one failed, what
+ * the code scan warned of, and can withdraw one.
+ */
+export function VersionHistory({
+  versions,
+  owner,
+  game,
+  onChange,
+}: {
+  versions: GameVersion[];
+  owner: boolean;
+  game: string;
+  onChange?: (p: Page) => void;
+}) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  if (versions.length === 0) return <Empty>No versions yet.</Empty>;
+  const withdraw = (v: string) => {
+    setBusy(true);
+    api.catalogue
+      .withdraw(game, v)
+      .then((p) => onChange?.(p), (e: Error) => toast(e.message, 'error'))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <ul className="version-list">
+      {versions.map((v) => {
+        const { blocking, warnings } = splitFlags(v.scan);
+        return (
+          <li key={v.version} className={`version-row version-row-${v.state}`}>
+            <div className="version-head">
+              <strong>{v.version}</strong> <StatePill state={v.state} />
+              {owner && v.state !== 'withdrawn' && (
+                <button type="button" className="btn btn-ghost btn-small" disabled={busy} onClick={() => withdraw(v.version)}>
+                  Withdraw
+                </button>
+              )}
+            </div>
+            <p className="muted small">{versionStateHelp[v.state]}</p>
+            {v.note && <p className="note">{v.note}</p>}
+            {owner && v.error && <p className="error-text small">Why: {v.error}</p>}
+            {owner && blocking.length > 0 && <Flags title="Blocked by the code scan" flags={blocking} />}
+            {owner && warnings.length > 0 && <Flags title="Code scan warnings (did not block it)" flags={warnings} />}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function Flags({ title, flags }: { title: string; flags: ScanFlag[] }) {
+  return (
+    <details className="flags">
+      <summary className="small">
+        {title} <span className="count">{flags.length}</span>
+      </summary>
+      <ul className="small">
+        {flags.map((f, i) => (
+          <li key={i}>
+            {f.file ? <code>{`${f.file}:${f.line}`}</code> : null}{' '}
+            {f.reason}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** An owner uploads an `.apworld` and posts it as a new version; the server then checks it. */
+function NewVersion({ game, onChange }: { game: string; onChange: (p: Page) => void }) {
+  const toast = useToast();
+  const [file, setFile] = useState<ApWorld | null>(null);
+  const [version, setVersion] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const upload = (files: File[]) => {
+    const f = files[0];
+    if (!f) return;
+    setBusy(true);
+    api
+      .uploadApWorld(f)
+      .then(
+        (w) => {
+          setFile(w);
+          if (!version && w.version !== 'unknown') setVersion(w.version);
+        },
+        (e: Error) => toast(`${f.name}: ${e.message}`, 'error'),
+      )
+      .finally(() => setBusy(false));
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!file) return;
+    setBusy(true);
+    api.catalogue
+      .addVersion(game, { version: version.trim(), note: note.trim(), apworld: file.id })
+      .then(
+        (p) => {
+          onChange(p);
+          setFile(null);
+          setVersion('');
+          setNote('');
+          toast('Uploaded. The server is checking it now.');
+        },
+        (err: Error) => toast(err.message, 'error'),
+      )
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Card title="Upload a new version">
+      {file ? (
+        <p className="small">
+          <strong>{file.fileName}</strong>{' '}
+          <button type="button" className="btn btn-ghost btn-small" onClick={() => setFile(null)}>
+            Change
+          </button>
+        </p>
+      ) : (
+        <Dropzone accept=".apworld" onFiles={upload} title="Drop the .apworld here" hint="or click to choose it" />
+      )}
+      <form onSubmit={submit}>
+        <label className="field">
+          Version <input value={version} onChange={(e) => setVersion(e.target.value)} required maxLength={32} placeholder="1.2.0" />
+        </label>
+        <label className="field">
+          What changed <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} maxLength={4000} />
+        </label>
+        <button type="submit" className="btn btn-primary" disabled={busy || !file || !version.trim()}>
+          Post version
+        </button>
+      </form>
+      <p className="muted small">
+        The server checks it before it goes live: size, loading, a code scan and 20 test games. That takes a few minutes.
+      </p>
+    </Card>
+  );
+}
+
+/** An owner adds or removes owners; a game keeps at least one. */
+function Owners({ page, onChange }: { page: Page; onChange: (p: Page) => void }) {
+  const toast = useToast();
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const run = (go: () => Promise<Page>) => {
+    setBusy(true);
+    go()
+      .then(onChange, (e: Error) => toast(e instanceof HttpError && e.status === 404 ? 'No such user.' : e.message, 'error'))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Card title="Owners">
+      <p className="muted small">Owners can post and withdraw versions and add other owners.</p>
+      <ul>
+        {page.owners.map((o) => (
+          <li key={o}>
+            {o}{' '}
+            {page.owners.length > 1 && (
+              <button type="button" className="btn btn-ghost btn-small" disabled={busy} onClick={() => run(() => api.catalogue.removeOwner(page.name, o))}>
+                Remove
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <form
+        className="inline-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(() => api.catalogue.addOwner(page.name, name.trim()));
+          setName('');
+        }}
+      >
+        <label className="field grow">
+          Add an owner by username <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" required />
+        </label>
+        <button type="submit" className="btn" disabled={busy || !name.trim()}>
+          Add
+        </button>
+      </form>
+    </Card>
+  );
+}

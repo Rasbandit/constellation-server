@@ -334,6 +334,9 @@ function slotOf(rec: RoomRecord, slot: SlotNo): Slot {
 export const store = {
   builtinGames: () => BUILTIN_GAMES,
 
+  /** Stub of `GET /api/apworlds`: every stored record. */
+  apworldRecords: (): ApWorldRecord[] => [...apworlds.values()],
+
   listRooms: (): RoomSummary[] =>
     [...rooms.values()].map((r) => summary(r.room)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
 

@@ -1,4 +1,5 @@
 import { markSignedOut } from './account';
+import type { GameList, GamePage } from './catalogue';
 import { toRoom, type RoomView } from './roomView';
 import { toApWorld, toManifest, toPlayers, type ApWorldRecord, type ManifestRecord, type YamlRecord } from './uploads';
 import type {
@@ -97,7 +98,7 @@ export async function generateWorld(
     throw new Error('Every player needs an uploaded YAML to generate on the server');
   }
   const yamls = [...new Set(req.players.map((p) => p.yamlId))];
-  const body = req.manifest ? { manifest: req.manifest.id, yamls } : { apworlds: [...new Set(req.apworlds.map((w) => w.id))], yamls };
+  const body = req.manifest ? { manifest: req.manifest.id, yamls } : legacyBody(req.apworlds, yamls);
   const job = await call<{ id: string }>('POST', '/api/worlds', { body });
   for (let done = 0; done < ROOM_POLLS; ) {
     const s = await call<WorldStatus>('GET', `/api/worlds/${enc(job.id)}`);
@@ -107,6 +108,16 @@ export async function generateWorld(
     await wait(POLL_MS);
   }
   throw new Error('The world was generated but the server never hosted it; start the server with --rooms');
+}
+
+/**
+ * A legacy world's request: uploaded files by id, catalogue games by name (the server picks each
+ * one's newest live version and the room keeps it).
+ */
+export function legacyBody(apworlds: CreateRoomRequest['apworlds'], yamls: (string | undefined)[]) {
+  const games = [...new Set(apworlds.flatMap((w) => (w.catalogue ? [w.catalogue] : [])))];
+  const files = [...new Set(apworlds.filter((w) => !w.catalogue).map((w) => w.id))];
+  return games.length > 0 ? { apworlds: files, games, yamls } : { apworlds: files, yamls };
 }
 
 /** A row of `GET /api/rooms` (crates/server/src/worlds.rs `list_rooms`). `id` is the world, null for a room made before accounts. */
@@ -142,9 +153,37 @@ export function ownedRoomToSummary(r: OwnedRoom, now = Date.now()): RoomSummary 
   };
 }
 
+/** Every game in the catalogue, following its pages (at most `pages` of them). */
+export async function allGames(pages = 20): Promise<GameList['items']> {
+  const out: GameList['items'] = [];
+  let after: string | null = null;
+  for (let n = 0; n < pages; n++) {
+    const page: GameList = await call<GameList>('GET', `/api/games${after === null ? '' : `?after=${enc(after)}`}`);
+    out.push(...page.items);
+    if (page.next === null) break;
+    after = page.next;
+  }
+  return out;
+}
+
 export const api = {
-  games: () => call<{ builtin: string[]; known: string[] }>('GET', '/api/games'),
-  catalog: (game: string) => call<GameCatalog>('GET', `/api/games/${enc(game)}`),
+  /** The stub's demo games (not on a real server): what it generates without a world file, and the names it knows. */
+  games: () => call<{ builtin: string[]; known: string[] }>('GET', '/api/stub/games'),
+  /** The stub's item and location list of a game, for the demo admin page. */
+  catalog: (game: string) => call<GameCatalog>('GET', `/api/stub/games/${enc(game)}`),
+  /** The game catalogue. */
+  catalogue: {
+    list: () => allGames(),
+    page: (game: string) => call<GamePage>('GET', `/api/games/${enc(game)}`),
+    create: (name: string, description: string) => call<GamePage>('POST', '/api/games', { body: { name, description } }),
+    addVersion: (game: string, v: { version: string; note: string; apworld: string }) =>
+      call<GamePage>('POST', `/api/games/${enc(game)}/versions`, { body: v }),
+    withdraw: (game: string, version: string) => call<GamePage>('POST', `/api/games/${enc(game)}/versions/${enc(version)}/withdraw`),
+    addOwner: (game: string, name: string) => call<GamePage>('PUT', `/api/games/${enc(game)}/owners/${enc(name)}`),
+    removeOwner: (game: string, name: string) => call<GamePage>('DELETE', `/api/games/${enc(game)}/owners/${enc(name)}`),
+  },
+  /** Every stored `.apworld` record (`GET /api/apworlds`). */
+  apworldRecords: () => call<ApWorldRecord[]>('GET', '/api/apworlds'),
   /** Inspected and stored by the server; the same file again returns the stored one. */
   uploadApWorld: (f: File) => call<ApWorldRecord>('PUT', `/api/apworlds?name=${enc(f.name)}`, { raw: f }).then(toApWorld),
   /** Checked by the server's engine; the game and version are read from the file. */

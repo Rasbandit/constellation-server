@@ -33,8 +33,15 @@ Types are in `src/api/types.ts`. Names follow CWP v1 (`crates/proto/schema/cwp-v
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| GET | `/api/games` | | `{ builtin, known }` game names |
-| GET | `/api/games/:game` | | `GameCatalog` (items with flags, locations) |
+| GET | `/api/stub/games` | | stub only: `{ builtin, known }` demo game names |
+| GET | `/api/stub/games/:game` | | stub only: `GameCatalog` (items with flags, locations) |
+| GET | `/api/games?after=&limit=` | | catalogue page `{ items, next }` |
+| POST | `/api/games` | `{ name, description }` | 201, the game page |
+| GET | `/api/games/:game` | | game page: owners, versions with state, error and scan |
+| POST | `/api/games/:game/versions` | `{ version, note, apworld }` | 201, the game page (stub: live at once) |
+| POST | `/api/games/:game/versions/:version/withdraw` | | the game page |
+| PUT / DELETE | `/api/games/:game/owners/:name` | | the game page |
+| GET | `/api/apworlds` | | stored `.apworld` records |
 | PUT | `/api/apworlds?name=<file>` | raw `.apworld` | 201 (200 if already stored) `{id, name, bytes, module, game, world_version, ...}` |
 | PUT | `/api/yamls?name=<file>` | raw `.yaml` | 201 (200 if already stored) `{id, name, bytes, players: [{name, game}]}` |
 | PUT | `/api/manifests?name=<file>` | raw `.json` manifest | 201 (200 if already stored) `{id, name, bytes, game, version, items, locations}` |

@@ -117,3 +117,27 @@ describe('stub API', () => {
     expect(((await (await json('GET', `/api/rooms/${room.id}`)).json()) as Room).code).toBeNull();
   }, 10_000);
 });
+
+describe('stub catalogue', () => {
+  it('answers the catalogue routes like the server: make, page, post, withdraw', async () => {
+    const made = await json('POST', '/api/games', { name: 'Lantern Run', description: 'Run.' });
+    expect(made.status).toBe(201);
+    expect((await made.json()).owner).toBe(true);
+    expect((await json('POST', '/api/games', { name: 'lantern run' })).status).toBe(409);
+    const posted = await json('POST', '/api/games/Lantern%20Run/versions', { version: '1.0', note: 'first', apworld: 'x' });
+    expect(posted.status).toBe(201);
+    expect((await posted.json()).versions[0].state).toBe('live');
+    const out = await (await json('POST', '/api/games/Lantern%20Run/versions/1.0/withdraw')).json();
+    expect(out.versions[0].state).toBe('withdrawn');
+    expect((await json('POST', '/api/games/Starfall%20Keep/versions', { version: '9', apworld: 'x' })).status).toBe(403);
+    expect((await json('GET', '/api/games/nothing')).status).toBe(404);
+  });
+
+  it('lists a page at a time by name ignoring case', async () => {
+    const first = await (await json('GET', '/api/games?limit=1')).json();
+    expect(first.items).toHaveLength(1);
+    expect(first.next).toBe(first.items[0].name);
+    const all = await (await json('GET', '/api/games')).json();
+    expect(all.items.map((g: { name: string }) => g.name)).toContain('Starfall Keep');
+  });
+});
