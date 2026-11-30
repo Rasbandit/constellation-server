@@ -1626,6 +1626,133 @@ fn fake_sandbox() -> (crate::checks::FakeRunner, Arc<std::sync::Mutex<Vec<String
     (fake, ran)
 }
 
+/// A hosting router whose catalogue checks run [`fake_sandbox`] and whose legacy
+/// generations print the two-slot fixture seed, with generator `gen-1`; ann is signed up
+/// and owns the game `ww`, with versions 1 and 2 live. The `.apworld`s each generation was
+/// handed are in the list.
+async fn catalogue_host(
+    name: &str,
+) -> (Arc<Worlds>, Router, String, Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+    let limits = Limits { signup_burst: 10, catalogue_check_seeds: 1, ..Limits::DESIGN };
+    let root = temp(name);
+    let mut w = worlds(&root, limits);
+    w.generator = Some("gen-1".to_owned());
+    w.catalogue_checks.fake = Some(fake_sandbox().0);
+    let handed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&handed);
+    let seed = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../seed-bundle/fixtures/two-slot.json"),
+    )
+    .unwrap();
+    w.fake_generation = Some(Arc::new(move |world: &Path| {
+        seen.lock().unwrap().push(std::fs::read(world.join("apworlds/ww.apworld")).unwrap());
+        format!(r#"{{"report":{{"slots":2}},"bundle":{seed}}}"#).into_bytes()
+    }));
+    let w = hosting_from(w, &root, limits, JobRunner::InProcess, None).await;
+    let app = routes(Arc::clone(&w));
+    let ann = signed_up(&app, "ann").await;
+    let r = call(&app, "POST", "/api/games", &ann, r#"{"name":"ww"}"#).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    for v in ["1", "2"] {
+        let body = format!("world version {v}");
+        let meta = json!({"name": "ww.apworld", "module": "ww"});
+        let up = stored(&w, Kind::Apworld, body.as_bytes(), meta).await;
+        let req = json!({"version": v, "apworld": up["id"]}).to_string();
+        let r = call(&app, "POST", "/api/games/ww/versions", &ann, &req).await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+        assert_eq!(checked(&w, v).await.state, log::VersionState::Live);
+    }
+    (w, app, ann, handed)
+}
+
+/// A world made from a catalogue game uses its newest live version and records it; its
+/// room keeps running after that version is withdrawn, while the next world gets the one
+/// before, and a game with no live version left is refused.
+#[tokio::test]
+async fn a_room_made_from_a_catalogue_game_keeps_its_version() {
+    let (w, app, ann, handed) = catalogue_host("catalogue-room").await;
+    let yaml = stored(&w, Kind::Yaml, b"name: Alice", json!({"name": "a.yaml"})).await;
+    let req = json!({"games": ["WW"], "yamls": [yaml["id"]]}).to_string();
+    let r = call(&app, "POST", "/api/worlds", &ann, &req).await;
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let id = json_of(r).await["id"].as_str().unwrap().to_owned();
+    let mut status = Value::Null;
+    for _ in 0..500 {
+        status = read_status(&w, &id).await.unwrap();
+        if status["status"] == "done" && hosted(&w, &status).is_some() {
+            break;
+        }
+        assert!(status["status"] != "failed", "{status}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(hosted(&w, &status).is_some(), "{status}");
+    let two = content_id(b"world version 2");
+    assert_eq!(status["games"], json!([{"game": "ww", "version": "2", "apworld": two}]));
+    assert_eq!(*handed.lock().unwrap(), [b"world version 2".to_vec()]);
+
+    let r = call(&app, "POST", "/api/games/ww/versions/2/withdraw", &ann, "").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let after = read_status(&w, &id).await.unwrap();
+    assert_eq!(after, status, "the world keeps the version it was made with");
+    assert!(hosted(&w, &after).is_some(), "its room keeps running");
+    let (_, used) = chosen_games(&w, &json!({"games": ["ww"]})).await.unwrap();
+    assert_eq!(used[0]["version"], "1", "a new world gets the one before");
+
+    let r = call(&app, "POST", "/api/games/ww/versions/1/withdraw", &ann, "").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let e = chosen_games(&w, &json!({"games": ["ww"]})).await.unwrap_err();
+    assert_eq!(
+        e,
+        (StatusCode::BAD_REQUEST, "games: \"ww\" has no version that passed its checks".into())
+    );
+}
+
+/// The games a world names are refused when one is unknown, listed twice, not a list,
+/// the same file as a chosen upload, or asked of a manifest world; a server that cannot tell
+/// its generator version has no live version of any game.
+#[tokio::test]
+async fn bad_catalogue_game_choices_are_refused() {
+    let (w, app, ann, handed) = catalogue_host("catalogue-bad").await;
+    let yaml = stored(&w, Kind::Yaml, b"name: Alice", json!({"name": "a.yaml"})).await;
+    let two = content_id(b"world version 2");
+    for (games, apworlds, want) in [
+        (json!(["nope"]), None, "games: no game \"nope\""),
+        (json!(["ww", "WW"]), None, "games: \"ww\" is listed twice"),
+        (json!("ww"), None, "games must be a list"),
+        (json!([1]), None, "games: bad name 1"),
+        (json!(["ww"]), Some(json!([two])), "is also a chosen game's"),
+    ] {
+        let mut req = json!({"games": games, "yamls": [yaml["id"]]});
+        if let Some(a) = apworlds {
+            req["apworlds"] = a;
+        }
+        let r = call(&app, "POST", "/api/worlds", &ann, &req.to_string()).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{req}");
+        let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains(want), "{req}: {body}");
+    }
+    let req = json!({"manifest": "x", "games": ["ww"], "yamls": [yaml["id"]]}).to_string();
+    let r = call(&app, "POST", "/api/worlds", &ann, &req).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert!(handed.lock().unwrap().is_empty(), "nothing was generated");
+
+    let (w, _app, _ann) = checking_with("catalogue-no-gen", 1, fake_sandbox().0, None).await;
+    let up = stored(&w, Kind::Apworld, b"w", json!({"name": "ww.apworld", "module": "ww"}));
+    let new = log::NewVersion {
+        game: "ww".to_owned(),
+        version: "1".to_owned(),
+        note: String::new(),
+        apworld: manifests::key_of(up.await["id"].as_str().unwrap()).unwrap(),
+        generator: String::new(),
+    };
+    assert_eq!(w.store.version_add(&new).await.unwrap(), log::VersionAdded::Added);
+    let live = log::VersionState::Live;
+    assert!(w.store.version_set("ww", "1", live, "gen-1", None).await.unwrap());
+    let e = chosen_games(&w, &json!({"games": ["ww"]})).await.unwrap_err();
+    assert_eq!(e.0, StatusCode::BAD_REQUEST, "no generator, so no version matches");
+}
+
 /// A version that passes every check goes live, checked with the server's generator and
 /// its scan saved; one whose test seed fails is failed with which check and the error, and
 /// the game's live version stays live. The scan runs before the seeds.
