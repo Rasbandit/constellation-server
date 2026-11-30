@@ -1722,6 +1722,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "world-build",
  "yawc",
  "zip",

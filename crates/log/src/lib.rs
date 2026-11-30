@@ -691,6 +691,11 @@ pub struct Game {
     pub description: String,
     /// Who made it: an account name, or `admin` for the admin token.
     pub created_by: String,
+    /// The admin who approved it for the list (#192); None until one has. An unapproved game
+    /// is seen by its owners and the admins only.
+    pub approved_by: Option<String>,
+    /// The existing game whose name its own looked like when it was made, for its review.
+    pub similar_to: Option<String>,
 }
 
 /// A new version of a catalogue game, before its checks.
@@ -780,6 +785,7 @@ pub trait CatalogueStore: Send + Sync + 'static {
     -> impl Future<Output = Result<Option<Game>, StoreError>> + Send;
 
     /// Up to `limit` games ascending by key, after the game named `after` (ignoring case).
+    /// With `viewer`, only the approved games and the ones that account owns; without, all.
     ///
     /// # Errors
     /// The store failing.
@@ -787,7 +793,25 @@ pub trait CatalogueStore: Send + Sync + 'static {
         &self,
         after: Option<&str>,
         limit: usize,
+        viewer: Option<&str>,
     ) -> impl Future<Output = Result<Vec<Game>, StoreError>> + Send;
+
+    /// Every game's name, approved or not (for the look-alike name check).
+    ///
+    /// # Errors
+    /// The store failing.
+    fn game_names(&self) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send;
+
+    /// Approve `game` for the list, by admin `by`. Already approved: kept as it was, still
+    /// true. False when there is no such game.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn game_approve(
+        &self,
+        game: &str,
+        by: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
 
     /// Make account `username` an owner of `game`, granted by `granted_by`. Already one: kept
     /// as it was, still true. False when there is no such game or account.

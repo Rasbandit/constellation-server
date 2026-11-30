@@ -5,6 +5,12 @@
 //! a version, withdraws one. A version names an `.apworld` already uploaded through
 //! `PUT /api/apworlds` (which applies the upload limits and inspects it) and starts as
 //! `checking`, and its checks start at once ([`crate::checks`]).
+//!
+//! A new game is reviewed (#192): it is not listed until one of the server's admins
+//! (`CONSTELLATION_ADMINS`) approves a version of it that passed its checks; until then only
+//! its owners and the admins see it, and to anyone else it does not exist (404). Later versions
+//! need their checks only. A name that looks like an existing game's is flagged for that
+//! review ([`look_alike`]).
 
 use crate::accounts::{Identity, clean_name};
 use crate::worlds::{Worlds, json_reply, percent_decode, raw_param};
@@ -28,6 +34,7 @@ pub(crate) fn routes() -> Router<Arc<Worlds>> {
         .route("/api/games/{game}/owners/{name}", put(add_owner).delete(remove_owner))
         .route("/api/games/{game}/versions", post(add_version))
         .route("/api/games/{game}/versions/{version}/withdraw", post(withdraw))
+        .route("/api/games/{game}/versions/{version}/approve", post(approve))
 }
 
 fn failed(e: &StoreError) -> (StatusCode, String) {
@@ -66,7 +73,94 @@ fn text(raw: &str, field: &str, max: usize, multiline: bool) -> Result<String, S
 }
 
 fn game_json(g: &Game) -> Value {
-    json!({"name": g.name, "description": g.description, "created_by": g.created_by})
+    json!({
+        "name": g.name, "description": g.description, "created_by": g.created_by,
+        "approved": g.approved_by.is_some(), "similar_to": g.similar_to,
+    })
+}
+
+/// A name as the look-alike check reads it: accents and full-width forms folded (NFKD, marks
+/// dropped), lowercase, only letters and digits, and characters that look alike read as one
+/// (`0` as `o`, `1`, `l` and `|` as `i`, `rn` as `m`, `vv` as `w`, Cyrillic and Greek twins of
+/// Latin letters as those).
+fn folded(name: &str) -> Vec<char> {
+    use unicode_normalization::UnicodeNormalization;
+    use unicode_normalization::char::is_combining_mark;
+    let one = |c: char| match c {
+        '0' | 'о' | 'ο' | 'σ' => 'o',
+        '1' | 'l' | '|' | '!' | 'і' | 'ι' | 'ı' => 'i',
+        '3' | 'е' | 'ε' => 'e',
+        '4' | '@' | 'а' | 'α' => 'a',
+        '5' | '$' | 'ѕ' => 's',
+        '7' | 'т' | 'τ' => 't',
+        '8' | 'в' | 'β' => 'b',
+        '2' => 'z',
+        '6' => 'g',
+        'р' | 'ρ' => 'p',
+        'с' | 'ϲ' => 'c',
+        'х' | 'χ' => 'x',
+        'у' | 'γ' => 'y',
+        'к' | 'κ' => 'k',
+        'н' | 'η' => 'n',
+        'м' | 'μ' => 'm',
+        'ν' => 'v',
+        other => other,
+    };
+    let plain: Vec<char> = name
+        .nfkd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .map(one)
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+    let mut out = Vec::with_capacity(plain.len());
+    let mut i = 0;
+    while i < plain.len() {
+        let pair = (plain[i], plain.get(i + 1).copied());
+        match pair {
+            ('r', Some('n')) => out.push('m'),
+            ('v', Some('v')) => out.push('w'),
+            _ => {
+                out.push(plain[i]);
+                i += 1;
+                continue;
+            }
+        }
+        i += 2;
+    }
+    out
+}
+
+/// Edits (insert, delete, replace) from `a` to `b`.
+fn edits(a: &[char], b: &[char]) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut diag = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let next = (diag + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
+            diag = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
+}
+
+/// The existing name `name` looks like most, if any: the same once [`folded`], or within
+/// `max_edits` edits of it and fewer than half the shorter one's letters (so two short names
+/// are not alike just for being short).
+fn look_alike<'a>(name: &str, existing: &'a [String], max_edits: usize) -> Option<&'a str> {
+    let new = folded(name);
+    existing
+        .iter()
+        .filter_map(|other| {
+            let old = folded(other);
+            let n = edits(&new, &old);
+            let shorter = new.len().min(old.len());
+            (n == 0 || (n <= max_edits && n * 2 < shorter)).then_some((n, other.as_str()))
+        })
+        .min()
+        .map(|(_, other)| other)
 }
 
 fn version_json(v: &GameVersion) -> Value {
@@ -77,7 +171,8 @@ fn version_json(v: &GameVersion) -> Value {
     })
 }
 
-/// The game and whether `who` owns it, or 404.
+/// The game and whether `who` owns it, or 404, also for a game not yet approved that `who`
+/// neither owns nor reviews.
 async fn owned_by(
     w: &Worlds,
     who: &Identity,
@@ -87,7 +182,26 @@ async fn owned_by(
     let game = db.game_get(name).await.map_err(|e| failed(&e))?.ok_or_else(no_game)?;
     let owners = db.game_owners(name).await.map_err(|e| failed(&e))?;
     let owner = owners.contains(&who.name);
+    if game.approved_by.is_none() && !owner && !w.is_admin(who) {
+        return Err(no_game());
+    }
     Ok((game, owner))
+}
+
+/// `game` (any case) for `who`: an approved game, or one `who` owns or reviews; None for
+/// anything else, as for no game at all.
+pub(crate) async fn visible_game(
+    w: &Worlds,
+    who: &Identity,
+    name: &str,
+) -> Result<Option<Game>, StoreError> {
+    let db = w.db();
+    let Some(game) = db.game_get(name).await? else { return Ok(None) };
+    if game.approved_by.is_some() || w.is_admin(who) {
+        return Ok(Some(game));
+    }
+    let owner = db.game_owners(&game.name).await?.contains(&who.name);
+    Ok(owner.then_some(game))
 }
 
 /// What a game route answers: the game, its owners, its versions (newest upload first) and
@@ -106,14 +220,17 @@ async fn page(w: &Worlds, who: &Identity, game: &Game, status: StatusCode) -> Re
 /// `GET /api/games?limit=&after=`: a page of games ascending by name ignoring case,
 /// `{items, next}`; `next` is the `after` of the following page, null on the last. `limit` is
 /// at most `list_page_max`, which is also the default.
-async fn list_games(State(w): State<Arc<Worlds>>, RawQuery(q): RawQuery) -> Reply {
+/// An admin sees every game, anyone else the approved ones and those it owns.
+async fn list_games(State(w): State<Arc<Worlds>>, who: Identity, RawQuery(q): RawQuery) -> Reply {
     let q = q.unwrap_or_default();
     let param = |key: &str| raw_param(&q, key).and_then(percent_decode);
     let max = w.limits().list_page_max;
     let limit = param("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(max).clamp(1, max);
     let after = param("after");
     // One more than asked says whether another page follows.
-    let mut games = w.db().game_list(after.as_deref(), limit + 1).await.map_err(|e| failed(&e))?;
+    let viewer = (!w.is_admin(&who)).then_some(who.name.as_str());
+    let games = w.db().game_list(after.as_deref(), limit + 1, viewer).await;
+    let mut games = games.map_err(|e| failed(&e))?;
     let next = (games.len() > limit).then(|| {
         games.truncate(limit);
         games.last().map(|g| g.name.clone())
@@ -142,18 +259,52 @@ async fn create_game(State(w): State<Arc<Worlds>>, who: Identity, body: Bytes) -
         text(&new.description, "description", l.catalogue_description_max_bytes, true)
             .map_err(bad)?
     };
-    let game = Game { name, description, created_by: who.name.clone() };
+    // Flagged for its review when its name looks like a game's already here.
+    let names = w.db().game_names().await.map_err(|e| failed(&e))?;
+    let similar_to = look_alike(&name, &names, l.catalogue_name_similar_edits).map(str::to_owned);
+    let game =
+        Game { name, description, created_by: who.name.clone(), approved_by: None, similar_to };
     // The game and its first owner (the caller) go in together.
     if !w.db().game_create(&game).await.map_err(|e| failed(&e))? {
         return Err((StatusCode::CONFLICT, "a game of that name exists".to_owned()));
     }
-    tracing::info!(game = game.name, by = who.name, "catalogue game made");
+    let similar = game.similar_to.as_deref().unwrap_or("");
+    tracing::info!(game = game.name, by = who.name, similar, "catalogue game made");
     page(&w, &who, &game, StatusCode::CREATED).await
 }
 
-/// `GET /api/games/{game}`: the game's page, or 404.
+/// `GET /api/games/{game}`: the game's page, or 404 (also for an unapproved game `who` neither
+/// owns nor reviews).
 async fn read_game(State(w): State<Arc<Worlds>>, who: Identity, Path(name): Path<String>) -> Reply {
-    let game = w.db().game_get(&name).await.map_err(|e| failed(&e))?.ok_or_else(no_game)?;
+    let game = visible_game(&w, &who, &name).await.map_err(|e| failed(&e))?;
+    page(&w, &who, &game.ok_or_else(no_game)?, StatusCode::OK).await
+}
+
+/// `POST /api/games/{game}/versions/{version}/approve`: an admin approves a version that
+/// passed its checks (`live`), which lists its game; approving a game again changes nothing.
+/// Not an admin: 403; a version not live: 409.
+async fn approve(
+    State(w): State<Arc<Worlds>>,
+    who: Identity,
+    Path((game, version)): Path<(String, String)>,
+) -> Reply {
+    let (game, _) = owned_by(&w, &who, &game).await?;
+    if !w.is_admin(&who) {
+        return Err((StatusCode::FORBIDDEN, "only an admin may approve a game".to_owned()));
+    }
+    let versions = w.db().versions(&game.name).await.map_err(|e| failed(&e))?;
+    let v = versions.iter().find(|v| v.version == version);
+    let v = v.ok_or_else(|| (StatusCode::NOT_FOUND, "no such version".to_owned()))?;
+    if v.state != VersionState::Live {
+        let why =
+            format!("version {} is {}; only a live one is approved", v.version, v.state.as_str());
+        return Err((StatusCode::CONFLICT, why));
+    }
+    if !w.db().game_approve(&game.name, &who.name).await.map_err(|e| failed(&e))? {
+        return Err(no_game());
+    }
+    tracing::info!(game = game.name, version, by = who.name, "catalogue game approved");
+    let game = w.db().game_get(&game.name).await.map_err(|e| failed(&e))?.ok_or_else(no_game)?;
     page(&w, &who, &game, StatusCode::OK).await
 }
 
@@ -281,4 +432,49 @@ async fn withdraw(
         tracing::info!(game = game.name, version, by = who.name, "catalogue version withdrawn");
     }
     page(&w, &who, &game, StatusCode::OK).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Near names: the same once look-alike letters are read as one, or a letter or two
+    /// apart; far names: more apart, or short. The closest one wins.
+    #[test]
+    fn look_alike_names_are_near_and_far_ones_are_not() {
+        let have: Vec<String> =
+            ["Wind Waker", "Ocarina of Time", "Doom", "Go"].map(str::to_owned).into();
+        for near in [
+            "wind waker",
+            "WindWaker",
+            "W1nd Waker",
+            "Wind Wakr",
+            "Wind Wakers!",
+            "Wínd Wäker",
+            "Ｗｉｎｄ Ｗａｋｅｒ",
+            "Wind Wаker",
+            "VVind Waker",
+            "0carina of Tirne",
+            "Ocarina of Tim",
+            "Loom",
+        ] {
+            assert!(look_alike(near, &have, 2).is_some(), "{near}");
+        }
+        for far in ["Wind Breaker", "Majora's Mask", "Doom Eternal", "Ox", "Do", "Pong"] {
+            assert_eq!(look_alike(far, &have, 2), None, "{far}");
+        }
+        assert_eq!(look_alike("Doom", &have, 0), Some("Doom"), "the same once folded");
+        assert_eq!(look_alike("Wind Wakr", &have, 0), None, "no edits allowed");
+        let two: Vec<String> = ["Doom", "Dooms"].map(str::to_owned).into();
+        assert_eq!(look_alike("Doomsz", &two, 2), Some("Dooms"), "the closest");
+    }
+
+    #[test]
+    fn edits_count_inserts_deletes_and_replaces() {
+        let e = |a: &str, b: &str| {
+            edits(&a.chars().collect::<Vec<_>>(), &b.chars().collect::<Vec<_>>())
+        };
+        assert_eq!((e("", ""), e("abc", ""), e("", "ab")), (0, 3, 2));
+        assert_eq!((e("kitten", "sitting"), e("flaw", "lawn"), e("same", "same")), (3, 2, 0));
+    }
 }
