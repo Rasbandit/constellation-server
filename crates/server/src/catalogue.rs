@@ -72,10 +72,12 @@ fn text(raw: &str, field: &str, max: usize, multiline: bool) -> Result<String, S
     Ok(t.to_owned())
 }
 
-fn game_json(g: &Game) -> Value {
+/// `similar_to` only for a reviewer: it may name a game the caller cannot see.
+fn game_json(g: &Game, reviewer: bool) -> Value {
+    let similar_to = if reviewer { g.similar_to.as_deref() } else { None };
     json!({
         "name": g.name, "description": g.description, "created_by": g.created_by,
-        "approved": g.approved_by.is_some(), "similar_to": g.similar_to,
+        "approved": g.approved_by.is_some(), "similar_to": similar_to,
     })
 }
 
@@ -210,7 +212,7 @@ async fn page(w: &Worlds, who: &Identity, game: &Game, status: StatusCode) -> Re
     let db = w.db();
     let owners = db.game_owners(&game.name).await.map_err(|e| failed(&e))?;
     let versions = db.versions(&game.name).await.map_err(|e| failed(&e))?;
-    let mut body = game_json(game);
+    let mut body = game_json(game, w.is_admin(who));
     body["owner"] = json!(owners.contains(&who.name));
     body["owners"] = json!(owners);
     body["versions"] = versions.iter().map(version_json).collect();
@@ -235,7 +237,8 @@ async fn list_games(State(w): State<Arc<Worlds>>, who: Identity, RawQuery(q): Ra
         games.truncate(limit);
         games.last().map(|g| g.name.clone())
     });
-    let items: Vec<Value> = games.iter().map(game_json).collect();
+    let reviewer = w.is_admin(&who);
+    let items: Vec<Value> = games.iter().map(|g| game_json(g, reviewer)).collect();
     Ok(json_reply(StatusCode::OK, &json!({"items": items, "next": next.flatten()})))
 }
 

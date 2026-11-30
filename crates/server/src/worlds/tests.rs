@@ -1997,11 +1997,19 @@ async fn a_new_game_is_listed_only_once_an_admin_approves_it() {
 
     // A look-alike of it is flagged, and hidden like any new game.
     let r = call(&app, "POST", "/api/games", &bob, r#"{"name":"WX"}"#).await;
-    assert_eq!(json_of(r).await["similar_to"], json!(null), "too short to look alike");
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let wx = json_of_call(&app, "/api/games/WX", &root).await;
+    assert_eq!(wx["similar_to"], json!(null), "too short to look alike");
     let r = call(&app, "POST", "/api/games", &ann, r#"{"name":"Wind Waker"}"#).await;
     assert_eq!(r.status(), StatusCode::CREATED);
     let r = call(&app, "POST", "/api/games", &bob, r#"{"name":"W1nd Wakker"}"#).await;
-    assert_eq!(json_of(r).await["similar_to"], json!("Wind Waker"));
+    // Only an admin is told: "Wind Waker" is not approved, so bob may not learn of it.
+    assert_eq!(json_of(r).await["similar_to"], json!(null), "not to its maker");
+    let flagged = json_of_call(&app, "/api/games/W1nd%20Wakker", &root).await;
+    assert_eq!(flagged["similar_to"], json!("Wind Waker"), "to an admin");
+    let listed = json_of_call(&app, "/api/games", &root).await;
+    let item = listed["items"].as_array().unwrap().iter().find(|g| g["name"] == "W1nd Wakker");
+    assert_eq!(item.unwrap()["similar_to"], json!("Wind Waker"), "in an admin's list");
 }
 
 /// The catalogue routes: make a game (its maker is its owner, a name taken ignoring case
