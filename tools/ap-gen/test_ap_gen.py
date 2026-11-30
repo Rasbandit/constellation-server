@@ -173,7 +173,7 @@ __import__(name)
         self.assertEqual(got, [
             (1, ap_gen.NETWORK), (2, ap_gen.PROGRAMS), (7, ap_gen.PROGRAMS),
             (8, ap_gen.PROGRAMS), (9, ap_gen.FILES), (10, ap_gen.FILES), (11, ap_gen.FILES),
-            (12, ap_gen.FILES), (13, ap_gen.HIDDEN), (14, ap_gen.HIDDEN), (15, ap_gen.HIDDEN),
+            (12, ap_gen.FILES), (13, ap_gen.HIDDEN), (14, ap_gen.HIDDEN), (15, ap_gen.DYNAMIC_IMPORT),
         ])
 
     def test_a_long_encoded_text_native_and_compiled_files_are_flagged(self):
@@ -206,6 +206,9 @@ __import__(name)
             ap_gen.COMPILED: True, ap_gen.NATIVE: True,
             ap_gen.FILES: False, f"{ap_gen.UNREADABLE}: SyntaxError": False,
         })
+        imports = self.scan({"w/__init__.py": b"import importlib\nimportlib.import_module(n)\n"})
+        self.assertEqual([(f["reason"], f["blocks"]) for f in imports],
+                         [(ap_gen.DYNAMIC_IMPORT, False)])
 
     def test_past_the_cap_the_blocking_flags_are_kept(self):
         many = "".join(f"open('/x{i}')\n" for i in range(ap_gen.MAX_FLAGS + 5))

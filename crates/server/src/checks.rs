@@ -8,7 +8,8 @@
 //! 4. The code scan (`ap_gen.py scan-apworld`) lists code to look at, each flag with `blocks`.
 //!    A serious one (other programs, code built or decoded while it runs, native or compiled
 //!    code) fails the version; the others (the network among them: a world's client code talks
-//!    to its game that way, and the sandbox has none) are warnings its owner sees. A scan that
+//!    to its game that way, and the sandbox has none; and importing a module named while it
+//!    runs, as worlds load their own parts) are warnings its owner sees. A scan that
 //!    cannot run fails it too, since nothing then says the code is clean.
 //!
 //! The scan runs before the seeds, so its flags are saved even for a version that fails, and

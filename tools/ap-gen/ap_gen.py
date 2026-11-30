@@ -277,9 +277,11 @@ NATIVE = "loads compiled native code"
 BLOB = "holds a long encoded text"
 UNREADABLE = "could not be read as Python"
 COMPILED = "holds compiled Python that cannot be read"
+DYNAMIC_IMPORT = "imports a module it names while it runs"
 # The serious reasons: a flag of one of them fails the version (`"blocks": true`); the others
 # are warnings shown to its owner. The network is a warning: a world's client code talks to
-# its game that way, and the sandbox has no network while a world generates.
+# its game that way, and the sandbox has no network while a world generates. An import by a
+# name made while it runs is one too: worlds load their own parts that way.
 BLOCKING = frozenset({PROGRAMS, HIDDEN, NATIVE, COMPILED})
 # Most flags one scan returns, so a hostile world cannot make the result huge.
 MAX_FLAGS = 200
@@ -305,7 +307,10 @@ FLAGGED_CALLS = {
                      "os.path.expanduser", "pathlib.Path.home"], FILES),
 }
 # Calls flagged when what they run is not a constant string.
-DYNAMIC_CALLS = {"exec", "eval", "compile", "__import__", "importlib.import_module"}
+DYNAMIC_CALLS = {
+    "exec": HIDDEN, "eval": HIDDEN, "compile": HIDDEN,
+    "__import__": DYNAMIC_IMPORT, "importlib.import_module": DYNAMIC_IMPORT,
+}
 # Files that are not Python source: compiled code we cannot read.
 NATIVE_SUFFIXES = (".so", ".pyd", ".dll", ".dylib", ".exe")
 
@@ -367,7 +372,7 @@ def _scan_source(name: str, source: str) -> list[dict[str, Any]]:
             elif called in DYNAMIC_CALLS:
                 first = node.args[0] if node.args else None
                 if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
-                    flag(node, HIDDEN)
+                    flag(node, DYNAMIC_CALLS[called])
             elif called == "open" and node.args:
                 path = node.args[0]
                 if isinstance(path, ast.Constant) and isinstance(path.value, str):
