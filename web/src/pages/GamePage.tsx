@@ -129,13 +129,18 @@ export function VersionHistory({
 }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  // Withdrawing is for good, so the first click asks and the second does it.
+  const [asking, setAsking] = useState<string | null>(null);
   if (versions.length === 0) return <Empty>No versions yet.</Empty>;
   const withdraw = (v: string) => {
     setBusy(true);
     api.catalogue
       .withdraw(game, v)
       .then((p) => onChange?.(p), (e: Error) => toast(e.message, 'error'))
-      .finally(() => setBusy(false));
+      .finally(() => {
+        setBusy(false);
+        setAsking(null);
+      });
   };
   return (
     <ul className="version-list">
@@ -145,10 +150,21 @@ export function VersionHistory({
           <li key={v.version} className={`version-row version-row-${v.state}`}>
             <div className="version-head">
               <strong>{v.version}</strong> <StatePill state={v.state} />
-              {owner && v.state !== 'withdrawn' && (
-                <button type="button" className="btn btn-ghost btn-small" disabled={busy} onClick={() => withdraw(v.version)}>
+              {owner && v.state !== 'withdrawn' && asking !== v.version && (
+                <button type="button" className="btn btn-ghost btn-small" disabled={busy} onClick={() => setAsking(v.version)}>
                   Withdraw
                 </button>
+              )}
+              {owner && asking === v.version && (
+                <span className="confirm-inline small">
+                  Withdraw for good? New rooms stop using it.{' '}
+                  <button type="button" className="btn btn-danger btn-small" disabled={busy} onClick={() => withdraw(v.version)}>
+                    Yes, withdraw
+                  </button>{' '}
+                  <button type="button" className="btn btn-ghost btn-small" disabled={busy} onClick={() => setAsking(null)}>
+                    Keep it
+                  </button>
+                </span>
               )}
             </div>
             <p className="muted small">{versionStateHelp[v.state]}</p>

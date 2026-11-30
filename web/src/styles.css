@@ -372,7 +372,7 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 .version-row { padding: 12px 4px; border-bottom: 1px solid var(--border); }
 .version-row p { margin: 4px 0 0; }
 .version-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.version-head .btn { margin-left: auto; }
+.version-head > .btn, .version-head > .confirm-inline { margin-left: auto; }
 .version-live { background: var(--ok-soft); color: var(--ok); }
 .version-checking { background: var(--accent-soft); color: var(--accent); }
 .version-failed { background: var(--danger-soft); color: var(--danger); }
