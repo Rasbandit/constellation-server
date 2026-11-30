@@ -300,6 +300,21 @@ impl Worlds {
         self.admins = admins.into_iter().collect();
     }
 
+    /// Warn of each admin name no account has yet: whoever signs up with it becomes an admin.
+    async fn warn_of_unclaimed_admins(&self) {
+        for name in &self.admins {
+            match self.store.user_hash(name).await {
+                Ok(Some(_)) => {}
+                Ok(None) => tracing::warn!(
+                    admin = name,
+                    "CONSTELLATION_ADMINS names an account that does not exist: whoever signs \
+                     up with that name becomes an admin; make it now or close sign-up"
+                ),
+                Err(e) => tracing::warn!(admin = name, error = ?e, "admin account not checked"),
+            }
+        }
+    }
+
     /// Whether `who` is one of the server's admins.
     pub(crate) fn is_admin(&self, who: &Identity) -> bool {
         self.admins.contains(&who.name)
@@ -338,6 +353,7 @@ impl Worlds {
         self.importer = Some(importer);
         self.accounts = Some(Arc::new(PasswordAuth::new(db, self.limits, proxy_header.clone())));
         self.proxy_header = proxy_header;
+        self.warn_of_unclaimed_admins().await;
         let state = Arc::new(self);
         tokio::spawn(sweep(Arc::downgrade(&state)));
         tokio::spawn(crate::checks::resume(Arc::clone(&state)));
