@@ -445,8 +445,9 @@ pub const WORLD_START_COPIES_MAX: usize = 1024;
 /// Most settings the build tool's pool test tries for one component of options that change
 /// the check and item counts together (design doc 16 section 3.4), and the number of seeded
 /// random settings it tries past that, with a note; independent options are separate
-/// components, so their number is not limited. The region check tries the options region
-/// conditions read up to it too, and past it each option alone, with a note. Generation still
+/// components, so their number is not limited. The region check splits its options into
+/// components the same way and tries each up to it; past it, it falls back to every
+/// combination of each option's two ends, then each option alone, with a warning. Generation still
 /// checks the actual settings (a design value: 14 toggles. A setting costs about 70 us on the
 /// MM-derived world of 2,641 checks and 13 distinct check rules, measured before the
 /// components, so the most one component costs there is about 1.2 s of a build, estimated).
