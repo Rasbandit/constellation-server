@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::instance::{Ev, options_read, setting_text, settings, values};
+use crate::instance::{
+    Ev, bounds, components, fits, option_indexes, options_read, setting_text, settings, values,
+};
 use crate::lower::truth;
 use crate::model::Pos;
 use crate::world::{Errs, OptM};
@@ -83,15 +85,19 @@ pub(crate) fn check(
     if m.regions.iter().all(|r| r.2 == truth()) {
         return;
     }
-    let keys = options_read(m.regions.iter().map(|r| &r.2).collect(), defs);
-    let (all, partly) = settings(options, &keys);
+    let (all, partly) = exact(m, options, defs).map_or_else(
+        || settings(options, &options_read(m.regions.iter().map(|r| &r.2).collect(), defs)),
+        |all| (all, false),
+    );
     if partly {
-        errs.note_whole(
+        // A warning, not a note: generation does not refuse such a seed (not verified that
+        // it fails), so `pack` must not take a world this check could not cover.
+        errs.warn_whole(
             format!(
                 "the region conditions were tried with each option alone at its two ends: over {} combinations",
                 rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS
             ),
-            "generation still refuses a seed whose options leave a region unreachable",
+            "split the options the region conditions read together into smaller groups",
         );
     }
     let mut memo = HashMap::new();
@@ -185,6 +191,118 @@ pub(crate) fn check(
             }
         }
     }
+}
+
+/// The settings that find every error the check reports, or `None` past the cap. Each error
+/// is about one subject (a region that must exist, or a rule that must apply), and it only
+/// gets worse as fewer regions exist: fewer ways in, more events gone, fewer rules possible.
+/// So options are split into components by the region conditions that read them together
+/// ([`components`]); for one subject, the components its own rule and condition read are
+/// tried at every setting, and every other component only at its settings that leave a
+/// smallest set of its regions (keeping the subject's region), which is exact.
+fn exact(
+    m: &Map<'_>,
+    options: &[OptM],
+    defs: &BTreeMap<String, Value>,
+) -> Option<Vec<Vec<(String, i64)>>> {
+    let reads = |v: &Value| option_indexes(options, defs, v);
+    let (comps, of) =
+        components(options.len(), &m.regions.iter().map(|r| reads(&r.2)).collect::<Vec<_>>());
+    let mut comp_of: HashMap<usize, usize> = HashMap::new();
+    for (c, vars) in comps.iter().enumerate() {
+        comp_of.extend(vars.iter().map(|v| (*v, c)));
+    }
+    let index: HashMap<&str, usize> = m.regions.iter().enumerate().map(|(i, r)| (r.0, i)).collect();
+    // Per component: its settings, its regions, and which of them exist at each setting.
+    let mut each = Vec::new();
+    let mut held: Vec<Vec<usize>> = vec![Vec::new(); comps.len()];
+    for (i, c) in of.iter().enumerate() {
+        if let Some(c) = c {
+            held[*c].push(i);
+        }
+    }
+    let mut on: Vec<Vec<Vec<bool>>> = Vec::new();
+    for (vars, regions) in comps.iter().zip(&held) {
+        let sizes = vars.iter().map(|v| bounds(&options[*v].ty));
+        if !fits(sizes.map(|(lo, hi)| (hi - lo + 1).unsigned_abs().into())) {
+            return None;
+        }
+        let keys: Vec<String> = vars.iter().map(|v| options[*v].key.clone()).collect();
+        let all = settings(options, &keys).0;
+        on.push(
+            all.iter()
+                .map(|given| {
+                    let o = values(options, given);
+                    let mut ev = Ev::new(&o, defs);
+                    regions.iter().map(|r| ev.rule(&m.regions[*r].2).unwrap_or(true)).collect()
+                })
+                .collect(),
+        );
+        each.push(all);
+    }
+    // Subjects: the components read in full, and the region that must exist.
+    let mut subjects: BTreeSet<(BTreeSet<usize>, Option<usize>)> = BTreeSet::new();
+    subjects.insert((BTreeSet::new(), None));
+    for (i, c) in of.iter().enumerate() {
+        if c.is_some() {
+            subjects.insert((BTreeSet::new(), Some(i)));
+        }
+    }
+    for (_, region, when, rule) in &m.sites {
+        let full =
+            reads(when).into_iter().chain(reads(rule)).filter_map(|v| comp_of.get(&v).copied());
+        subjects.insert((full.collect(), region.and_then(|r| index.get(r).copied())));
+    }
+    let most = rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS;
+    let (mut out, mut seen) = (Vec::new(), HashSet::new());
+    for (full, must) in subjects {
+        let picks: Vec<Vec<usize>> = (0..comps.len())
+            .map(|c| {
+                let keep = |j: &usize| {
+                    must.and_then(|r| held[c].iter().position(|x| *x == r))
+                        .is_none_or(|k| on[c][*j][k])
+                };
+                let ok = (0..each[c].len()).filter(keep);
+                if full.contains(&c) { ok.collect() } else { smallest(&on[c], ok) }
+            })
+            .collect();
+        if !fits(picks.iter().map(|p| p.len() as u128)) {
+            return None;
+        }
+        let mut at = vec![0usize; picks.len()];
+        if picks.iter().any(Vec::is_empty) {
+            continue;
+        }
+        loop {
+            let given: Vec<(String, i64)> =
+                at.iter().enumerate().flat_map(|(c, j)| each[c][picks[c][*j]].clone()).collect();
+            if seen.insert(given.clone()) {
+                out.push(given);
+            }
+            let Some(k) = (0..at.len()).find(|k| at[*k] + 1 < picks[*k].len()) else { break };
+            at[k] += 1;
+            at[..k].iter_mut().for_each(|x| *x = 0);
+        }
+        if out.len() > most {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// Of the settings `ok` (indexes into `on`), one for each smallest set of regions that exist:
+/// a set no other's set is inside.
+fn smallest(on: &[Vec<bool>], ok: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut by_size: Vec<usize> = ok.collect();
+    by_size.sort_by_key(|j| (on[*j].iter().filter(|b| **b).count(), *j));
+    let mut kept: Vec<usize> = Vec::new();
+    for j in by_size {
+        let inside = |k: &usize| on[*k].iter().zip(&on[j]).all(|(a, b)| !a || *b);
+        if !kept.iter().any(inside) {
+            kept.push(j);
+        }
+    }
+    kept
 }
 
 /// What is gone for one option setting: events no existing region fires, and regions that do
