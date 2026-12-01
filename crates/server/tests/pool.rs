@@ -486,6 +486,28 @@ async fn a_later_job_on_a_worker_gets_a_whole_jobs_cpu_time() {
     }
 }
 
+/// A job that overruns its CPU time on a reused worker fails as a one-job child's would, and
+/// is not run again on a fresh worker (which would give it a second whole job's time). Fails
+/// when a worker stopped at its CPU cap is taken for a broken worker.
+#[tokio::test]
+async fn a_job_past_its_cpu_time_on_a_reused_worker_is_not_run_again() {
+    let (key, file, instance) = prepared(&small(), 1);
+    let small_head = head(&["Ann"], &instance, 1);
+    let want = alone(&small_head, &file).unwrap();
+    // A room far over one CPU second in a debug build.
+    let (big_key, big_file, big) = prepared(&Shape::heavy(), 1);
+    let names: Vec<String> = (0..300).map(|k| format!("P{k}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let big_head = head(&names, &big, 1);
+    let bin = own_binary("cpu-overrun");
+    let pool = pool(&bin, Limits { fill_cpu_secs: 1, fill_worker_jobs: 10, ..ON });
+    assert_eq!(pool.fill(job(&small_head, &key, &file)).await.as_ref(), Ok(&want));
+    assert_eq!(pool.idle_pids().len(), 1, "reused for the next job");
+    let failed = pool.fill(job(&big_head, &big_key, &big_file)).await.unwrap_err();
+    assert_eq!(failed, Failure::Broken("used more than its 1 CPU seconds and was stopped".into()));
+    assert!(pool.idle_pids().is_empty() && running(&bin).is_empty(), "{:?}", running(&bin));
+}
+
 /// Backpressure: jobs asked at once take a worker each up to the pool's size and wait in
 /// line past it, and every one is filled.
 #[tokio::test]

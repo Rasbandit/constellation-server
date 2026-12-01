@@ -310,6 +310,9 @@ async fn ask<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     }
 }
 
+/// The signal the kernel ends a process with at its soft CPU cap (Linux).
+const SIGXCPU: i32 = 24;
+
 /// Whether a worker that has used `cpu_ms` of CPU time can be granted one more whole job
 /// ([`grant`]: `fill_cpu_secs`, over all its threads) inside its hard cap
 /// ([`worker_cpu_secs`]), with `config::FILL_WORKER_CPU_MARGIN_MS` in hand for what it does
@@ -332,14 +335,15 @@ pub(crate) fn cpu_ms(pid: u32) -> Option<u128> {
     Some((user + system) * 10)
 }
 
-/// Raise worker `pid`'s soft CPU cap to what it has used (`used_ms`, rounded up to the
+/// Raise worker `pid`'s soft CPU cap to what it has used (`used_ms`, rounded down to the
 /// second) plus one whole job, keeping its hard cap: the job then gets exactly what a one-job
 /// child gets.
 ///
 /// # Errors
 /// When `prlimit` fails (the worker is gone, or the cap cannot be set).
 async fn grant(pid: u32, used_ms: u128, l: &Limits) -> Result<(), String> {
-    let used = u64::try_from(used_ms.div_ceil(1000)).unwrap_or(u64::MAX);
+    // Rounded down: the job gets at most a whole job's time, never a second past it.
+    let used = u64::try_from(used_ms / 1000).unwrap_or(u64::MAX);
     let soft = used.saturating_add(l.fill_cpu_secs).min(worker_cpu_secs(l));
     let out = tokio::process::Command::new(crate::sandbox::PRLIMIT)
         .env_clear()
@@ -436,17 +440,19 @@ impl Worker {
 
     /// End a worker whose pipes broke and say how it exited. The end of its error output goes
     /// to the server's log only: it is the worker's, not this job's, so no client is shown it.
-    async fn ended(mut self, wait: Duration) -> String {
+    async fn ended(mut self, wait: Duration) -> (String, Option<i32>) {
         // It may still run (an answer out of turn); one that stopped by itself keeps its status.
         if let Err(e) = self.child.start_kill() {
             tracing::debug!(error = %e, "the fill worker was already gone");
         }
-        let status = self.child.wait().await.map_or_else(|e| e.to_string(), |s| s.to_string());
+        let waited = self.child.wait().await;
+        let signal = waited.as_ref().ok().and_then(std::os::unix::process::ExitStatusExt::signal);
+        let status = waited.map_or_else(|e| e.to_string(), |s| s.to_string());
         if let Ok(Ok(Ok((tail, _)))) = tokio::time::timeout(wait, self.errors).await {
             let said = String::from_utf8_lossy(&tail);
             tracing::warn!(status, said = said.trim(), "a fill worker stopped");
         }
-        status
+        (status, signal)
     }
 }
 
@@ -504,9 +510,10 @@ impl Pool {
         let l = &self.limits;
         let pid = worker.child.id();
         if worker.jobs > 0 {
-            let granted = match pid {
-                Some(pid) => grant(pid, worker.cpu_ms, l).await,
-                None => Err("it is gone".to_owned()),
+            // Read now, not after the last job: what it did since counts too.
+            let granted = match pid.map(|pid| (pid, cpu_ms(pid))) {
+                Some((pid, Some(used))) => grant(pid, used, l).await,
+                _ => Err("its CPU time cannot be read".to_owned()),
             };
             if let Err(why) = granted {
                 worker.stop().await;
@@ -535,10 +542,15 @@ impl Pool {
                 worker.stop().await;
                 Err(Ended::Job(Failure::Refused(format!("{} ({REFUSED_STATUS})", why.trim()))))
             }
-            Ok(Err(why)) => {
-                let status = worker.ended(timeout).await;
-                Err(Ended::Worker(format!("{why}; {status}")))
-            }
+            Ok(Err(why)) => match worker.ended(timeout).await {
+                // Its soft CPU cap is this job's own (`grant`): the job overran, and would
+                // again on a fresh worker. Not run again.
+                (_, Some(SIGXCPU)) => Err(Ended::Job(Failure::Broken(format!(
+                    "used more than its {} CPU seconds and was stopped",
+                    l.fill_cpu_secs
+                )))),
+                (status, _) => Err(Ended::Worker(format!("{why}; {status}"))),
+            },
             Err(_) => {
                 worker.stop().await;
                 Err(Ended::Job(Failure::Broken(format!(

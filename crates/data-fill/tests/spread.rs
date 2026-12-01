@@ -28,6 +28,19 @@ fn a_seed_is_the_same_bytes_on_any_number_of_threads() {
     }
 }
 
+/// A room of today's exact fill (16 players or fewer) is the same bytes on any number of
+/// threads too: only its final sweep runs in parallel.
+#[test]
+fn a_small_room_is_the_same_bytes_on_any_number_of_threads() {
+    let (manifest, instance) = uploaded(&Shape { checks: 200, ..Shape::default() }, 4, 0);
+    let ps = players(&instance, 8);
+    let seed = |threads| {
+        on(threads, || serde_json::to_vec(&generate(&manifest, "s", &ps, 5).unwrap()).unwrap())
+    };
+    let one = seed(1);
+    assert!(seed(8) == one, "8 threads gave other bytes");
+}
+
 #[test]
 fn a_room_of_mixed_worlds_fills_the_same_on_any_number_of_threads() {
     let shapes =

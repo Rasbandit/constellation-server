@@ -288,7 +288,15 @@ pub(crate) fn verify(
         for (l, g) in row.iter().enumerate() {
             let (Some(g), Ok(l)) = (*g, u32::try_from(l)) else { continue };
             let locked = s.plan.locked.binary_search_by_key(&l, |x| x.0).is_ok();
-            if !locked && is_progression(seats, g) && !permits(seats, g, to, l) {
+            // Progression must pass the placement rules; a confined item of another class
+            // never leaves its owner's world (the exact fill places those anywhere in it).
+            let owner_plan = seats[usize::from(g.to)].plan;
+            let refused = if is_progression(seats, g) {
+                !permits(seats, g, to, l)
+            } else {
+                owner_plan.confined(g.item) && g.to != to
+            };
+            if !locked && refused {
                 return unsound(format!(
                     "player {}'s item {:?} at a location of player {} the placement rules refuse",
                     g.to + 1,
@@ -529,5 +537,41 @@ mod tests {
             }
         }
         assert!(caught > 0, "no swap broke the room: the test proves nothing");
+    }
+
+    /// A confined item that is not progression stays in its owner's world, and the gate
+    /// fails a room where one left it. Fails if the gate checks the placement rules on
+    /// progression only.
+    #[test]
+    fn the_final_check_fails_a_confined_filler_in_another_world() {
+        let c = mixed_with(&[Shape { checks: 120, ..Shape::default() }], 6, 18, |_, inst| {
+            inst.item_groups.insert("filler".to_owned(), "home".to_owned());
+            for l in (0..inst.locations.len()).filter(|l| l % 2 == 0) {
+                inst.location_groups.insert(format!("l{l}"), "home".to_owned());
+            }
+        })
+        .unwrap();
+        let seats = c.seats();
+        let (f, _) = fill_room_spread(&seats, 6, Interdependence::High).unwrap();
+        let confined = |p: usize| {
+            f.placed[p].iter().position(|g| {
+                g.is_some_and(|g| {
+                    seats[usize::from(g.to)].plan.confined(g.item) && !is_progression(&seats, g)
+                })
+            })
+        };
+        let (a, b) = (confined(0).unwrap(), confined(1).unwrap());
+        for p in [0, 1] {
+            assert!(
+                f.placed[p]
+                    .iter()
+                    .flatten()
+                    .filter(|g| seats[usize::from(g.to)].plan.confined(g.item))
+                    .all(|g| usize::from(g.to) == p)
+            );
+        }
+        let mut x = f.placed.clone();
+        (x[0][a], x[1][b]) = (x[1][b], x[0][a]);
+        assert!(matches!(verify(&seats, &x, true), Err(FillError::Unsound(_))));
     }
 }
