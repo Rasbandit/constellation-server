@@ -1,4 +1,4 @@
-//! `rando check`, `rando settings json` and `rando fmt` on settings files (`.randoset`,
+//! `rando validate`, `rando settings show --json` and `rando fmt` on settings files (`.randoset`,
 //! design doc 20 section 8.2), a module of `build.rs`: the world is found by `--world` (a
 //! folder or a `.randopack`), by the header's `from`, or by walking up to `rando.toml`.
 
@@ -30,7 +30,7 @@ fn check_reports_each_error_with_its_place_and_help() {
     let f = t
         .write("mira.randoset", "settings for cinderfall\ndifficulty = expret\nrelics_neded = 2\n");
     let world = fixture();
-    let o = rando(&["check", &f, "--world", world.to_str().unwrap()]);
+    let o = rando(&["validate", &f, "--world", world.to_str().unwrap()]);
     assert!(!o.status.success());
     let err = text(&o.stderr);
     assert!(err.contains("mira.randoset:2:14: 'Difficulty' can be casual, standard or expert. Your file says 'expret'."), "{err}");
@@ -40,7 +40,7 @@ fn check_reports_each_error_with_its_place_and_help() {
         "{err}"
     );
     let ok = t.write("ok.randoset", "settings for cinderfall\ndifficulty = expert\n");
-    let o = rando(&["check", &ok, "--world", world.to_str().unwrap()]);
+    let o = rando(&["validate", &ok, "--world", world.to_str().unwrap()]);
     assert!(o.status.success(), "{}", text(&o.stderr));
 }
 
@@ -52,7 +52,7 @@ fn settings_json_prints_canonical_json_and_the_hash() {
         "settings for cinderfall\nplayer \"Mira\"\nrelics_needed = between(1, 3)\n",
     );
     let world = fixture();
-    let o = rando(&["settings", "json", &f, "--world", world.to_str().unwrap()]);
+    let o = rando(&["settings", "show", &f, "--json", "--world", world.to_str().unwrap()]);
     assert!(o.status.success(), "{}", text(&o.stderr));
     let out = text(&o.stdout);
     let mut lines = out.lines();
@@ -75,23 +75,23 @@ fn the_world_is_found_by_from_and_by_walking_up() {
         "preset quick for cinderfall\nrelics_needed = 1\n",
     );
     // A preset inside the world's folder finds it by walking up.
-    let o = rando(&["check", &preset]);
+    let o = rando(&["validate", &preset]);
     assert!(o.status.success(), "{}", text(&o.stderr));
     // A player file finds it by `from`, and its preset in the world's `presets/`.
     let f = t.write("mira.randoset", "settings for cinderfall from \"cinderfall\"\npreset quick\n");
-    let o = rando(&["settings", "json", &f]);
+    let o = rando(&["settings", "show", &f, "--json"]);
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert!(text(&o.stdout).contains("\"relics_needed\":1"), "{}", text(&o.stdout));
     // With nowhere to look, the error says what to do.
     let lost = t.write("lost/ana.randoset", "settings for cinderfall\n");
-    let o = rando(&["check", &lost]);
+    let o = rando(&["validate", &lost]);
     assert!(!o.status.success());
     let err = text(&o.stderr);
     assert!(err.contains("ana.randoset: No world 'cinderfall' was found"), "{err}");
     assert!(err.contains("--world"), "{err}");
     // A world by another name is refused.
     let other = t.write("other.randoset", "settings for tidewell from \"cinderfall\"\n");
-    let o = rando(&["check", &other]);
+    let o = rando(&["validate", &other]);
     assert!(
         text(&o.stderr)
             .contains("This file is for 'tidewell', and the world found is 'cinderfall'."),
@@ -109,10 +109,10 @@ fn a_randopack_serves_as_the_world() {
     let o = rando(&["pack", t.0.join("w").to_str().unwrap(), "-o", pack.to_str().unwrap()]);
     assert!(o.status.success(), "{}", text(&o.stderr));
     let f = t.write("mira.randoset", "settings for cinderfall\nsunken_vault = on\n");
-    let o = rando(&["check", &f, "--world", pack.to_str().unwrap()]);
+    let o = rando(&["validate", &f, "--world", pack.to_str().unwrap()]);
     assert!(o.status.success(), "{}", text(&o.stderr));
     let bad = t.write("bad.randoset", "settings for cinderfall\nsunken_vault = maybe\n");
-    let o = rando(&["check", &bad, "--world", pack.to_str().unwrap()]);
+    let o = rando(&["validate", &bad, "--world", pack.to_str().unwrap()]);
     assert!(
         text(&o.stderr).contains("bad.randoset:2:16: 'Include the Sunken Vault' is on or off."),
         "{}",
@@ -170,16 +170,26 @@ fn settings_roll_prints_the_rolled_file_the_same_every_time() {
     // Another seat or seed draws from other streams.
     let others: Vec<Vec<u8>> = (1..6)
         .map(|n| {
-            rando(&["settings", "roll", &f, "--seed", "7", "--seat", &n.to_string(), "--world", w])
-                .stdout
+            rando(&[
+                "settings",
+                "roll",
+                &f,
+                "--seed",
+                "7",
+                "--player",
+                &n.to_string(),
+                "--world",
+                w,
+            ])
+            .stdout
         })
         .collect();
     assert_eq!(others[0], a.stdout);
     assert!(others[1..].iter().any(|o| *o != a.stdout));
     let r = rando(&["settings", "roll", &f, "--world", w]);
     assert!(!r.status.success() && text(&r.stderr).contains("takes `--seed N`"));
-    let r = rando(&["settings", "roll", &f, "--seed", "7", "--seat", "0", "--world", w]);
-    assert!(!r.status.success() && text(&r.stderr).contains("--seat takes a number from 1"));
+    let r = rando(&["settings", "roll", &f, "--seed", "7", "--player", "0", "--world", w]);
+    assert!(!r.status.success() && text(&r.stderr).contains("--player takes a number from 1"));
 }
 
 const GOLDEN_ROLL: &str = concat!(

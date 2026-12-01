@@ -63,7 +63,7 @@ fn rando_toml_refuses_unknown_keys_bad_versions_and_a_name_that_is_not_the_game_
     has("[world\n", "rando.toml: ");
 }
 
-/// `check` and `build` only warn when a field `rando pack` requires is missing, so a new world
+/// `validate` and `build` only warn when a field `rando pack` requires is missing, so a new world
 /// builds before it has a license.
 #[test]
 fn a_missing_publish_field_is_a_warning_not_an_error() {
@@ -97,11 +97,11 @@ fn temp_world(tag: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
 #[test]
 fn rando_finds_the_world_by_walking_up_and_a_folder_without_rando_toml_warns() {
     let root = temp_world("walk", &[("rando.toml", TOML), ("src/tide.rando", WORLD)]);
-    let run = rando_in(&root.join("src"), &["check"]);
+    let run = rando_in(&root.join("src"), &["validate"]);
     assert!(run.status.success(), "{}", text(&run.stderr));
     std::fs::remove_dir_all(&root).unwrap();
     let old = temp_world("old", &[("world.rando", WORLD)]);
-    let run = rando_in(&old, &["check", "."]);
+    let run = rando_in(&old, &["validate", "."]);
     let err = text(&run.stderr);
     assert!(run.status.success(), "{err}");
     assert!(err.contains("warning: ./rando.toml is missing"), "{err}");

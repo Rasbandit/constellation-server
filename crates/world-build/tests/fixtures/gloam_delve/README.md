@@ -20,6 +20,6 @@ Invented: the world, the delvers, the shards, and every number.
 
 What the language cannot express yet (listed on server issue 226):
 
-- **A warning for a check no inventory can reach.** A draft of this world asked for more shards than there were copies. `check` and `generate --check-seeds` both passed: the fill only needs the goal, so those checks got filler. Nothing flags a check that can never be reached.
+- **A warning for a check no inventory can reach.** A draft of this world asked for more shards than there were copies. `validate` and `test` both passed: the fill only needs the goal, so those checks got filler. `rando plan` now lists checks that no inventory reaches (at default options) when a change makes them so; nothing flags one on its own yet.
 
 What its settings file cannot do yet: a `set` option of the world's own (doc 18 section 2.14; this version reads only `toggle`, `choice` and `range`, and refuses `set` and `counts`). A roguelike would let the player pick which delvers start unlocked (`some_of(2, lamplighter, ropewright, ...)`), but the world cannot declare one, so the file uses `some_of` on the common `no_important_at` list instead.

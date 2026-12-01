@@ -1,6 +1,6 @@
 //! The fixture worlds end to end (a module of `build.rs`). Every folder in `tests/fixtures`
 //! builds with no warnings, keeps the ids in its committed ledger, is in canonical layout, has
-//! settings files (`.randoset`) that pass `rando check`, and fills beatable for seeds 1 to 50 at
+//! settings files (`.randoset`) that pass `rando validate`, and fills beatable for seeds 1 to 50 at
 //! 1 and 4 players: a new folder is covered by being there.
 //! Beside that, the trial worlds of doc 18 (section 8, question 9), `cinderfall` (an adventure
 //! with keys, progressive items, options that reshape rules and a shuffle of interiors) and
@@ -124,12 +124,12 @@ fn canonical(name: &str) {
 /// Seeds each player settings file is generated for.
 const SETTINGS_SEEDS: u64 = 3;
 
-/// `file` passes `rando check` against the world at `world`, as the editor runs it, and a
+/// `file` passes `rando validate` against the world at `world`, as the editor runs it, and a
 /// player file (not a preset) also makes seeds 1 to [`SETTINGS_SEEDS`] with `generate`, which
-/// refuses some forms `check` takes (`early_places`, `connect`, `pin`). The error says which.
+/// refuses some forms `validate` takes (`early_places`, `connect`, `pin`). The error says which.
 fn settings_ok(world: &Path, file: &Path, player: bool) -> Result<(), String> {
     let (w, f) = (world.to_str().unwrap(), file.to_str().unwrap());
-    let o = rando(&["check", f, "--world", w]);
+    let o = rando(&["validate", f, "--world", w]);
     if !o.status.success() {
         return Err(format!("check: {}", text(&o.stderr)));
     }
@@ -160,7 +160,7 @@ fn settings_check(name: &str) {
     }
 }
 
-/// A file `check` takes and `generate` refuses fails [`settings_ok`], naming what is refused.
+/// A file `validate` takes and `generate` refuses fails [`settings_ok`], naming what is refused.
 #[test]
 fn a_settings_file_that_generate_refuses_fails_the_fixture_check() {
     let t = Temp::new("settings-early");

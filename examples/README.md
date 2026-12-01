@@ -1,6 +1,6 @@
 # Example worlds
 
-Eight invented worlds, written in the `.rando` language (see [`docs/world-build.md`](../docs/world-build.md)). Every name in them is made up. They live under `crates/world-build/tests/fixtures/` because the tests build, check and fill every one, so they stay correct. Each folder has a README of what it shows and what the language cannot express yet, and at least one settings file (`.randoset`, design doc 20) written the way a player of that genre would.
+Eight invented worlds, written in the `.rando` language (see [`docs/world-build.md`](../docs/world-build.md)). Every name in them is made up. They live under `crates/world-build/tests/fixtures/` because the tests build, validate and fill every one, so they stay correct. Each folder has a README of what it shows and what the language cannot express yet, and at least one settings file (`.randoset`, design doc 20) written the way a player of that genre would.
 
 | World | Genre | Its settings file shows |
 |---|---|---|
@@ -16,7 +16,7 @@ Eight invented worlds, written in the `.rando` language (see [`docs/world-build.
 Try one (from the repository root):
 
 ```sh
-cargo run -p world-build --bin rando -- check crates/world-build/tests/fixtures/cinderfall
-cargo run -p world-build --bin rando -- check crates/world-build/tests/fixtures/cinderfall/adventurer.randoset
+cargo run -p world-build --bin rando -- validate crates/world-build/tests/fixtures/cinderfall
+cargo run -p world-build --bin rando -- validate crates/world-build/tests/fixtures/cinderfall/adventurer.randoset
 cargo run -p world-build --bin rando -- generate crates/world-build/tests/fixtures/cinderfall --settings crates/world-build/tests/fixtures/cinderfall/adventurer.randoset --seed 1 -o target/examples
 ```

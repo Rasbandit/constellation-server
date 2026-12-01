@@ -19,6 +19,8 @@ mod lower;
 pub mod meta;
 pub mod model;
 pub mod pack;
+#[cfg(feature = "engine")]
+pub mod plan;
 mod presence;
 pub mod rule;
 mod schema;

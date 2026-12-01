@@ -1,5 +1,5 @@
 //! `rando generate` end to end (a module of `build.rs`): seeds and spoilers are reproducible,
-//! the spoiler lists every placement, `--check-seeds` passes on the example and fails clearly
+//! the spoiler lists every placement, `rando test` passes on the example and fails clearly
 //! on a world that cannot fill, and options are checked by name.
 
 use std::collections::HashMap;
@@ -28,7 +28,7 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// A world `check` accepts that no seed can fill: every check needs the one key.
+/// A world `validate` accepts that no seed can fill: every check needs the one key.
 const STUCK: &str = "world stuck \"Stuck\" version 1\nstart a\nitem k progression\nitem junk filler\npool fill { junk 1 }\nregion a {\n  check c1: has(k)\n  check c2: has(k)\n}\ngoal has(k)\n";
 
 #[test]
@@ -169,14 +169,14 @@ fn the_spoiler_lists_every_placement() {
     // The library refuses what the CLI refuses, before any copy is made.
     assert!(g.run(&opts, 1025, 1).unwrap_err().contains("1 to 1024 players"));
     assert!(g.run(&opts, 1, 1 << 53).is_err());
-    assert!(g.check_seeds(&opts, 1, u64::MAX, 2).is_err());
-    assert!(g.check_seeds(&opts, 1, 1, 0).unwrap_err().contains("at least 1 seed"));
+    assert!(g.test_seeds(&opts, 1, u64::MAX, 2).is_err());
+    assert!(g.test_seeds(&opts, 1, 1, 0).unwrap_err().contains("at least 1 seed"));
 }
 
 #[test]
-fn check_seeds_50_passes_on_the_example_world() {
+fn rando_test_with_seeds_50_passes_on_the_example_world() {
     let ex = example();
-    let r = rando(&["generate", ex.to_str().unwrap(), "--check-seeds", "50"]);
+    let r = rando(&["test", ex.to_str().unwrap(), "--seeds", "50"]);
     let out = text(&r.stdout);
     assert!(r.status.success(), "{out}{}", text(&r.stderr));
     assert!(out.starts_with("50 of 50 seeds fill (seeds 1 to 50, 1 player)\n"), "{out}");
@@ -187,16 +187,8 @@ fn check_seeds_50_passes_on_the_example_world() {
     );
     assert!(r.stderr.is_empty(), "{}", text(&r.stderr));
     // From `--seed`, at 4 players.
-    let r = rando(&[
-        "generate",
-        ex.to_str().unwrap(),
-        "--check-seeds",
-        "5",
-        "--seed",
-        "100",
-        "--players",
-        "4",
-    ]);
+    let r =
+        rando(&["test", ex.to_str().unwrap(), "--seeds", "5", "--seed", "100", "--players", "4"]);
     assert!(
         text(&r.stdout).starts_with("5 of 5 seeds fill (seeds 100 to 104, 4 players)\n"),
         "{}",
@@ -204,17 +196,17 @@ fn check_seeds_50_passes_on_the_example_world() {
     );
 }
 
-/// A world that cannot fill fails `--check-seeds` with a non-zero exit, naming the first
+/// A world that cannot fill fails `rando test` with a non-zero exit, naming the first
 /// failing seed and the stuck item, and writes nothing.
 #[test]
-fn a_world_that_cannot_fill_fails_check_seeds_clearly() {
+fn a_world_that_cannot_fill_fails_rando_test_clearly() {
     let t = Temp::new("stuck");
     std::fs::write(t.0.join("world.rando"), STUCK).unwrap();
     // A world folder, so stderr holds only the fill's error, not the missing-file warning.
     std::fs::write(t.0.join("rando.toml"), "[world]\nname = \"stuck\"\nversion = \"1.0.0\"\nauthors = [\"T\"]\nlicense = \"MIT\"\ndescription = \"Stuck.\"\n").unwrap();
-    let r = rando(&["check", &t.s("")]);
-    assert!(r.status.success(), "check accepts it: {}", text(&r.stderr));
-    let r = rando(&["generate", &t.s(""), "--check-seeds", "4"]);
+    let r = rando(&["validate", &t.s("")]);
+    assert!(r.status.success(), "validate accepts it: {}", text(&r.stderr));
+    let r = rando(&["test", &t.s(""), "--seeds", "4"]);
     assert_eq!(r.status.code(), Some(1));
     assert!(text(&r.stdout).starts_with("0 of 4 seeds fill"), "{}", text(&r.stdout));
     let err = text(&r.stderr);
@@ -272,11 +264,19 @@ fn bad_options_are_refused_by_name() {
         &["--seed", "9007199254740992"],
         "--seed takes a whole number from 0 to 9007199254740991",
     );
-    refused(
-        &["--seed", "9007199254740991", "--check-seeds", "2"],
+    let tested = |args: &[&str], needle: &str| {
+        let r = rando(&[&["test", ex], args].concat());
+        assert!(!r.status.success(), "{args:?} passed");
+        assert!(text(&r.stderr).contains(needle), "{args:?}: {}", text(&r.stderr));
+    };
+    tested(
+        &["--seed", "9007199254740991", "--seeds", "2"],
         "2 seeds from 9007199254740991 go past the largest seed number, 9007199254740991",
     );
-    refused(&["--check-seeds", "0"], "--check-seeds takes a number of at least 1");
+    tested(&["--seeds", "0"], "--seeds takes a number of at least 1");
+    // `--seeds` belongs to `test`, and `test` writes nothing.
+    assert!(!rando(&["generate", ex, "--seeds", "2"]).status.success());
+    assert!(!rando(&["test", ex, "-o", &t.s("out")]).status.success());
     refused(&["--format", "yaml"], "--format is text or json");
     std::fs::write(t.0.join("o.txt"), "# options\npearls_needed = 3\nnope = 1\n").unwrap();
     refused(&["--options", &t.s("o.txt")], "unknown option `nope`");
@@ -291,15 +291,15 @@ fn bad_options_are_refused_by_name() {
     let s = std::fs::read_to_string(t.0.join("good/tidewell_isle-1-spoiler.txt")).unwrap();
     assert!(s.contains("  pearls_needed: 3\n  start_gift: none\n  tricky_climbs: on\n"), "{s}");
     // Flags of `generate` are not taken by the other commands.
-    assert!(!rando(&["check", ex, "--seed", "1"]).status.success());
+    assert!(!rando(&["validate", ex, "--seed", "1"]).status.success());
 }
 
-/// A world with errors prints exactly what `check` prints, and nothing is written.
+/// A world with errors prints exactly what `validate` prints, and nothing is written.
 #[test]
-fn world_errors_print_exactly_as_check_prints_them() {
+fn world_errors_print_exactly_as_validate_prints_them() {
     let t = Temp::new("errs");
     std::fs::write(t.0.join("world.rando"), STUCK.replace("has(k)\n}", "has(q)\n}")).unwrap();
-    let check = rando(&["check", &t.s("")]);
+    let check = rando(&["validate", &t.s("")]);
     let generate = rando(&["generate", &t.s(""), "-o", &t.s("out")]);
     assert!(!check.status.success() && !check.stderr.is_empty());
     assert_eq!(generate.status.code(), check.status.code());
