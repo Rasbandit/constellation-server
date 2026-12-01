@@ -65,6 +65,10 @@ jobs:
       # `wasm32v1-none` has no std, so this fails if std gets back in; the browser target too.
       - if: steps.scope.outputs.code != 'false'
         run: cargo check -p rando-syntax -p rando-settings -p rando-limits -p rando-content-key -p room-core -p sdk-core --target wasm32v1-none --target wasm32-unknown-unknown --locked
+      # The fill engine without its parallel steps (feature `parallel` off), as WebAssembly
+      # builds take it: the steps run on the calling thread.
+      - if: steps.scope.outputs.code != 'false'
+        run: cargo check -p data-fill --lib --locked
       # Every library's unit tests but the fill engine's and the build tool's: the next steps
       # run those.
       - if: steps.scope.outputs.code != 'false'
