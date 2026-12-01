@@ -596,6 +596,7 @@ fn largest<'m>(
     let mut below: std::collections::HashSet<Sum<'m>> = std::collections::HashSet::new();
     let mut failed = Vec::new();
     let mut o = defaults.clone();
+    let mut known = vec![None; m.checks.rules.len()];
     for (i, setting) in each.iter().enumerate() {
         for (k, x) in setting {
             if let Some(opt) = m.options.iter().find(|opt| opt.key == *k) {
@@ -603,7 +604,7 @@ fn largest<'m>(
             }
         }
         let mut ev = Ev::new(&o, &m.defs);
-        let mut known = vec![None; m.checks.rules.len()];
+        known.fill(None);
         let mut sums = HashMap::new();
         if comp.iter().any(|p| add(m, p, &mut ev, &mut known, &mut sums).is_none()) {
             failed.push(i);

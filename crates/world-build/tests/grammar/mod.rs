@@ -843,3 +843,19 @@ fn a_region_behind_either_of_two_optional_regions_is_cut_off_with_both_off() {
         "{all}"
     );
 }
+
+/// An option only a rule reads is varied too: `lever or opt.z` holds at the default `z = on`,
+/// but with `vault = off` and `z = off` it cannot, since only the optional `c` fires `lever`.
+#[test]
+fn an_option_only_a_rule_reads_is_varied_with_the_region_conditions() {
+    let w = format!("option z: toggle = on\n{OPTIONAL}")
+        .replace("region a {\n  check a1\n", "region a {\n  check a1\n  check a2: lever or opt.z\n")
+        .replace("  check c1\n", "  check c1\n  event lever: true\n");
+    let all = errors(&world(&w)).join("\n");
+    assert!(
+        all.contains("`lever` is fired only in regions that do not exist")
+            && all.contains("vault = off")
+            && all.contains("z = off"),
+        "{all}"
+    );
+}
