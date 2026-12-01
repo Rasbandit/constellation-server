@@ -598,6 +598,103 @@ fn the_pool_test_sees_options_read_through_a_def() {
     assert!(all.contains("pearls_needed = 1") && all.contains("items to place"), "{all}");
 }
 
+/// A hundred options that each switch one check on are a hundred independent bounds, not
+/// 2^100 settings: tried exactly, fast, and with nothing left for generation to note.
+#[test]
+fn the_pool_test_bounds_a_hundred_independent_toggles_exactly_and_fast() {
+    let start = std::time::Instant::now();
+    let b = lang::ok(&lang::mem(&[("world.rando", &pack::toggles_world(100))]));
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    assert!(b.notes.is_empty() && b.warnings.is_empty(), "{:?} {:?}", b.notes, b.warnings);
+}
+
+/// Every check toggle on by default, and two items: only all twenty off leaves one check for
+/// them, a setting no option alone reaches.
+#[test]
+fn the_pool_test_finds_the_one_setting_of_independent_toggles_that_overflows() {
+    let w = pack::toggles_world(20)
+        .replace("toggle = off", "toggle = on")
+        .replace("item k progression", "item k progression x 2");
+    let all = lang::errors(&lang::mem(&[("world.rando", &w)])).join("\n");
+    assert!(all.contains("2 items to place and 1 checks"), "{all}");
+    assert!((0..20).all(|i| all.contains(&format!("o{i} = 0"))), "{all}");
+}
+
+/// Two ranges one check condition reads together are one component, tried at every setting:
+/// the check is gone only at `a = 1, b = 2`, neither end of either range, beside twenty
+/// toggles that put the whole world far past the cap.
+#[test]
+fn the_pool_test_finds_the_one_setting_inside_a_component_that_overflows() {
+    let w = pack::toggles_world(20)
+        .replace(
+            "start a\n",
+            "option a: range 0..3 = 0 \"A\"\noption b: range 0..3 = 0 \"B\"\nstart a\n",
+        )
+        .replace("  check c\n", "  check c\n  check e when opt.a != 1 or opt.b != 2\n")
+        .replace("item k progression", "item k progression x 2");
+    let all = lang::errors(&lang::mem(&[("world.rando", &w)])).join("\n");
+    assert!(all.contains("a = 1") && all.contains("b = 2"), "{all}");
+    assert!(all.contains("2 items to place and 1 checks"), "{all}");
+}
+
+/// One check condition that reads fifteen toggles together is one component of 2^15
+/// settings, past the cap: tried at both ends and at seeded random settings, with a note (not
+/// a warning, so the world still packs) that generation re-checks.
+#[test]
+fn a_component_past_the_cap_is_sampled_with_a_note() {
+    let all: Vec<String> = (0..15).map(|i| format!("opt.o{i}")).collect();
+    let w = pack::toggles_world(15)
+        .replace("  check c\n", &format!("  check c\n  check e when {}\n", all.join(" and ")));
+    let b = lang::ok(&lang::mem(&[("world.rando", &w)]));
+    assert!(b.warnings.is_empty(), "{:?}", b.warnings);
+    let notes: Vec<String> = b.notes.iter().map(ToString::to_string).collect();
+    assert!(
+        notes.len() == 1 && notes[0].contains("random settings") && notes[0].contains("re-checks"),
+        "{notes:?}"
+    );
+    // Its two ends are tried: all fifteen off leaves one check for two items.
+    let w = w.replace("item k progression", "item k progression x 2");
+    let all = lang::errors(&lang::mem(&[("world.rando", &w)])).join("\n");
+    assert!(all.contains("2 items to place and 1 checks"), "{all}");
+}
+
+/// One range option of 30,001 values that only sets copies is bounded exactly by its two
+/// ends: no note, and an overflow at the top end is found and named.
+#[test]
+fn a_large_range_that_only_sets_copies_is_bounded_by_its_ends() {
+    let w = |div: i64| {
+        pack::toggles_world(0)
+            .replace("start a\n", "option n: range 0..30000 = 1 \"N\"\nstart a\n")
+            .replace("item k progression", &format!("item k progression x opt.n div {div}"))
+    };
+    let b = lang::ok(&lang::mem(&[("world.rando", &w(30_000))]));
+    assert!(b.notes.is_empty() && b.warnings.is_empty(), "{:?} {:?}", b.notes, b.warnings);
+    let all = lang::errors(&lang::mem(&[("world.rando", &w(15_000))])).join("\n");
+    assert!(all.contains("n = 30000") && all.contains("2 items to place and 1 checks"), "{all}");
+}
+
+/// A sampled component is sampled the same way every build: an overflow only random settings
+/// reach (`o0` on and `o1` off, never at both ends) is reported with the same setting twice.
+#[test]
+fn a_sampled_component_reports_the_same_setting_every_build() {
+    let joint: Vec<String> = (0..15).map(|i| format!("opt.o{i}")).collect();
+    let opts: String = (0..15).map(|i| format!("option o{i}: toggle = off \"T{i}\"\n")).collect();
+    let w = format!(
+        "world tide \"Tide\" version 3\n{opts}start a\nitem k progression x 3\nregion a {{\n  check c\n  check e when not opt.o0 or opt.o1\n  check f when {} or not opt.o0\n}}\ngoal reach(a)\n",
+        joint.join(" or ")
+    );
+    let files = lang::mem(&[("world.rando", &w)]);
+    let first = lang::errors(&files);
+    assert_eq!(first, lang::errors(&files));
+    let all = first.join("\n");
+    assert!(
+        all.contains("o0 = 1")
+            && all.contains("o1 = 0")
+            && all.contains("3 items to place and 2 checks"),
+        "{all}"
+    );
+}
+
 #[test]
 fn past_the_warning_cap_the_rest_are_counted() {
     let mut w = tidewell();

@@ -307,6 +307,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    report(&built.notes, "note");
     report(&built.warnings, "warning");
     if built.meta.is_none() {
         // shortcut: a folder with only `world.rando` is still a world; make this an error with

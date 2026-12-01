@@ -574,3 +574,25 @@ fn a_check_label_on_a_later_declaration_is_kept_and_a_second_is_an_error() {
     let all = errors(&mem(&[("rando.toml", TOML), ("src/tide.rando", &both)])).join("\n");
     assert!(all.contains("`label` of check `c` is also given in region `a`"), "{all}");
 }
+
+/// `toggles` options, each switching one check on, as a world `rando pack` takes.
+pub(crate) fn toggles_world(toggles: usize) -> String {
+    let opts: String =
+        (0..toggles).map(|i| format!("option o{i}: toggle = off \"Check {i}\"\n")).collect();
+    let checks: String = (0..toggles).map(|i| format!("  check c{i} when opt.o{i}\n")).collect();
+    WORLD
+        .replace("start a\n", &format!("{opts}start a\n"))
+        .replace("  check c\n", &format!("  check c\n{checks}"))
+}
+
+/// Twenty options that switch checks on and off are more combinations than the pool test
+/// enumerates, and the world still packs: generation checks each player's actual settings.
+#[test]
+fn a_world_with_twenty_check_toggles_packs() {
+    let root =
+        temp_world("toggles", &[("rando.toml", TOML), ("src/tide.rando", &toggles_world(20))]);
+    let l = rando_limits::Limits::DESIGN;
+    let packed = world_build::pack::layout(&world_build::front::Dir(root.clone()), true, &l);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(packed.is_ok(), "{:#?}", packed.err());
+}

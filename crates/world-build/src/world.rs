@@ -38,6 +38,8 @@ pub(crate) struct Errs {
     pub(crate) files: Vec<String>,
     pub errors: Vec<Error>,
     pub warnings: Vec<Error>,
+    /// Notes ([`Errs::note_whole`]): a few whole-file lines, so no cap.
+    pub notes: Vec<Error>,
     /// Errors past the cap, dropped.
     dropped: usize,
     /// Warnings past the cap, dropped.
@@ -111,6 +113,15 @@ impl Errs {
 
     pub(crate) fn warn_whole(&mut self, msg: impl Into<String>, help: &str) {
         self.warning(None, msg, help);
+    }
+
+    /// A note about the whole file: information that stops nothing, publishing included.
+    pub(crate) fn note_whole(&mut self, msg: impl Into<String>, help: &str) {
+        let mut e = self.make(None, msg, help);
+        e.severity = Severity::Note;
+        if !self.notes.contains(&e) {
+            self.notes.push(e);
+        }
     }
 
     fn warning(&mut self, pos: Option<Pos>, msg: impl Into<String>, help: &str) {
@@ -394,6 +405,7 @@ fn build_here(w: &World, file: &str) -> Result<Built, Vec<Error>> {
             Ok(text) if errs.errors.is_empty() => {
                 return Ok(Built {
                     manifest,
+                    notes: std::mem::take(&mut errs.notes),
                     warnings: errs.warnings_list(),
                     text,
                     model,

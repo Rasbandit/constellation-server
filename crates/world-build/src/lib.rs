@@ -39,6 +39,8 @@ pub struct Built {
     pub manifest: Value,
     /// Things worth a look that do not stop the build.
     pub warnings: Vec<Error>,
+    /// Information that stops nothing, publishing included.
+    pub notes: Vec<Error>,
     text: String,
     model: world::Model,
     /// The ledger to write back after a build from files (`rando.lock`).

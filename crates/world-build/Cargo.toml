@@ -31,6 +31,8 @@ rando-syntax = { path = "../rando-syntax" }
 rando-settings = { path = "../rando-settings" }
 # The comparison operators and their monotone rule, shared with the engine.
 rule-ops = { path = "../rule-ops" }
+# The pool test's seeded random settings for a component past its cap (the one generator).
+spec-rng = { path = "../spec-rng" }
 # The seed bundle type `rando generate` reads its spoiler from (with feature `engine`).
 seed-bundle = { path = "../seed-bundle", optional = true }
 serde_json = { workspace = true, features = ["std"] }

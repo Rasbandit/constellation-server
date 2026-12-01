@@ -801,3 +801,61 @@ mod delta3 {
         fails(&files, "more.rando:3:9", "check `zz` is marked `also`");
     }
 }
+
+/// `n` optional regions off the start, each behind its own toggle (on by default), with a
+/// check each.
+fn optional_rooms(n: usize) -> String {
+    let opts: String = (0..n).map(|i| format!("option o{i}: toggle = on\n")).collect();
+    let exits: String = (0..n).map(|i| format!("  exit r{i}\n")).collect();
+    let rooms: String = (0..n)
+        .map(|i| format!("region r{i} when opt.o{i} {{\n  check r{i}c\n  exit a\n}}\n"))
+        .collect();
+    format!("{opts}region a {{\n  check a1\n{exits}}}\n{rooms}")
+}
+
+/// Twenty optional regions with a toggle each are twenty independent components, tried
+/// exactly: no warning that the region check was partial.
+#[test]
+fn twenty_independent_optional_regions_are_checked_exactly() {
+    let b = ok(&world(&optional_rooms(20)));
+    assert!(b.warnings.is_empty() && b.notes.is_empty(), "{:?} {:?}", b.warnings, b.notes);
+}
+
+/// A region reached only through either of two optional ones is cut off only when both are
+/// off, beside twenty more toggles: no option alone finds it, the exact check does.
+#[test]
+fn a_region_behind_either_of_two_optional_regions_is_cut_off_with_both_off() {
+    let w = optional_rooms(22)
+        .replace(
+            "region r0 when opt.o0 {\n  check r0c\n",
+            "region r0 when opt.o0 {\n  check r0c\n  exit x\n",
+        )
+        .replace(
+            "region r1 when opt.o1 {\n  check r1c\n",
+            "region r1 when opt.o1 {\n  check r1c\n  exit x\n",
+        )
+        + "region x {\n  check x1\n}\n";
+    let all = errors(&world(&w)).join("\n");
+    assert!(
+        all.contains("region `x` cannot be reached with")
+            && all.contains("o0 = off")
+            && all.contains("o1 = off"),
+        "{all}"
+    );
+}
+
+/// An option only a rule reads is varied too: `lever or opt.z` holds at the default `z = on`,
+/// but with `vault = off` and `z = off` it cannot, since only the optional `c` fires `lever`.
+#[test]
+fn an_option_only_a_rule_reads_is_varied_with_the_region_conditions() {
+    let w = format!("option z: toggle = on\n{OPTIONAL}")
+        .replace("region a {\n  check a1\n", "region a {\n  check a1\n  check a2: lever or opt.z\n")
+        .replace("  check c1\n", "  check c1\n  event lever: true\n");
+    let all = errors(&world(&w)).join("\n");
+    assert!(
+        all.contains("`lever` is fired only in regions that do not exist")
+            && all.contains("vault = off")
+            && all.contains("z = off"),
+        "{all}"
+    );
+}

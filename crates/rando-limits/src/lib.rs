@@ -442,12 +442,15 @@ pub const WORLD_OPTIONS_MAX: usize = 256;
 /// decide how much memory the per-seed step takes (a design value: start items are a handful).
 pub const WORLD_START_COPIES_MAX: usize = 1024;
 
-/// Most option combinations the build tool's pool test tries (design doc 16 section 3.4): past
-/// it the test is skipped with a warning, and generation still checks the actual settings (a
-/// design value: 14 toggles. A setting costs about 70 us on the MM-derived world of 2,641 checks
-/// and 13 distinct check rules, measured, so the most it allows there is about 1.2 s of a
-/// build, estimated. A world whose checks carry many distinct rules pays per rule per setting:
-/// up to 4 times what the cap of 4,096 cost it before; the build sandbox's time cap bounds that).
+/// Most settings the build tool's pool test tries for one component of options that change
+/// the check and item counts together (design doc 16 section 3.4), and the number of seeded
+/// random settings it tries past that, with a note; independent options are separate
+/// components, so their number is not limited. The region check splits its options into
+/// components the same way and tries each up to it; past it, it falls back to every
+/// combination of each option's two ends, then each option alone, with a warning. Generation still
+/// checks the actual settings (a design value: 14 toggles. A setting costs about 70 us on the
+/// MM-derived world of 2,641 checks and 13 distinct check rules, measured before the
+/// components, so the most one component costs there is about 1.2 s of a build, estimated).
 pub const WORLD_POOL_TEST_MAX_COMBINATIONS: usize = 1 << 14;
 
 /// The generator version a data-only seed records (what clients of the compatible protocol
