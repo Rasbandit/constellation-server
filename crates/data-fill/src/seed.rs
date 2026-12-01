@@ -295,8 +295,8 @@ fn fill_on(
 
 /// The one routing of a room to its fill, and the one gate after it
 /// ([`crate::spread::gate`]): rooms of up to `rando_limits::FILL_EXACT_MAX_PLAYERS` players,
-/// and larger rooms with a world that cannot be filled alone, take the exact fill (round
-/// capped); other rooms the sphere-preserving fill. Every room, filled either way, passes the
+/// and rooms of up to `rando_limits::FILL_FALLBACK_MAX_PLAYERS` with a world that cannot be
+/// filled alone, take the exact fill (round capped); other rooms the sphere-preserving fill. Every room, filled either way, passes the
 /// same gate.
 ///
 /// # Errors
@@ -312,8 +312,13 @@ pub(crate) fn fill_routed(
         let level = crate::spread::Interdependence::for_room(seats.len());
         match crate::spread::fill_unchecked(seats, rng_seed, level) {
             // A world stuck alone may still fill with the others' locations, as it did
-            // before the new fill: the exact fill, whatever it costs a room this size.
-            Err(FillError::Stuck { .. }) => exact()?,
+            // before the new fill: the exact fill, in a room small enough for it to finish
+            // inside a job's limits. A larger room fails at once, naming the player.
+            Err(FillError::Stuck { .. })
+                if seats.len() <= rando_limits::FILL_FALLBACK_MAX_PLAYERS =>
+            {
+                exact()?
+            }
             other => other?,
         }
     } else {
@@ -548,6 +553,34 @@ mod tests {
     /// fill, which fills it with the other worlds' locations. Here player 1's every location
     /// reached with nothing held is excluded, so their first key has nowhere to go alone.
     /// Fails without the fallback (the new fill is stuck on player 1).
+    /// `n` players of the gated synthetic world, player 1's every location reached with nothing
+    /// held excluded, so their first key has nowhere to go alone.
+    fn stuck_room(n: usize) -> (serde_json::Value, World, Vec<super::Player>) {
+        use crate::synth::Hostile;
+        let shape = Shape { checks: 60, ..Shape::hostile(Hostile::Gated) };
+        let (m, inst) = crate::synth::uploaded(&shape, 2, 0);
+        let w = World::load(&m).unwrap();
+        let plan = crate::fill::Plan::new(&w, &inst).unwrap();
+        let open = plan.solve(&w, &[]);
+        let mut shut = inst.clone();
+        shut.excluded =
+            inst.locations.iter().filter(|k| open.reached(w.loc(k).unwrap())).cloned().collect();
+        assert!(!shut.excluded.is_empty());
+        let mut players = crate::synth::players(&inst, n);
+        players[0].instance = shut;
+        (m, w, players)
+    }
+
+    /// Past `FILL_FALLBACK_MAX_PLAYERS` a world stuck alone fails the room at once, naming
+    /// the player, instead of an exact fill that cannot finish inside a job. Fails without the
+    /// cap (the exact fill runs and fills the room).
+    #[test]
+    fn a_room_past_the_fallback_cap_fails_naming_the_stuck_player() {
+        let (m, _, players) = stuck_room(rando_limits::FILL_FALLBACK_MAX_PLAYERS + 1);
+        let e = super::generate(&m, "s", &players, 4).unwrap_err();
+        assert!(e.starts_with("Stuck: player 1's item"), "{e}");
+    }
+
     #[test]
     fn a_room_with_a_world_stuck_alone_falls_back_to_the_exact_fill() {
         use crate::fill::FillError;
@@ -584,6 +617,19 @@ mod tests {
             let want: Vec<_> = row.iter().map(|x| (x.location, x.item, x.receiver)).collect();
             assert_eq!(got, want);
         }
+    }
+
+    /// A placement group with fewer locations than items confined to it is refused by name
+    /// when the plan is made, not left to the fill to report stuck.
+    #[test]
+    fn a_group_too_small_for_its_confined_items_is_refused_by_name() {
+        let (mut m, mut inst) =
+            crate::synth::uploaded(&Shape { checks: 120, ..Shape::default() }, 8, 0);
+        // 30 locations in the group, 40 gems confined to it.
+        crate::synth::gem(&mut m, &mut inst, 40, 4);
+        let e = super::generate(&m, "s", &crate::synth::players(&inst, 2), 1).unwrap_err();
+        assert!(e.contains("player 1: placement group"), "{e}");
+        assert!(e.contains("40 items are confined to it and it has 30 locations"), "{e}");
     }
 
     #[test]

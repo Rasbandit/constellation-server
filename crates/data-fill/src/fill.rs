@@ -270,6 +270,34 @@ impl Plan {
                 )));
             }
         }
+        // Every confined item, of any class, takes a location of its group that exists and is
+        // not locked: a group that holds confined filler and has fewer of those locations than
+        // copies confined to it can never be filled. Said here by name, not left to the fill
+        // to report stuck. (A group of progression only is still left to the fill, above.)
+        let (mut need, mut filler) = (vec![0usize; groups.len()], vec![false; groups.len()]);
+        for (i, is_filler) in
+            progression.iter().map(|i| (i, false)).chain(rest.iter().map(|i| (i, true)))
+        {
+            if let Some(g) = item_group[usize::from(*i)] {
+                need[g as usize] += 1;
+                filler[g as usize] |= is_filler;
+            }
+        }
+        for (g, n) in need.iter().enumerate().filter(|x| filler[x.0]) {
+            let gid = u32::try_from(g).unwrap_or(0);
+            let room = included
+                .iter()
+                .filter(|l| loc_group[**l as usize] == Some(gid))
+                .filter(|l| locked.binary_search_by_key(*l, |x| x.0).is_err())
+                .count();
+            if room < *n {
+                return Err(e(format!(
+                    "placement group {:?}: {n} items are confined to it and it has {room} \
+                     locations that exist and are not locked",
+                    groups[g]
+                )));
+            }
+        }
         let mut held = vec![0i64; w.items()];
         start.iter().for_each(|(i, n)| held[usize::from(*i)] += n);
         let folded = fold(w, &opts, &rolls, &held);
