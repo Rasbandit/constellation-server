@@ -9,9 +9,12 @@
 //! What a job keeps of the one-process path:
 //! - **Wall clock.** A job past `fill_timeout_ms` ends its worker (killed and reaped) and fails
 //!   with the same message; the next job gets a fresh worker.
-//! - **CPU.** The CPU cap is the worker's for its whole life, so no job can use more than a
-//!   one-job child could. A worker is replaced before the cap could end a job that did nothing
-//!   wrong (`has_cpu_left`).
+//! - **CPU.** A job gets what a one-job child gets: `fill_cpu_secs` over all its threads
+//!   (`fill_threads`). A worker starts with that as its soft CPU cap; before each later job the
+//!   pool raises the soft cap to the CPU time the worker has used so far plus `fill_cpu_secs`
+//!   ([`grant`]), so earlier jobs never shorten a later one and no job can use more. The hard
+//!   cap bounds the worker's whole life ([`worker_cpu_secs`]); a worker is replaced before it
+//!   could not grant a whole job (`has_cpu_left`).
 //! - **Memory.** The address-space cap is the worker's too, so a job gets it less what the
 //!   worker holds: its kept worlds (at most `fill_worker_cache_bytes`, each counted by what it
 //!   holds) and what earlier fills left allocated. A worker whose address space after a job is
@@ -94,9 +97,20 @@ pub(crate) fn caps_of(job: &str) -> Option<Result<Caps, String>> {
     Some(parsed.ok_or_else(|| format!("bad worker caps {caps:?}")))
 }
 
-/// The command line of a worker: a job child's ([`job_argv`]: the same program and caps).
+/// The command line of a worker: a job child's ([`job_argv`]: the same program and caps),
+/// but for a hard CPU cap over its whole life above the soft one of its first job.
 fn worker_argv(exe: &std::path::Path, l: &Limits) -> Vec<OsString> {
+    let cpu = format!("--cpu={}:{}", l.fill_cpu_secs, worker_cpu_secs(l));
     job_argv(exe, &worker_job(l), l)
+        .into_iter()
+        .map(|a| if a.to_string_lossy().starts_with("--cpu=") { cpu.clone().into() } else { a })
+        .collect()
+}
+
+/// A worker's hard CPU cap, seconds: room for `fill_worker_jobs` whole jobs.
+pub(crate) fn worker_cpu_secs(l: &Limits) -> u64 {
+    let jobs = u64::try_from(l.fill_worker_jobs).unwrap_or(u64::MAX);
+    l.fill_cpu_secs.saturating_mul(jobs)
 }
 
 /// What a message on a worker's pipe is.
@@ -296,15 +310,48 @@ async fn ask<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     }
 }
 
-/// Whether a worker whose jobs may have used `cpu_ms` of CPU time can run one more whole job
-/// (a fill runs on one thread) inside the CPU cap of its process (`fill_cpu_secs`, counted over its
-/// whole life), with `config::FILL_WORKER_CPU_MARGIN_MS` in hand for its start and what it
-/// does between jobs. A worker without that much left is replaced, so the cap only ever ends
-/// a job that overran by itself.
+/// Whether a worker that has used `cpu_ms` of CPU time can be granted one more whole job
+/// ([`grant`]: `fill_cpu_secs`, over all its threads) inside its hard cap
+/// ([`worker_cpu_secs`]), with `config::FILL_WORKER_CPU_MARGIN_MS` in hand for what it does
+/// between jobs. A worker without that much left is replaced, so the cap only ever ends a job
+/// that overran by itself.
 fn has_cpu_left(cpu_ms: u128, l: &Limits) -> bool {
-    let job = u128::from(l.fill_timeout_ms);
+    let job = u128::from(l.fill_cpu_secs) * 1000;
     let worst = cpu_ms + job + u128::from(config::FILL_WORKER_CPU_MARGIN_MS);
-    worst < u128::from(l.fill_cpu_secs) * 1000
+    worst <= u128::from(worker_cpu_secs(l)) * 1000
+}
+
+/// CPU time process `pid` has used over all its threads, ms (`/proc/<pid>/stat`, user and
+/// system time); `None` when the process is gone.
+pub(crate) fn cpu_ms(pid: u32) -> Option<u128> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields after the command name, which may hold spaces: state is field 3, utime 14.
+    let mut after = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+    let (user, system) = (after.next()?.parse::<u128>().ok()?, after.next()?.parse::<u128>().ok()?);
+    // Clock ticks of USER_HZ, 100 a second on Linux (a fixed ABI value).
+    Some((user + system) * 10)
+}
+
+/// Raise worker `pid`'s soft CPU cap to what it has used (`used_ms`, rounded up to the
+/// second) plus one whole job, keeping its hard cap: the job then gets exactly what a one-job
+/// child gets.
+///
+/// # Errors
+/// When `prlimit` fails (the worker is gone, or the cap cannot be set).
+async fn grant(pid: u32, used_ms: u128, l: &Limits) -> Result<(), String> {
+    let used = u64::try_from(used_ms.div_ceil(1000)).unwrap_or(u64::MAX);
+    let soft = used.saturating_add(l.fill_cpu_secs).min(worker_cpu_secs(l));
+    let out = tokio::process::Command::new(crate::sandbox::PRLIMIT)
+        .env_clear()
+        .args(["--pid", &pid.to_string(), &format!("--cpu={soft}:{}", worker_cpu_secs(l))])
+        .output()
+        .await
+        .map_err(|e| format!("prlimit: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("prlimit: {}", String::from_utf8_lossy(&out.stderr).trim()))
+    }
 }
 
 /// Bytes of `field` (`VmSize:`, `VmRSS:`, `VmPeak:`) in process `pid`'s `/proc` status;
@@ -345,8 +392,8 @@ struct Worker {
     /// The end of its error output, read as it comes (so it never blocks on a full pipe).
     errors: tokio::task::JoinHandle<std::io::Result<(Vec<u8>, u64)>>,
     jobs: usize,
-    /// Most CPU time its jobs can have used, ms: each job's wall time, on one thread (an idle
-    /// worker uses none).
+    /// CPU time it has used, ms, over all its threads: read after each job (where it cannot
+    /// be read, each job's wall time on every thread it may run).
     cpu_ms: u128,
 }
 
@@ -455,13 +502,26 @@ impl Pool {
     /// Run `job` on `worker`, and keep the worker for another job or end it.
     async fn on(&self, mut worker: Worker, job: Job<'_>) -> Result<Vec<u8>, Ended> {
         let l = &self.limits;
+        let pid = worker.child.id();
+        if worker.jobs > 0 {
+            let granted = match pid {
+                Some(pid) => grant(pid, worker.cpu_ms, l).await,
+                None => Err("it is gone".to_owned()),
+            };
+            if let Err(why) = granted {
+                worker.stop().await;
+                return Err(Ended::Worker(format!("no CPU time for another job: {why}")));
+            }
+        }
         let timeout = Duration::from_millis(l.fill_timeout_ms);
         let started = Instant::now();
         let pipes = (&mut worker.to, &mut worker.from);
         let asked = ask(pipes, job.head, (job.key, job.file), l);
         let asked = tokio::time::timeout(timeout, asked).await;
         worker.jobs += 1;
-        worker.cpu_ms += started.elapsed().as_millis();
+        let threads = u128::try_from(l.fill_threads).unwrap_or(u128::MAX);
+        let most = worker.cpu_ms + started.elapsed().as_millis() * threads;
+        worker.cpu_ms = pid.and_then(cpu_ms).unwrap_or(most);
         match asked {
             Ok(Ok(Ok(seed))) => {
                 if worker.fit(l) && worker.roomy(l) {

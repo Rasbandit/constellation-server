@@ -29,9 +29,11 @@ pub(crate) fn each_mut<T: Send>(xs: &mut [T], f: impl Fn(&mut T) + Sync) {
     }
 }
 
-/// Run every later parallel step of this process on `n` threads (at least 1). Call it once,
-/// before any fill: a job child sets the thread count it is charged for this way. Without
-/// feature `parallel` there is one thread and nothing to set.
+/// Run every later parallel step of this process on `n` threads (at least 1), the calling
+/// thread one of them: with 1, every step runs on the caller and no thread is started. Call
+/// it once, before any fill and from the thread that fills: a job child sets the thread count
+/// it is charged for this way. Without feature `parallel` there is one thread and nothing to
+/// set.
 ///
 /// # Errors
 /// When the pool was already built (a second call, or a fill before the first).
@@ -40,6 +42,7 @@ pub fn set_threads(n: usize) -> Result<(), String> {
     {
         rayon::ThreadPoolBuilder::new()
             .num_threads(n.max(1))
+            .use_current_thread()
             .build_global()
             .map_err(|e| format!("fill threads: {e}"))
     }

@@ -220,12 +220,18 @@ pub struct Limits {
     pub fill_cpu_secs: u64,
     /// Wall-clock limit of one fill child process, after which it is killed (design value).
     pub fill_timeout_ms: u64,
+    /// Threads one fill job runs its parallel steps on (`data_fill::par`), 1 to
+    /// [`FILL_THREADS_MAX`]. Its CPU cap (`fill_cpu_secs`) counts all of them, so a job may
+    /// spend up to this many times its wall time in CPU, never more than that cap (design
+    /// value: doc 23's 8 cores; `gen_concurrency` 1 lets one generation own them).
+    /// `CONSTELLATION_FILL_THREADS`.
+    pub fill_threads: usize,
     /// Fill worker processes that stay up and take one fill job after another
     /// (`server::pool`). 0, the default, is no pool: each fill runs in a process of its own.
     /// With a pool, a fill needs a worker, so there must be one for every generation that may
     /// run at once: the valid settings are 0, or `gen_concurrency` and up
-    /// ([`Limits::check`]; workers past `gen_concurrency` are never started). One worker is
-    /// one core (a fill runs on one thread). `CONSTELLATION_FILL_POOL_WORKERS`.
+    /// ([`Limits::check`]; workers past `gen_concurrency` are never started). One worker runs
+    /// a fill on `fill_threads` threads. `CONSTELLATION_FILL_POOL_WORKERS`.
     /// Each worker runs under the same caps as a fill child process, and a job past
     /// `fill_timeout_ms` ends its worker.
     pub fill_pool_workers: usize,
@@ -310,10 +316,20 @@ pub struct Limits {
 /// held_bytes`, checked against a counting allocator in CI). From issue 200.
 pub const PREPARED_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
-/// CPU time kept in hand when a pooled fill worker is judged fit for one more job: its
-/// process CPU cap (`fill_cpu_secs`) must cover what its jobs so far may have used, one more
-/// whole job, and this much for its start and what it does between jobs (design value).
+/// CPU time kept in hand when a pooled fill worker is judged fit for one more job: its hard
+/// CPU cap over its life must cover what it has used, one more whole job (`fill_cpu_secs`),
+/// and this much for what it does between jobs (design value).
 pub const FILL_WORKER_CPU_MARGIN_MS: u64 = 1000;
+
+/// Most threads a fill job may run on ([`Limits::fill_threads`]; a design value).
+pub const FILL_THREADS_MAX: usize = 64;
+
+/// The glibc malloc arenas a fill job child may make (`MALLOC_ARENA_MAX`). Each arena
+/// reserves up to 64 MiB of address space, which the job's address-space cap
+/// (`fill_memory_bytes`) counts: a 1,000-player job on 8 threads peaked at 747 MB of address
+/// space without a cap, 429 MB with 4 arenas, for 215 MB resident and about 2 to 5% more
+/// time (measured, PR 245). A design value.
+pub const FILL_MALLOC_ARENAS: usize = 4;
 
 /// Writes of a generation's last status while the store is down: how many tries (a cost trade:
 /// with the doubling wait about 15 s in all, one `gen_heartbeat_secs`, which rides out a store
@@ -408,6 +424,7 @@ impl Limits {
         fill_cpu_secs: 120,
         fill_max_processes: 8192,
         fill_timeout_ms: 60_000,
+        fill_threads: 8,
         fill_pool_workers: 0,
         fill_worker_jobs: 256,
         fill_worker_cache_bytes: PREPARED_CACHE_BYTES,
@@ -474,6 +491,9 @@ impl Limits {
             return Err("fill_pool_workers must be 0 (no pool) or at least gen_concurrency: \
                  with fewer, generations that could fill side by side would wait for a worker");
         }
+        if self.fill_threads == 0 || self.fill_threads > FILL_THREADS_MAX {
+            return Err("fill_threads must be 1 to FILL_THREADS_MAX");
+        }
         if self.fill_worker_recycle_percent == 0 || self.fill_worker_recycle_percent > 100 {
             return Err("fill_worker_recycle_percent must be 1 to 100");
         }
@@ -518,6 +538,7 @@ pub fn load() -> Result<Limits, String> {
         ("CONSTELLATION_GEN_CONCURRENCY", &mut l.gen_concurrency),
         ("CONSTELLATION_GEN_QUEUE_MAX", &mut l.gen_queue_max),
         ("CONSTELLATION_FILL_POOL_WORKERS", &mut l.fill_pool_workers),
+        ("CONSTELLATION_FILL_THREADS", &mut l.fill_threads),
         ("CONSTELLATION_MANIFEST_CACHE_BYTES", &mut l.manifest_cache_bytes),
         ("CONSTELLATION_CATALOGUE_CHECK_SEEDS", &mut l.catalogue_check_seeds),
         ("CONSTELLATION_CATALOGUE_CHECK_CONCURRENCY", &mut l.catalogue_check_concurrency),
@@ -1074,6 +1095,11 @@ mod tests {
             (1 << 30, 120, 60_000)
         );
         assert_eq!(l.fill_max_processes, 8192);
+        assert_eq!((l.fill_threads, FILL_THREADS_MAX, FILL_MALLOC_ARENAS), (8, 64, 4));
+        for threads in [0, FILL_THREADS_MAX + 1] {
+            let e = Limits { fill_threads: threads, ..l }.check().unwrap_err();
+            assert!(e.contains("fill_threads"), "{e}");
+        }
         assert_eq!((l.admin_write_burst, l.admin_write_refill_milli_per_sec), (30, 1000));
         assert_eq!(
             (l.password_min_chars, l.password_max_bytes, l.account_name_max_bytes),

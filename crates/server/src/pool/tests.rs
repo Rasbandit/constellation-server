@@ -303,20 +303,35 @@ async fn the_world_is_sent_on_a_miss_only_and_the_seed_is_the_same_cold_and_warm
     assert_eq!(worker.join().unwrap(), Ok(()));
 }
 
-/// A worker's CPU cap counts its whole life, so it is replaced while a whole job and a margin
-/// still fit: with the design limits (120 CPU seconds, jobs of at most 60 s, a second in
-/// hand) that is up to 59 s of jobs on one thread. A job on more threads may use that many
-/// times its wall time. Where no whole job fits even in a fresh worker, none is kept.
+/// A worker's hard CPU cap covers `fill_worker_jobs` whole jobs; it is replaced while one more
+/// whole job (`fill_cpu_secs`, all its threads) and a margin still fit under it, so a later
+/// job is never cut short by what earlier ones used. With the design limits (120 CPU seconds
+/// a job, 256 jobs, a second in hand) that is up to 30,599 s used.
 #[test]
 fn a_worker_is_replaced_before_its_cpu_cap_could_end_a_job_that_did_nothing_wrong() {
     let l = Limits::DESIGN;
-    assert_eq!((l.fill_cpu_secs, l.fill_timeout_ms), (120, 60_000));
+    assert_eq!((l.fill_cpu_secs, l.fill_worker_jobs, l.fill_threads), (120, 256, 8));
     assert_eq!(config::FILL_WORKER_CPU_MARGIN_MS, 1000);
+    assert_eq!(worker_cpu_secs(&l), 30_720);
     assert!(has_cpu_left(0, &l));
-    assert!(has_cpu_left(58_999, &l));
-    assert!(!has_cpu_left(59_000, &l), "a second is kept in hand");
-    assert!(!has_cpu_left(0, &Limits { fill_cpu_secs: 61, ..l }));
+    assert!(has_cpu_left(30_599_000, &l));
+    assert!(!has_cpu_left(30_599_001, &l), "a second is kept in hand");
+    assert!(!has_cpu_left(0, &Limits { fill_worker_jobs: 1, ..l }), "one job, no second");
+    assert!(has_cpu_left(118_999, &Limits { fill_worker_jobs: 2, ..l }));
     assert!(!has_cpu_left(u128::MAX / 4, &l));
+    assert_eq!(worker_cpu_secs(&Limits { fill_worker_jobs: usize::MAX, ..l }), u64::MAX);
+}
+
+/// The CPU time of a process is read over all its threads: this test process has used some,
+/// and a process that is gone has none to read.
+#[test]
+fn cpu_time_is_read_from_proc() {
+    let spin = std::time::Instant::now();
+    while spin.elapsed() < Duration::from_millis(50) {
+        std::hint::black_box(0);
+    }
+    assert!(cpu_ms(std::process::id()).is_some_and(|ms| ms > 0));
+    assert_eq!(cpu_ms(u32::MAX), None);
 }
 
 /// A worker is started as a job child is: the same program under the same caps, in job mode,
@@ -333,8 +348,12 @@ fn a_worker_runs_under_the_caps_of_a_job_child() {
         worker_argv(std::path::Path::new("/x/server"), &l),
         job_argv(std::path::Path::new("/x/server"), "fill", &l),
     );
-    assert_eq!(worker.last().unwrap(), "worker=99,7");
-    assert_eq!(worker[..worker.len() - 1], child[..child.len() - 1]);
+    // The same command but the job's name and the CPU cap: the worker's soft cap is a job's,
+    // its hard cap its whole life's.
+    assert_eq!(worker[worker.len() - 2..], ["worker=99,7", "8"]);
+    let differ: Vec<_> = worker.iter().zip(&child).filter(|(w, c)| w != c).collect();
+    assert_eq!(differ.len(), 2, "{differ:?}");
+    assert!(worker.contains(&"--cpu=3:768".into()) && child.contains(&"--cpu=3".into()));
     assert_eq!(caps_of("worker=99,7"), Some(Ok(Caps { cache_bytes: 99, message_max: 7 })));
     assert_eq!(caps_of("fill"), None, "a job child's job is no worker");
     for bad in ["worker=", "worker=1", "worker=a,2", "worker=1,-2"] {

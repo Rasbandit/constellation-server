@@ -229,10 +229,13 @@ impl Sandbox {
     }
 }
 
-/// The command line of a data-only job: this very executable in `job` mode (`fill-job`, see
-/// [`fill_job`]), under `prlimit` caps on address space, CPU time, open files and file size. No
-/// sandbox: the job reads data, never code; the caps and the wall-clock kill bound what a huge
-/// or hostile manifest can cost.
+/// The `prlimit` that sets a job child's caps, and a pooled worker's CPU cap per job.
+pub(crate) const PRLIMIT: &str = "/usr/bin/prlimit";
+
+/// The command line of a data-only job: this very executable in `job` mode (`fill-job <job>
+/// <threads>`, see [`fill_job`]), under `prlimit` caps on address space, CPU time (over all
+/// its threads), open files and file size. No sandbox: the job reads data, never code; the
+/// caps and the wall-clock kill bound what a huge or hostile manifest can cost.
 #[must_use]
 pub fn job_argv(exe: &Path, job: &str, l: &Limits) -> Vec<OsString> {
     let caps = [
@@ -243,9 +246,10 @@ pub fn job_argv(exe: &Path, job: &str, l: &Limits) -> Vec<OsString> {
     ]
     .into_iter()
     .chain((l.fill_max_processes > 0).then(|| format!("--nproc={}", l.fill_max_processes)));
-    let mut a: Vec<OsString> = vec!["/usr/bin/prlimit".into()];
+    let mut a: Vec<OsString> = vec![PRLIMIT.into()];
     a.extend(caps.into_iter().map(OsString::from));
     a.extend(["--".into(), exe.into(), "fill-job".into(), job.into()]);
+    a.push(l.fill_threads.to_string().into());
     a
 }
 
@@ -288,14 +292,22 @@ fn without_deleted(exe: PathBuf) -> PathBuf {
 /// worker's refusal is worded the same, so an error reads alike with and without the pool.
 pub(crate) const REFUSED_STATUS: &str = "exit status: 1";
 
-/// The child side of [`run_job`]: read stdin, run the job, print the result. A job name a
-/// pool made ([`crate::pool::caps_of`]) is the child side of the pool instead: fill after fill
-/// on the same two pipes, until stdin closes.
+/// The child side of [`run_job`]: read stdin, run the job on `threads` threads (its command
+/// line's, [`job_argv`]), print the result. A job name a pool made
+/// ([`crate::pool::caps_of`]) is the child side of the pool instead: fill after fill on the
+/// same two pipes, until stdin closes.
 ///
 /// # Errors
-/// What the job refused, or an IO error on the pipes.
-pub fn fill_job(job: &str) -> Result<(), String> {
+/// What the job refused, a thread count that is not 1 to `config::FILL_THREADS_MAX`, or an
+/// IO error on the pipes.
+pub fn fill_job(job: &str, threads: &str) -> Result<(), String> {
     use std::io::{Read, Write};
+    let threads = threads
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=config::FILL_THREADS_MAX).contains(n))
+        .ok_or_else(|| format!("a fill job runs on 1 to {} threads", config::FILL_THREADS_MAX))?;
+    data_fill::par::set_threads(threads)?;
     if let Some(caps) = crate::pool::caps_of(job) {
         let (stdin, stdout) = (std::io::stdin().lock(), std::io::stdout().lock());
         return crate::pool::serve(stdin, stdout, caps?);
@@ -319,8 +331,9 @@ pub(crate) fn job(job: &str, input: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// Run `argv` (program first) with `input` on its stdin, and return its stdout (at most
-/// `Limits::gen_stdout_max_bytes`); see [`Sandbox::run`]. With `clean` the child gets no
-/// environment at all: the server's token and database settings are in its own.
+/// `Limits::gen_stdout_max_bytes`); see [`Sandbox::run`]. With `clean` (a job child) the child
+/// gets no environment but its malloc arena cap ([`spawn`]): the server's token and database
+/// settings are in its own.
 async fn exec(
     argv: &[OsString],
     input: &[u8],
@@ -379,7 +392,9 @@ pub(crate) fn spawn(argv: &[OsString], clean: bool) -> Result<tokio::process::Ch
     let (program, rest) = argv.split_first().ok_or(Failure::Broken("empty command".into()))?;
     let mut command = tokio::process::Command::new(program);
     if clean {
-        command.env_clear();
+        // Each glibc arena reserves address space the job's cap counts: few arenas for its
+        // threads (`config::FILL_MALLOC_ARENAS`).
+        command.env_clear().env("MALLOC_ARENA_MAX", config::FILL_MALLOC_ARENAS.to_string());
     }
     command
         .args(rest)
@@ -727,12 +742,13 @@ pub(crate) mod tests {
     }
 
     /// The server's own environment holds its token and database settings; a job child that
-    /// parses hostile bytes must get none of it.
+    /// parses hostile bytes must get none of it, only its malloc arena cap.
     #[tokio::test]
     async fn a_clean_child_sees_no_environment_and_an_unclean_one_does() {
         let l = Limits::DESIGN;
         let env = ["/usr/bin/env"].map(OsString::from).to_vec();
-        assert_eq!(exec(&env, &[], &l, NEVER, true).await.unwrap(), b"");
+        let arenas = format!("MALLOC_ARENA_MAX={}\n", config::FILL_MALLOC_ARENAS);
+        assert_eq!(exec(&env, &[], &l, NEVER, true).await.unwrap(), arenas.as_bytes());
         let all = exec(&env, &[], &l, NEVER, false).await.unwrap();
         assert!(String::from_utf8_lossy(&all).contains("PATH="), "the test process has a PATH");
     }
@@ -771,7 +787,7 @@ pub(crate) mod tests {
         let off = Limits { fill_max_processes: 0, ..l };
         let a = job_argv(Path::new("/x/server"), "generate", &off);
         assert!(!a.iter().any(|x| x.to_string_lossy().starts_with("--nproc")));
-        assert_eq!(a[a.len() - 3..], ["/x/server", "fill-job", "generate"]);
+        assert_eq!(a[a.len() - 4..], ["/x/server", "fill-job", "generate", "8"]);
     }
 
     #[test]
