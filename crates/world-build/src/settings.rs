@@ -5,7 +5,7 @@
 //! What the engine does not read yet is refused by name with "not supported yet", never
 //! dropped: every other common key at a value other than its default, `connect` (the engine
 //! has no fixed exit links), `pin` (doc 17's `pin` is refused by the engine's shuffles) and
-//! `early_places` or `later_places` (the engine does not expose its start sweep).
+//! `early_checks` or `later_checks` (the engine does not expose its start sweep).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -215,9 +215,9 @@ fn place(
     if !p.applies {
         return Ok(json!({"line": n, "applied": false}));
     }
-    if p.places.iter().any(|x| x == "early_places" || x == "later_places") {
+    if p.checks.iter().any(|x| x == "early_checks" || x == "later_checks") {
         return Err(not_yet(
-            "`early_places` and `later_places` (the engine does not expose its start sweep)",
+            "`early_checks` and `later_checks` (the engine does not expose its start sweep)",
         ));
     }
     let mut at = Vec::new();
@@ -234,7 +234,7 @@ fn place(
         );
         for _ in 0..copies {
             let free: Vec<&String> = p
-                .places
+                .checks
                 .iter()
                 .filter(|x| exists.contains(*x) && !inst.locked.contains_key(*x))
                 .filter(|x| !important || !excluded.contains(*x))

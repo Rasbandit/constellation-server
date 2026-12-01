@@ -23,7 +23,7 @@ fn many(body: &str, n: u64) -> Vec<Rolled> {
     (0..n).map(|seed| roll(&s.json, &schema, seed, 1).unwrap()).collect()
 }
 
-const SURPRISES: &str = "goal = one_of(find_the_crown, light_every_lamp)\ntraps = chance(none 50%, a_few 30%, lots 20%)\nhint_count = between(3, 8, low)\nmusic = any\nextra_tools = some_of(1 to 2, rope, boots, lamp_oil)\nshops = any\nbombs = any\nshuffle_mine = any\n\nwhen goal = light_every_lamp {\n  hint_count = 10\n  keep_home += [lamp_oil]\n}\nwith 30% {\n  start_with = { items = [boots] }\n}\nplace one_of(rope, boots) at [cave_chest, tower_chest] 50%\nplace potion x 2 at cave_places\n";
+const SURPRISES: &str = "goal = one_of(find_the_crown, light_every_lamp)\ntraps = chance(none 50%, a_few 30%, lots 20%)\nhint_count = between(3, 8, low)\nmusic = any\nextra_tools = some_of(1 to 2, rope, boots, lamp_oil)\nshops = any\nbombs = any\nshuffle_mine = any\n\nwhen goal = light_every_lamp {\n  hint_count = 10\n  keep_home += [lamp_oil]\n}\nwith 30% {\n  start_with = { items = [boots] }\n}\nplace one_of(rope, boots) at [cave_chest, tower_chest] 50%\nplace potion x 2 at cave_checks\n";
 
 #[test]
 fn the_same_file_and_seed_roll_the_same() {
@@ -43,7 +43,7 @@ fn a_roll_prints_pinned_resolved_settings() {
     assert_eq!(text.strip_suffix('\n'), Some(GOLDEN_ROLL), "{text}");
 }
 
-const GOLDEN_ROLL: &str = r#"{"connect":[],"drawn":{"bombs":54,"extra_tools":["rope"],"goal":"find_the_crown","hint_count":4,"shops":["bakery"],"shuffle_mine":true,"traps":"a_few"},"format":"rolled/1","hash":"0432c9c2cd8b7613f4eaa57110e57fadd879d143feeb0925ef96a29ad9c9c91c","looks":{"options":{"greeting":"","lamp_color":"amber"},"rules":[],"surprise":{"music":{"any":{}}}},"options":{"bombs":54,"door_shuffle":"off","extra_tools":["rope"],"goal":"find_the_crown","hint_count":4,"important_at":[],"item_pool":"standard","keep_home":[],"keep_moving":"gentle","key_shuffle":"original","lights":"on","logic_level":"normal","must_reach":"everything","no_important_at":[],"reveal_items":[],"reveal_places":[],"send_away":[],"shared_deaths":false,"shared_items":[],"shops":["bakery"],"shuffle_mine":true,"start_with":{"from_shuffle":[],"items":[]},"title":"hero","trap_mix":{"ice":50,"slow":50},"traps":"a_few"},"pin":[],"place":[{"applies":false,"at":["cave_chest","tower_chest"],"chance":50,"copy":false,"if_possible":false,"items":{"one_of":["boots","rope"]},"places":["cave_chest","tower_chest"],"take":[]},{"applies":true,"at":["cave_chest","mine_cart"],"chance":100,"copy":false,"if_possible":false,"items":[["potion",2]],"places":["cave_places"],"take":[["potion",2]]}],"rules":[{"add":{"keep_home":["lamp_oil"]},"applied":false,"chance":100,"remove":{},"set":{"hint_count":10},"when":[["goal","light_every_lamp"]]},{"add":{},"applied":false,"chance":30,"remove":{},"set":{"start_with":{"from_shuffle":[],"items":[["boots",1]]}},"when":[]}],"seat":1,"seed":7,"version":"0.1.3","world":"lanternfall"}"#;
+const GOLDEN_ROLL: &str = r#"{"connect":[],"drawn":{"bombs":54,"extra_tools":["rope"],"goal":"find_the_crown","hint_count":4,"shops":["bakery"],"shuffle_mine":true,"traps":"a_few"},"format":"rolled/1","hash":"cbe84b3deee1ed636ec51fcccf6c0f318a18fa83f15f9476ff15e1ca49013ef4","looks":{"options":{"greeting":"","lamp_color":"amber"},"rules":[],"surprise":{"music":{"any":{}}}},"options":{"bombs":54,"door_shuffle":"off","extra_tools":["rope"],"goal":"find_the_crown","hint_count":4,"important_at":[],"item_pool":"standard","keep_home":[],"keep_moving":"gentle","key_shuffle":"original","lights":"on","logic_level":"normal","must_reach":"everything","no_important_at":[],"reveal_checks":[],"reveal_items":[],"send_away":[],"shared_deaths":false,"shared_items":[],"shops":["bakery"],"shuffle_mine":true,"start_with":{"from_shuffle":[],"items":[]},"title":"hero","trap_mix":{"ice":50,"slow":50},"traps":"a_few"},"pin":[],"place":[{"applies":false,"at":["cave_chest","tower_chest"],"chance":50,"checks":["cave_chest","tower_chest"],"copy":false,"if_possible":false,"items":{"one_of":["boots","rope"]},"take":[]},{"applies":true,"at":["cave_chest","mine_cart"],"chance":100,"checks":["cave_checks"],"copy":false,"if_possible":false,"items":[["potion",2]],"take":[["potion",2]]}],"rules":[{"add":{"keep_home":["lamp_oil"]},"applied":false,"chance":100,"remove":{},"set":{"hint_count":10},"when":[["goal","light_every_lamp"]]},{"add":{},"applied":false,"chance":30,"remove":{},"set":{"start_with":{"from_shuffle":[],"items":[["boots",1]]}},"when":[]}],"seat":1,"seed":7,"version":"0.1.3","world":"lanternfall"}"#;
 
 #[test]
 fn every_surprise_is_drawn_and_stays_in_bounds() {
@@ -133,7 +133,7 @@ fn placements_draw_their_chance_and_items_and_expand_their_places() {
     assert!(rs.iter().any(|r| r.place[0].applies) && rs.iter().any(|r| !r.place[0].applies));
     for r in &rs {
         let p = &r.place[0];
-        assert_eq!(p.places, ["cave_chest", "tower_chest"]);
+        assert_eq!(p.checks, ["cave_chest", "tower_chest"]);
         if p.applies {
             assert!(
                 p.items == [("rope".into(), Some(1))] || p.items == [("boots".into(), Some(1))]
@@ -142,13 +142,13 @@ fn placements_draw_their_chance_and_items_and_expand_their_places() {
         let q = &r.place[1];
         assert!(q.applies && q.strict());
         assert_eq!(q.items, [("potion".into(), Some(2))]);
-        assert_eq!(q.places, ["cave_chest", "mine_cart"]);
+        assert_eq!(q.checks, ["cave_chest", "mine_cart"]);
     }
-    let r = rolled("place [tools x all] at every_place if_possible\n", 1);
+    let r = rolled("place [tools x all] at every_check if_possible\n", 1);
     let items: Vec<&str> = r.place[0].items.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(items, ["boots", "pickaxe", "rope"]);
     assert!(r.place[0].items.iter().all(|(_, n)| n.is_none()) && !r.place[0].strict());
-    assert_eq!(r.place[0].places.len(), lanternfall().places.len());
+    assert_eq!(r.place[0].checks.len(), lanternfall().checks.len());
 }
 
 #[test]

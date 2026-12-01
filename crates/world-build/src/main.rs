@@ -13,8 +13,8 @@
 //!   [--settings FILE.randoset [--player N]] [-o out/] [--format text|json]`: build in memory
 //!   with the checks of `build`, fill a room of N copies with the engine's fill and write
 //!   `<world>-<seed>.seed` and a spoiler log into `out/`. `--settings` takes the options from a
-//!   settings file instead, rolled from the seed per player (player K is the lobby's seat K;
-//!   `--player` names the player of a room of one), and writes what was drawn into the spoiler
+//!   settings file instead, rolled from the seed per player
+//!   (`--player` names the player of a room of one), and writes what was drawn into the spoiler
 //!   and the seed.
 //! - `rando test [dir] [--seeds K] [--seed N] [...]`: the same, but fills K seeds (default
 //!   50) from N, writes nothing and reports how it went.
@@ -443,7 +443,7 @@ struct Gen {
     seeds: Option<u64>,
     /// `--settings FILE`: a settings file in place of `--option` and `--options`.
     settings: Option<PathBuf>,
-    /// `--player N`: the player (the lobby's seat) of a room of one, for `--settings`.
+    /// `--player N`: the player of a room of one, for `--settings`.
     player: Option<u32>,
 }
 
@@ -527,7 +527,7 @@ fn generate(
     }
     if g.player.is_some() && (g.settings.is_none() || g.players.is_some_and(|n| n > 1)) {
         eprintln!(
-            "error: --player names the player of a room of one, with --settings; in a bigger room player K is the lobby's seat K"
+            "error: --player names the player of a room of one, with --settings; a bigger room rolls every player"
         );
         return ExitCode::from(2);
     }

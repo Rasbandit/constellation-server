@@ -72,7 +72,7 @@ pub(crate) fn of(
         .collect();
     // Every list holds objects, so an entry can gain keys within `schema/1`.
     let named = |n: &Value| json!({"name": n});
-    let places: Vec<Value> =
+    let checks: Vec<Value> =
         manifest["locations"].as_array().into_iter().flatten().map(|x| named(&x["key"])).collect();
     let regions = manifest["regions"].as_array().into_iter().flatten();
     let doors: BTreeSet<&str> = regions
@@ -85,7 +85,7 @@ pub(crate) fn of(
         "version": meta.version,
         "options": options,
         "items": items,
-        "places": places,
+        "checks": checks,
         "strings": strings,
         "doors": doors.into_iter().map(|d| named(&json!(d))).collect::<Vec<_>>(),
     }))

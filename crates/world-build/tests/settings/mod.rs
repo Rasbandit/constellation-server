@@ -193,7 +193,7 @@ fn settings_roll_prints_the_rolled_file_the_same_every_time() {
 }
 
 const GOLDEN_ROLL: &str = concat!(
-    r#"{"connect":[],"drawn":{"difficulty":"standard","relics_needed":3,"sunken_vault":false},"format":"rolled/1","hash":"4490661a4d0003a16ac42493315c292ec3a73d8c765636dbd359b84a7295b230","looks":{"options":{},"rules":[],"surprise":{}},"options":{"difficulty":"standard","important_at":[],"keep_home":[],"keep_moving":"gentle","must_reach":"everything","no_important_at":[],"relics_needed":3,"reveal_items":[],"reveal_places":[],"send_away":[],"shared_items":[],"start_lantern":false,"start_with":{"from_shuffle":[],"items":[["bombs",1]]},"sunken_vault":false},"pin":[],"place":[{"applies":true,"at":["well_bucket"],"chance":100,"copy":false,"if_possible":false,"items":[["lantern",1]],"places":["well_bucket"],"take":[["lantern",1]]}],"player":"Mira","rules":[{"add":{},"applied":false,"chance":100,"remove":{},"set":{"start_lantern":true},"when":[["difficulty","expert"]]}],"seat":1,"seed":7,"version":"1.0.0","world":"cinderfall"}"#,
+    r#"{"connect":[],"drawn":{"difficulty":"standard","relics_needed":3,"sunken_vault":false},"format":"rolled/1","hash":"f9b9ccd9dff8367741c8c2c823e17c246c6172e8a4a03af8b6a3ae718e40f34a","looks":{"options":{},"rules":[],"surprise":{}},"options":{"difficulty":"standard","important_at":[],"keep_home":[],"keep_moving":"gentle","must_reach":"everything","no_important_at":[],"relics_needed":3,"reveal_checks":[],"reveal_items":[],"send_away":[],"shared_items":[],"start_lantern":false,"start_with":{"from_shuffle":[],"items":[["bombs",1]]},"sunken_vault":false},"pin":[],"place":[{"applies":true,"at":["well_bucket"],"chance":100,"checks":["well_bucket"],"copy":false,"if_possible":false,"items":[["lantern",1]],"take":[["lantern",1]]}],"player":"Mira","rules":[{"add":{},"applied":false,"chance":100,"remove":{},"set":{"start_lantern":true},"when":[["difficulty","expert"]]}],"seat":1,"seed":7,"version":"1.0.0","world":"cinderfall"}"#,
     "\n"
 );
 
@@ -393,7 +393,7 @@ fn a_room_of_seats_shows_options_per_seat() {
         assert!(s["settings"][p]["options"]["difficulty"].is_string(), "{p}");
     }
     let text = world_build::generate::spoiler_text(s);
-    assert!(text.contains("P2 (seat 2)") && text.contains("    difficulty: "), "{text}");
+    assert!(text.contains("P2 (player 2)") && text.contains("    difficulty: "), "{text}");
 }
 
 /// `if_possible` is all or nothing: a line that cannot be kept in full places none of its
@@ -510,7 +510,7 @@ fn what_the_engine_does_not_read_yet_is_refused_by_name() {
             "connect chapel_door to inn_door\n",
             "`connect` (the engine has no fixed exit links) is not supported yet",
         ),
-        ("place lantern at early_places\n", "`early_places` and `later_places`"),
+        ("place lantern at early_checks\n", "`early_checks` and `later_checks`"),
     ];
     for (body, want) in cases {
         let r = generate_with(&t, &format!("settings for cinderfall\n{body}"), "out", &[]);

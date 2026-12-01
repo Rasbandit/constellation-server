@@ -658,7 +658,7 @@ mod tests {
         assert_eq!(s.hash, GOLDEN_HASH, "{}", s.canonical);
     }
 
-    const GOLDEN_HASH: &str = "38b130063b07fff59a4961820b97ff3031b3002745adf6063063f3e57c010faf";
+    const GOLDEN_HASH: &str = "43abc6308b28f8cbc58102c66a3027b125952752392db4d495e1f2641509ff87";
 
     #[test]
     fn later_layers_win() {
@@ -866,11 +866,11 @@ mod tests {
     fn x_all_after_from_shuffle_is_allowed() {
         let k = |body: &str| keys(&alloc::format!("settings for lanternfall\n{body}"));
         assert_eq!(
-            k("start_with = { from_shuffle = [arrow x 2] }\nplace arrow x all at every_place\n"),
+            k("start_with = { from_shuffle = [arrow x 2] }\nplace arrow x all at every_check\n"),
             Vec::<String>::new()
         );
         assert_eq!(
-            k("place arrow x all at every_place\nplace arrow at p1\n"),
+            k("place arrow x all at every_check\nplace arrow at p1\n"),
             ["settings.placement"]
         );
     }
@@ -911,7 +911,7 @@ mod tests {
             ["settings.placement"]
         );
         assert_eq!(
-            k("place potion x all at every_place\nplace potion at p1\n"),
+            k("place potion x all at every_check\nplace potion at p1\n"),
             ["settings.placement"]
         );
         assert_eq!(
@@ -926,7 +926,7 @@ mod tests {
             "settings for lanternfall\nplace pickaxe at mine_cart\nconnect cave_mouth to mill_door one_way\npin stone_golem at mill_arena in bosses\n",
             &presets(),
         );
-        assert_eq!(s.json["place"][0]["places"], json!(["mine_cart"]));
+        assert_eq!(s.json["place"][0]["checks"], json!(["mine_cart"]));
         assert_eq!(s.json["connect"][0]["dir"], json!("one_way"));
         assert_eq!(s.json["pin"][0]["slot"], json!("mill_arena"));
         let _ = vec![0];

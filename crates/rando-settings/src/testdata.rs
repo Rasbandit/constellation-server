@@ -33,13 +33,13 @@ pub const LANTERNFALL: &str = r#"{
     {"name": "lantern", "copies": 1}, {"name": "pickaxe", "copies": 1}, {"name": "potion", "copies": 3},
     {"name": "rope", "copies": 1}
   ],
-  "places": [
+  "checks": [
     {"name": "cave_chest"}, {"name": "mine_cart"}, {"name": "p1"}, {"name": "p2"}, {"name": "p3"},
     {"name": "p4"}, {"name": "starter_chest"}, {"name": "tower_chest"}, {"name": "vault_altar"},
     {"name": "well_bucket"}
   ],
   "item_groups": [{"name": "tools", "members": ["boots", "pickaxe", "rope"]}],
-  "place_groups": [{"name": "cave_places", "members": ["cave_chest", "mine_cart"]}],
+  "check_groups": [{"name": "cave_checks", "members": ["cave_chest", "mine_cart"]}],
   "doors": [{"name": "cave_mouth"}, {"name": "mill_door"}, {"name": "well_door"}],
   "shuffles": [{"name": "bosses", "things": ["ash_wyrm", "stone_golem"], "slots": ["mill_arena", "tower_arena"]}],
   "offers": ["shared_deaths"],

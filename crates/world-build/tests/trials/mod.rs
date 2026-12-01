@@ -126,7 +126,7 @@ const SETTINGS_SEEDS: u64 = 3;
 
 /// `file` passes `rando validate` against the world at `world`, as the editor runs it, and a
 /// player file (not a preset) also makes seeds 1 to [`SETTINGS_SEEDS`] with `generate`, which
-/// refuses some forms `validate` takes (`early_places`, `connect`, `pin`). The error says which.
+/// refuses some forms `validate` takes (`early_checks`, `connect`, `pin`). The error says which.
 fn settings_ok(world: &Path, file: &Path, player: bool) -> Result<(), String> {
     let (w, f) = (world.to_str().unwrap(), file.to_str().unwrap());
     let o = rando(&["validate", f, "--world", w]);
@@ -166,10 +166,10 @@ fn a_settings_file_that_generate_refuses_fails_the_fixture_check() {
     let t = Temp::new("settings-early");
     let f = t.write(
         "early.randoset",
-        "settings for bramble_isles\n\nplace glide_cape at early_places\n",
+        "settings for bramble_isles\n\nplace glide_cape at early_checks\n",
     );
     let e = settings_ok(&root("bramble_isles"), Path::new(&f), true).unwrap_err();
-    assert!(e.starts_with("generate --seed 1") && e.contains("early_places"), "{e}");
+    assert!(e.starts_with("generate --seed 1") && e.contains("early_checks"), "{e}");
 }
 
 #[test]
@@ -321,7 +321,7 @@ fn the_adventure_trial_world_settings_schema_matches_the_golden_file() {
     let want = std::fs::read_to_string(&golden).unwrap_or_default();
     assert_eq!(b.settings_schema().unwrap(), want, "{}", golden.display());
     assert!(want.contains("{\"name\":\"hut_door\"}"), "the shuffled doors are listed");
-    assert!(want.contains("{\"name\":\"anvil\"}"), "places are objects");
+    assert!(want.contains("{\"name\":\"anvil\"}"), "checks are objects");
     // A fill-only item is marked filler, with no count: the fill decides how many.
     assert!(want.contains("{\"filler\":true,\"name\":\"coin\"}"), "coin is filler");
 }
