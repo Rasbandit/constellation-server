@@ -5,6 +5,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serde_json::{Value, json};
+use world_build::front::{Dir, Mem, Options};
+use world_build::plan::{Match, world, world_text};
+use world_build::{Built, build};
+
 use super::support::{Temp, rando, text};
 
 const TOML: &str = "[world]\nname = \"t\"\nversion = \"1.0.0\"\n";
@@ -102,11 +107,24 @@ fn plan_reports_added_removed_renamed_and_newly_unreachable_against_a_folder() {
     assert!(v["spheres"]["before"].is_u64() && v["spheres"]["after"].is_u64(), "{v}");
     // Against itself, nothing changed.
     let r = rando(&["plan", &base, "--base", &base]);
-    assert!(text(&r.stdout).contains("no item or check added, removed or renamed\n"));
-    // A plan needs a base, and a base that is neither a folder nor a revision is refused.
+    assert!(text(&r.stdout).ends_with("\nno differences\n"), "{}", text(&r.stdout));
+    assert_eq!(text(&r.stdout).lines().count(), 2, "{}", text(&r.stdout));
+    // A plan needs a base, and a base that is neither a folder nor a revision is refused with
+    // one clean error.
     assert_eq!(rando(&["plan", &base]).status.code(), Some(2));
     let r = rando(&["plan", &base, "--base", &t.s("missing")]);
-    assert_eq!(r.status.code(), Some(2), "{}", text(&r.stderr));
+    let err = text(&r.stderr);
+    assert_eq!(r.status.code(), Some(2), "{err}");
+    assert!(err.contains("error: --base ") && !err.contains("tar:"), "{err}");
+    // A base folder without a lock is said, and matched by name.
+    std::fs::remove_file(t.0.join("base/rando.lock")).unwrap();
+    let r = rando(&["plan", &t.s("now"), "--base", &base]);
+    assert!(
+        text(&r.stdout)
+            .contains("the base has no rando.lock, so items and checks are matched by name"),
+        "{}",
+        text(&r.stdout)
+    );
 }
 
 #[test]
@@ -156,4 +174,113 @@ fn plan_on_a_settings_file_counts_active_checks_and_the_pool() {
     let r = rando(&["plan", f.to_str().unwrap(), "--json", "--player", "2"]);
     let v: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
     assert_eq!((v["checks"].as_u64(), v["player"].as_u64()), (Some(17), Some(2)));
+}
+
+/// Builds a world from `world.rando` text, with `lock` as its `rando.lock` when given.
+fn built(world: &str, lock: Option<&str>) -> Built {
+    let mut files = vec![("world.rando".to_owned(), world.to_owned())];
+    if let Some(l) = lock {
+        files.push(("rando.lock".to_owned(), l.to_owned()));
+    }
+    build(&Mem(files.into_iter().collect()), &Options::default()).unwrap()
+}
+
+/// `now` planned against `base`, both with the base's lock (as a lock committed with the base
+/// and kept), and the text of it.
+fn planned(base: &str, now: &str) -> (Value, String) {
+    let b = built(base, None);
+    let lock = b.ledger.clone().unwrap();
+    let b = built(base, Some(&lock));
+    let v = world(&b, &built(now, Some(&lock)), Match::Id);
+    let t = world_text(&v, "base");
+    (v, t)
+}
+
+/// A start region with four checks (one behind two keys where there is one) and a side room.
+const WORLD: &str = "world t\nstart a\nitem k progression\nitem lamp progression\nitem junk filler\npool fill { junk 1 }\nregion a {\n  check c1\n  check c2: has(k)\n  check c3: has(lamp)\n  check gone: count(k) >= 2\n  exit b\n}\nregion b {\n  check d1\n}\ngoal has(k)\n";
+
+#[test]
+fn a_renamed_check_that_was_unreachable_is_not_newly_unreachable() {
+    let now = WORLD.replace("check gone: count(k) >= 2", "check gone2: count(k) >= 2 was gone");
+    let (v, t) = planned(WORLD, &now);
+    assert_eq!(
+        v["renamed"],
+        json!([{"kind": "check", "id": v["renamed"][0]["id"], "from": "gone", "to": "gone2"}]),
+        "{t}"
+    );
+    assert_eq!(v["reach"], json!({"newly_unreachable": [], "newly_reachable": []}), "{t}");
+}
+
+#[test]
+fn a_renamed_check_that_becomes_reachable_is_newly_reachable_by_its_new_name() {
+    let now = WORLD.replace("check gone: count(k) >= 2", "check gone2 was gone");
+    let (v, t) = planned(WORLD, &now);
+    assert_eq!(v["reach"]["newly_reachable"], json!(["gone2"]), "{t}");
+    assert!(
+        t.contains("~ check gone renamed gone2 (id ") && t.contains("  newly reachable: gone2\n"),
+        "{t}"
+    );
+}
+
+#[test]
+fn two_checks_made_unreachable_are_both_listed() {
+    let now = WORLD
+        .replace("check c1\n", "check c1: count(lamp) >= 2\n")
+        .replace("check d1", "check d1: count(lamp) >= 3");
+    let (v, t) = planned(WORLD, &now);
+    assert_eq!(v["reach"]["newly_unreachable"], json!(["c1", "d1"]), "{t}");
+}
+
+#[test]
+fn without_a_lock_one_inserted_check_is_one_addition_not_a_chain_of_renames() {
+    let now = WORLD.replace("  check c1\n", "  check c0\n  check c1\n");
+    let v = world(&built(WORLD, None), &built(&now, None), Match::of(false, false));
+    let t = world_text(&v, "base");
+    assert_eq!(v["added"].as_array().unwrap().len(), 1, "{t}");
+    assert_eq!(v["added"][0]["key"], "c0");
+    assert_eq!((v["removed"].clone(), v["renamed"].clone()), (json!([]), json!([])), "{t}");
+    assert!(
+        t.contains("neither side has rando.lock, so items and checks are matched by name"),
+        "{t}"
+    );
+    assert_eq!(v["match"], json!({"by": "name", "no_lock": {"base": true, "now": true}}));
+}
+
+#[test]
+fn a_removed_region_removes_its_checks() {
+    let now = WORLD.replace("  exit b\n", "").replace("region b {\n  check d1\n}\n", "");
+    let (v, t) = planned(WORLD, &now);
+    assert_eq!(
+        v["removed"],
+        json!([{"kind": "check", "id": v["removed"][0]["id"], "key": "d1"}]),
+        "{t}"
+    );
+    assert!(t.contains("- check d1 (id "), "{t}");
+}
+
+#[test]
+fn a_world_that_no_longer_fills_says_no_fill_and_why() {
+    let now = WORLD.replace("goal has(k)", "goal count(k) >= 2");
+    let (v, t) = planned(WORLD, &now);
+    assert!(v["spheres"]["before"].is_u64(), "{v}");
+    assert!(v["spheres"]["after"]["error"].is_string(), "{v}");
+    assert!(t.contains(" -> no fill\n  after: "), "{t}");
+}
+
+#[test]
+fn a_shuffle_that_reads_its_draw_leaves_reach_not_computed() {
+    let w = build(&Dir(tidewell()), &Options::default()).unwrap();
+    let v = world(&w, &w, Match::Id);
+    let t = world_text(&v, "base");
+    assert!(
+        v["reach"]["error"].as_str().is_some_and(|e| e.starts_with("base: shuffle \"wardens\"")),
+        "{v}"
+    );
+    assert!(t.contains("  not computed: base: shuffle \"wardens\""), "{t}");
+}
+
+#[test]
+fn no_change_is_one_line() {
+    let (_, t) = planned(WORLD, WORLD);
+    assert_eq!(t, "plan for t against base\nno differences\n");
 }

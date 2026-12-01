@@ -670,6 +670,10 @@ fn plan(
             return ExitCode::from(2);
         }
     };
+    // A build with no lock numbers ids afresh, so ids are compared only when both have one.
+    let has_lock =
+        |d: &Path| world_build::front::Files::read(&Dir(d.to_path_buf()), LEDGER).is_some();
+    let m = world_build::plan::Match::of(has_lock(&base_dir), has_lock(dir));
     let before = match build(&Dir(base_dir), opts) {
         Ok(b) => b,
         Err(list) => {
@@ -678,7 +682,7 @@ fn plan(
             return ExitCode::FAILURE;
         }
     };
-    let v = world_build::plan::world(&before, built);
+    let v = world_build::plan::world(&before, built, m);
     if json {
         match world_build::canon::to_string(&v) {
             Ok(t) => print!("{t}"),
@@ -704,43 +708,61 @@ impl Drop for TempDir {
     }
 }
 
-/// The world folder `dir` as git revision `rev` has it (`git archive REV` run in `dir`, unpacked by
-/// `tar` into a temp folder).
+/// A new folder of the system's temp folder, only the user's, made fresh (never one that was
+/// there before, which someone else could own).
+#[cfg(feature = "engine")]
+fn fresh_temp() -> Result<TempDir, String> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    let mut last = String::new();
+    for n in 0..16u32 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let p = std::env::temp_dir().join(format!("rando-plan-{}-{nanos}-{n}", std::process::id()));
+        match b.create(&p) {
+            Ok(()) => return Ok(TempDir(p)),
+            Err(e) => last = format!("{}: {e}", p.display()),
+        }
+    }
+    Err(last)
+}
+
+/// The world folder `dir` as git revision `rev` has it: `git archive REV` run in `dir` (run in
+/// a subfolder, git writes that folder's files only, by paths under it), unpacked by `tar`
+/// into a fresh temp folder.
 #[cfg(feature = "engine")]
 fn git_tree(dir: &Path, rev: &str) -> Result<TempDir, String> {
+    use std::io::Write;
     use std::process::{Command, Stdio};
     // A revision starting with `-` would be read as a flag by git.
     if rev.starts_with('-') {
         return Err("not a folder or a git revision".into());
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let t =
-        TempDir(std::env::temp_dir().join(format!("rando-plan-{}-{nanos}", std::process::id())));
-    std::fs::create_dir_all(&t.0).map_err(|e| format!("{}: {e}", t.0.display()))?;
-    let mut git = Command::new("git")
+    let out = Command::new("git")
         .arg("-C")
         .arg(dir)
-        // Run in a subfolder, `git archive` writes that folder's files only, by paths under it.
         .args(["archive", "--format=tar", rev, "--"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .output()
         .map_err(|e| format!("git: {e}"))?;
-    let tar = Command::new("tar")
-        .arg("-x")
-        .arg("-C")
-        .arg(&t.0)
-        .stdin(git.stdout.take().ok_or("git gave no output")?)
-        .status()
-        .map_err(|e| format!("tar: {e}"))?;
-    let out = git.wait_with_output().map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
         return Err(format!("not a folder, and git cannot read it: {}", why.trim()));
     }
-    if !tar.success() {
+    let t = fresh_temp()?;
+    let mut tar = Command::new("tar")
+        .arg("-x")
+        .arg("-C")
+        .arg(&t.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("tar: {e}"))?;
+    let fed = tar.stdin.take().ok_or("tar took no input")?.write_all(&out.stdout);
+    let done = tar.wait().map_err(|e| format!("tar: {e}"))?;
+    if fed.is_err() || !done.success() {
         return Err("tar could not unpack the git tree".into());
     }
     Ok(t)

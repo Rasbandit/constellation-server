@@ -17,28 +17,65 @@ use crate::generate::Generator;
 /// The seed and room `plan` fills to measure sphere depth.
 const SEED: u64 = 1;
 
+/// How the two sides' items and checks are matched: by permanent id when both have a
+/// `rando.lock`, else by key. Without a lock a build numbers ids in declaration order, so ids
+/// of two builds say nothing about each other and would show false renames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Match {
+    /// Both sides had a `rando.lock`.
+    Id,
+    /// At least one side had none: renames show as a removal and an addition.
+    Name {
+        /// The base had no lock.
+        base: bool,
+        /// The world planned had no lock.
+        now: bool,
+    },
+}
+
+impl Match {
+    /// From whether each side had a `rando.lock`.
+    #[must_use]
+    pub fn of(base_lock: bool, now_lock: bool) -> Self {
+        if base_lock && now_lock {
+            Self::Id
+        } else {
+            Self::Name { base: !base_lock, now: !now_lock }
+        }
+    }
+}
+
+/// An item or check as `plan` matches it: its kind and its id (as text) or its key.
+type Ident = (&'static str, String);
+
 /// What `plan` reads off one build.
 struct Side {
-    /// Kind (`item`, `check`) and id to key.
-    ids: BTreeMap<(&'static str, i64), String>,
-    /// Checks unreached with every item held, or why it could not say.
-    unreached: Result<BTreeSet<String>, String>,
+    /// Each item and check: its identity to its key and id.
+    rows: BTreeMap<Ident, (String, i64)>,
+    /// Checks unreached with every item held, by identity, or why it could not say.
+    unreached: Result<BTreeSet<Ident>, String>,
     /// The deepest sphere of seed 1, or why the seed did not fill.
     depth: Result<u64, String>,
 }
 
-fn side(b: &Built) -> Side {
-    let mut ids = BTreeMap::new();
+fn side(b: &Built, by_id: bool) -> Side {
+    let mut rows = BTreeMap::new();
+    let mut check_ident = HashMap::new();
     for (kind, list) in [("item", "items"), ("check", "locations")] {
         for row in b.manifest[list].as_array().into_iter().flatten() {
             if let (Some(id), Some(key)) = (row["id"].as_i64(), row["key"].as_str()) {
-                ids.insert((kind, id), key.to_owned());
+                let ident = (kind, if by_id { id.to_string() } else { key.to_owned() });
+                if kind == "check" {
+                    check_ident.insert(key.to_owned(), ident.clone());
+                }
+                rows.insert(ident, (key.to_owned(), id));
             }
         }
     }
     let unreached = b.default_instance().and_then(|inst| {
         let w = data_fill::World::load(&b.manifest)?;
-        Ok(Unreached::unshuffled(&w, &inst)?.checks.into_iter().collect())
+        let list = Unreached::unshuffled(&w, &inst)?.checks;
+        Ok(list.iter().filter_map(|k| check_ident.get(k).cloned()).collect())
     });
     let depth = Generator::new(b).and_then(|g| g.run(&HashMap::new(), 1, SEED)).map(|s| {
         s.spoiler["placements"]
@@ -49,37 +86,47 @@ fn side(b: &Built) -> Side {
             .max()
             .unwrap_or(0)
     });
-    Side { ids, unreached, depth }
+    Side { rows, unreached, depth }
 }
 
-/// A world change: `base` against `now`, as JSON (`--json` prints it; [`world_text`] reads it).
+/// A world change: `base` against `now`, matched as `m` says, as JSON (`--json` prints it;
+/// [`world_text`] reads it).
 #[must_use]
-pub fn world(base: &Built, now: &Built) -> Value {
-    let (a, b) = (side(base), side(now));
-    let row = |(kind, id): &(&str, i64), key: &str| json!({"kind": kind, "id": id, "key": key});
+pub fn world(base: &Built, now: &Built, m: Match) -> Value {
+    let by_id = m == Match::Id;
+    let (a, b) = (side(base, by_id), side(now, by_id));
+    let row = |kind: &str, (key, id): &(String, i64)| json!({"kind": kind, "id": id, "key": key});
     let mut added = Vec::new();
     let mut removed = Vec::new();
     let mut renamed = Vec::new();
-    for (k, key) in &b.ids {
-        match a.ids.get(k) {
-            None => added.push(row(k, key)),
-            Some(old) if old != key => {
-                renamed.push(json!({"kind": k.0, "id": k.1, "from": old, "to": key}));
+    for (k, now_row) in &b.rows {
+        match a.rows.get(k) {
+            None => added.push(row(k.0, now_row)),
+            Some(old) if old.0 != now_row.0 => {
+                renamed.push(json!({"kind": k.0, "id": now_row.1, "from": old.0, "to": now_row.0}))
             }
             Some(_) => {}
         }
     }
-    for (k, key) in &a.ids {
-        if !b.ids.contains_key(k) {
-            removed.push(row(k, key));
+    for (k, old) in &a.rows {
+        if !b.rows.contains_key(k) {
+            removed.push(row(k.0, old));
         }
     }
     let reach = match (&a.unreached, &b.unreached) {
-        (Ok(x), Ok(y)) => json!({
-            "newly_unreachable": y.difference(x).collect::<Vec<_>>(),
-            // A check removed is not newly reachable: it is gone.
-            "newly_reachable": x.difference(y).filter(|c| b.ids.iter().any(|((k, _), v)| *k == "check" && v == *c)).collect::<Vec<_>>(),
-        }),
+        // A check is named by its key in the world planned; one only in the base is gone.
+        (Ok(x), Ok(y)) => {
+            let keys = |set: Vec<&Ident>| -> Vec<&str> {
+                let mut v: Vec<&str> =
+                    set.into_iter().filter_map(|i| b.rows.get(i)).map(|r| r.0.as_str()).collect();
+                v.sort_unstable();
+                v
+            };
+            json!({
+                "newly_unreachable": keys(y.difference(x).collect()),
+                "newly_reachable": keys(x.difference(y).collect()),
+            })
+        }
         (Err(e), _) => json!({"error": format!("base: {e}")}),
         (_, Err(e)) => json!({"error": e}),
     };
@@ -87,8 +134,13 @@ pub fn world(base: &Built, now: &Built) -> Value {
         Ok(n) => json!(n),
         Err(e) => json!({"error": e}),
     };
+    let matched = match m {
+        Match::Id => json!({"by": "id"}),
+        Match::Name { base, now } => json!({"by": "name", "no_lock": {"base": base, "now": now}}),
+    };
     json!({
         "world": now.manifest["game"],
+        "match": matched,
         "added": added,
         "removed": removed,
         "renamed": renamed,
@@ -97,11 +149,36 @@ pub fn world(base: &Built, now: &Built) -> Value {
     })
 }
 
+/// Whether [`world`]'s JSON shows no change at all.
+fn unchanged(v: &Value) -> bool {
+    let empty = |x: &Value| x.as_array().is_some_and(Vec::is_empty);
+    ["added", "removed", "renamed"].iter().all(|k| empty(&v[*k]))
+        && empty(&v["reach"]["newly_unreachable"])
+        && empty(&v["reach"]["newly_reachable"])
+        && v["spheres"]["before"].is_u64()
+        && v["spheres"]["before"] == v["spheres"]["after"]
+}
+
 /// [`world`]'s JSON for people.
 #[must_use]
 pub fn world_text(v: &Value, base: &str) -> String {
     let s = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
     let mut out = format!("plan for {} against {base}\n", s(&v["world"]));
+    let nl = &v["match"]["no_lock"];
+    if !nl.is_null() {
+        let which = match (nl["base"] == true, nl["now"] == true) {
+            (true, true) => "neither side has",
+            (true, false) => "the base has no",
+            _ => "the world planned has no",
+        };
+        out.push_str(&format!(
+            "{which} rando.lock, so items and checks are matched by name: a rename shows as a removal and an addition\n"
+        ));
+    }
+    if unchanged(v) {
+        out.push_str("no differences\n");
+        return out;
+    }
     let rows = |sign: &str, list: &Value, out: &mut String| {
         for r in list.as_array().into_iter().flatten() {
             out.push_str(&format!("{sign} {} {} (id {})\n", s(&r["kind"]), s(&r["key"]), r["id"]));
@@ -112,12 +189,6 @@ pub fn world_text(v: &Value, base: &str) -> String {
     for r in v["renamed"].as_array().into_iter().flatten() {
         let (kind, from, to) = (s(&r["kind"]), s(&r["from"]), s(&r["to"]));
         out.push_str(&format!("~ {kind} {from} renamed {to} (id {})\n", r["id"]));
-    }
-    if v["added"].as_array().is_some_and(Vec::is_empty)
-        && v["removed"].as_array().is_some_and(Vec::is_empty)
-        && v["renamed"].as_array().is_some_and(Vec::is_empty)
-    {
-        out.push_str("no item or check added, removed or renamed\n");
     }
     out.push_str("reach at default options, every item held:\n");
     let r = &v["reach"];
