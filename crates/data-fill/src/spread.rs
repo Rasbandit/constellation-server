@@ -150,6 +150,18 @@ pub fn fill_room_spread(
     rng_seed: u64,
     level: Interdependence,
 ) -> Result<(RoomFilled, RoomSpheres), FillError> {
+    gate(seats, fill_unchecked(seats, rng_seed, level)?)
+}
+
+/// Steps 0 to 3 of [`fill_room_spread`]: the placements, before the gate.
+///
+/// # Errors
+/// As [`fill_room_spread`], less the gate's.
+pub(crate) fn fill_unchecked(
+    seats: &[Seat<'_>],
+    rng_seed: u64,
+    level: Interdependence,
+) -> Result<RoomFilled, FillError> {
     room::check(seats)?;
     let root = spec_rng::root(rng_seed);
     let percent = u64::from(level.percent());
@@ -193,16 +205,14 @@ pub fn fill_room_spread(
     for ((p, l), g) in slots.into_iter().zip(items) {
         placed[p][l as usize] = Some(g);
     }
-    // Step 4, the gate.
-    let alone = solos.iter().all(|s| s.filled.all_beatable());
-    let sp = verify(seats, &placed, alone)?;
     let mut filled = RoomFilled {
         placed,
         attempts: 0,
         solves: 0,
         rounds: 0,
         stats: crate::Stats::default(),
-        beatable: sp.beatable.clone(),
+        // Until the gate sweeps the room: whether each world finishes alone.
+        beatable: solos.iter().map(|s| s.filled.all_beatable()).collect(),
         reached: vec![0; seats.len()],
         swaps: 0,
         divided: 0,
@@ -218,6 +228,23 @@ pub fn fill_room_spread(
         filled.divided += f.divided;
         filled.repair_evals += f.repair_evals;
     }
+    Ok(filled)
+}
+
+/// Step 4, the one gate every filled room passes, whichever fill made it ([`verify`]):
+/// `filled` with what the room's sweep reports (each goal, the locations reached) and the
+/// room's spheres. `filled.beatable` says on the way in whether each world finishes by its
+/// fill's own reckoning; when all do, the room must too.
+///
+/// # Errors
+/// As [`verify`].
+pub(crate) fn gate(
+    seats: &[Seat<'_>],
+    mut filled: RoomFilled,
+) -> Result<(RoomFilled, RoomSpheres), FillError> {
+    let sp = verify(seats, &filled.placed, filled.all_beatable())?;
+    filled.beatable.clone_from(&sp.beatable);
+    filled.reached = vec![0; seats.len()];
     for &(p, _) in sp.spheres.iter().flatten() {
         filled.reached[usize::from(p)] += 1;
     }
@@ -285,18 +312,28 @@ pub(crate) fn verify(
                 s.w.loc_key(*l)
             ));
         }
+        // Where an item may lie: a location that exists this seed, or a locked one.
+        let mut exists = vec![false; row.len()];
+        s.plan.included.iter().chain(s.plan.locked.iter().map(|x| &x.0)).for_each(|l| {
+            if let Some(e) = exists.get_mut(*l as usize) {
+                *e = true;
+            }
+        });
         for (l, g) in row.iter().enumerate() {
             let (Some(g), Ok(l)) = (*g, u32::try_from(l)) else { continue };
+            if !exists[l as usize] {
+                return unsound(format!(
+                    "player {}'s item {:?} at player {}'s location {:?}, which does not exist \
+                     this seed",
+                    g.to + 1,
+                    seats[usize::from(g.to)].w.item_key(g.item),
+                    p + 1,
+                    s.w.loc_key(l)
+                ));
+            }
             let locked = s.plan.locked.binary_search_by_key(&l, |x| x.0).is_ok();
-            // Progression must pass the placement rules; a confined item of another class
-            // never leaves its owner's world (the exact fill places those anywhere in it).
-            let owner_plan = seats[usize::from(g.to)].plan;
-            let refused = if is_progression(seats, g) {
-                !permits(seats, g, to, l)
-            } else {
-                owner_plan.confined(g.item) && g.to != to
-            };
-            if !locked && refused {
+            // Every item, of every class, where the placement rules allow it.
+            if !locked && !permits(seats, g, to, l) {
                 return unsound(format!(
                     "player {}'s item {:?} at a location of player {} the placement rules refuse",
                     g.to + 1,
@@ -544,13 +581,17 @@ mod tests {
     /// progression only.
     #[test]
     fn the_final_check_fails_a_confined_filler_in_another_world() {
-        let c = mixed_with(&[Shape { checks: 120, ..Shape::default() }], 6, 18, |_, inst| {
-            inst.item_groups.insert("filler".to_owned(), "home".to_owned());
-            for l in (0..inst.locations.len()).filter(|l| l % 2 == 0) {
-                inst.location_groups.insert(format!("l{l}"), "home".to_owned());
-            }
-        })
-        .unwrap();
+        let shape = Shape { checks: 120, ..Shape::default() };
+        let (mut m, mut inst) = crate::synth::world(&shape, 6, 0);
+        crate::synth::gem(&mut m, &mut inst, 3, 4);
+        // Player 1 has one location that does not exist this seed, and one item fewer.
+        let mut short = inst.clone();
+        short.locations.pop();
+        let at = short.pool.iter().position(|k| k == "filler").unwrap();
+        short.pool.remove(at);
+        let mut insts = vec![&inst; 18];
+        insts[0] = &short;
+        let c = Compiled::shared(crate::World::load(&m).unwrap(), &insts).unwrap();
         let seats = c.seats();
         let (f, _) = fill_room_spread(&seats, 6, Interdependence::High).unwrap();
         let confined = |p: usize| {
@@ -573,5 +614,22 @@ mod tests {
         let mut x = f.placed.clone();
         (x[0][a], x[1][b]) = (x[1][b], x[0][a]);
         assert!(matches!(verify(&seats, &x, true), Err(FillError::Unsound(_))));
+        // In its own world but outside its group: swapped with an item outside the group.
+        let outside = (0..x[0].len())
+            .find(|&l| {
+                f.placed[0][l].is_some()
+                    && !seats[0].plan.allowed(f.placed[0][a].unwrap().item, l as u32)
+            })
+            .unwrap();
+        let mut y = f.placed.clone();
+        y[0].swap(a, outside);
+        assert!(matches!(verify(&seats, &y, true), Err(FillError::Unsound(_))));
+        // On a location that does not exist this seed (every location holds an item, so one
+        // moved to an absent one leaves its own empty): lost, though conservation holds.
+        let absent =
+            (0..x[0].len()).find(|&l| !seats[0].plan.included.contains(&(l as u32))).unwrap();
+        let mut z = f.placed.clone();
+        z[0][absent] = z[0][a].take();
+        assert!(matches!(verify(&seats, &z, true), Err(FillError::Unsound(_))));
     }
 }

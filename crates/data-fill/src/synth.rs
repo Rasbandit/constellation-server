@@ -340,6 +340,25 @@ pub fn world(shape: &Shape, seed: u64, player: u64) -> (Value, Instance) {
     (manifest, inst)
 }
 
+/// A `gem`: a useful item new to `manifest`, `copies` of it in place of fillers in the pool,
+/// confined to the group `home`, the locations `l` with `l % every == 0`: a confined item that
+/// is not progression.
+#[cfg(test)]
+pub(crate) fn gem(manifest: &mut Value, inst: &mut Instance, copies: usize, every: usize) {
+    let items = manifest["items"].as_array_mut().unwrap();
+    let id = items.iter().filter_map(|i| i["id"].as_u64()).max().unwrap_or(0) + 1;
+    items.push(json!({"key": "gem", "id": id}));
+    for _ in 0..copies {
+        let at = inst.pool.iter().position(|k| k == "filler").unwrap();
+        inst.pool[at] = "gem".to_owned();
+    }
+    inst.pool_class.insert("gem".to_owned(), "useful".to_owned());
+    inst.item_groups.insert("gem".to_owned(), "home".to_owned());
+    for l in (0..inst.locations.len()).filter(|l| l % every == 0) {
+        inst.location_groups.insert(format!("l{l}"), "home".to_owned());
+    }
+}
+
 /// Confine `p0` to the group `home`: the locations `l` with `l % every < most`.
 pub fn confine(inst: &mut Instance, every: usize, most: usize) {
     inst.item_groups.insert("p0".to_owned(), "home".to_owned());

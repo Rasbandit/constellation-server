@@ -938,7 +938,7 @@ impl Steps<'_, '_> {
             // The room was solved for the repair: nothing is carried past it.
             prev.clear();
         }
-        scatter(&free, &mut rest, &mut placed, rng);
+        scatter(seats, &free, &mut rest, &mut placed, rng)?;
         // The finished room, for the beatability check: collect the last placed item and the
         // rest, which only adds to the fixed point.
         let room = &mut self.room;
@@ -1316,13 +1316,19 @@ impl Steps<'_, '_> {
 }
 
 /// Everything else goes anywhere left, excluded locations included: `rest` shuffled onto the
-/// locations of `free` that hold nothing yet, shuffled.
+/// locations of `free` that hold nothing yet, shuffled. An item with a placement group takes
+/// the first of those locations in its owner's world and group, before the others: without
+/// one the fill is stuck. With no such item the draws are as they always were.
+///
+/// # Errors
+/// [`FillError::Stuck`] for a confined item with no free location of its group left.
 fn scatter(
+    seats: &[Seat<'_>],
     free: &[(u16, u32)],
     rest: &mut Vec<Given>,
     placed: &mut [Vec<Option<Given>>],
     rng: &mut SpecRng,
-) {
+) -> Result<(), FillError> {
     rng.shuffle(rest);
     let mut left: Vec<(u16, u32)> = free
         .iter()
@@ -1330,9 +1336,23 @@ fn scatter(
         .filter(|(p, l)| placed[usize::from(*p)][*l as usize].is_none())
         .collect();
     rng.shuffle(&mut left);
-    for ((p, l), g) in left.into_iter().zip(rest.drain(..)) {
+    let confined = |g: &Given| seats[usize::from(g.to)].plan.confined(g.item);
+    let (bound, free_items): (Vec<Given>, Vec<Given>) = rest.drain(..).partition(confined);
+    for g in bound {
+        let Some(at) = left.iter().position(|&(p, l)| confined_ok(seats, g, p, l)) else {
+            return Err(FillError::Stuck {
+                item: seats[usize::from(g.to)].w.item_key(g.item).to_owned(),
+                player: usize::from(g.to),
+                attempts: 1,
+            });
+        };
+        let (p, l) = left.remove(at);
         placed[usize::from(p)][l as usize] = Some(g);
     }
+    for ((p, l), g) in left.into_iter().zip(free_items) {
+        placed[usize::from(p)][l as usize] = Some(g);
+    }
+    Ok(())
 }
 
 /// The rounds items are placed in, each placed together: the last item of every player's own

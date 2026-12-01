@@ -270,17 +270,7 @@ fn fill_on(
         (room::Compiled::shared(on.0.clone(), &insts)?, Vec::new())
     };
     let seats = room.seats();
-    // The one routing of a room to its fill.
-    let (filled, spheres) = if seats.len() > rando_limits::FILL_EXACT_MAX_PLAYERS {
-        let level = crate::spread::Interdependence::for_room(seats.len());
-        crate::spread::fill_room_spread(&seats, rng_seed, level)?
-    } else {
-        room::fill_room_spheres(
-            &seats,
-            &mut SpecRng::from_u64(rng_seed),
-            rando_limits::FILL_MAX_ATTEMPTS,
-        )?
-    };
+    let (filled, spheres) = fill_routed(&seats, rng_seed)?;
     if let Some(p) = filled.beatable.iter().position(|b| !b) {
         return Err(GenerateError::Unbeatable { player: p });
     }
@@ -301,6 +291,35 @@ fn fill_on(
         slot.slot_data["shuffles"] = json!(table);
     }
     Ok((bundle, report))
+}
+
+/// The one routing of a room to its fill, and the one gate after it
+/// ([`crate::spread::gate`]): rooms of up to `rando_limits::FILL_EXACT_MAX_PLAYERS` players,
+/// and larger rooms with a world that cannot be filled alone, take the exact fill (round
+/// capped); other rooms the sphere-preserving fill. Every room, filled either way, passes the
+/// same gate.
+///
+/// # Errors
+/// As the fill that ran, or the gate.
+pub(crate) fn fill_routed(
+    seats: &[Seat<'_>],
+    rng_seed: u64,
+) -> Result<(room::RoomFilled, RoomSpheres), FillError> {
+    let exact = || {
+        room::fill_room(seats, &mut SpecRng::from_u64(rng_seed), rando_limits::FILL_MAX_ATTEMPTS)
+    };
+    let filled = if seats.len() > rando_limits::FILL_EXACT_MAX_PLAYERS {
+        let level = crate::spread::Interdependence::for_room(seats.len());
+        match crate::spread::fill_unchecked(seats, rng_seed, level) {
+            // A world stuck alone may still fill with the others' locations, as it did
+            // before the new fill: the exact fill, whatever it costs a room this size.
+            Err(FillError::Stuck { .. }) => exact()?,
+            other => other?,
+        }
+    } else {
+        exact()?
+    };
+    crate::spread::gate(seats, filled)
 }
 
 /// The room's early capacity ([`crate::capacity::early`]): players under 1, and the lowest
@@ -488,6 +507,82 @@ mod tests {
             };
             assert_eq!(got, want, "{n} players");
             assert_ne!(got, other, "{n} players: the fills cannot be told apart");
+        }
+    }
+
+    /// A room of 16 or fewer players passes the same gate as a larger one: a duplicated item
+    /// in the exact fill's placements fails it, and a filler confined to a placement group is
+    /// placed in its group (the exact fill used to scatter it anywhere, which the gate refuses).
+    #[test]
+    fn a_small_room_passes_the_gate_and_keeps_confined_filler_in_its_group() {
+        use crate::fill::FillError;
+        let (mut m, mut inst) =
+            crate::synth::uploaded(&Shape { checks: 120, ..Shape::default() }, 8, 0);
+        crate::synth::gem(&mut m, &mut inst, 3, 4);
+        let insts = vec![&inst; 6];
+        let c = Compiled::shared(World::load(&m).unwrap(), &insts).unwrap();
+        let seats = c.seats();
+        let (f, _) = super::fill_routed(&seats, 3).unwrap();
+        let mut confined = 0;
+        for (p, row) in f.placed.iter().enumerate() {
+            for (l, g) in row.iter().enumerate() {
+                if let Some(g) = g.filter(|g| seats[usize::from(g.to)].plan.confined(g.item)) {
+                    assert!(
+                        crate::room::permits(&seats, g, p as u16, l as u32),
+                        "{g:?} at {p}/{l}"
+                    );
+                    confined += 1;
+                }
+            }
+        }
+        assert!(confined > 0, "no confined filler: the test shows nothing");
+        let mut twice = f.placed.clone();
+        let at = |p: usize| twice[p].iter().position(Option::is_some).unwrap();
+        let (a, b) = (at(0), at(1));
+        twice[0][a] = twice[1][b];
+        let filled = crate::room::RoomFilled { placed: twice, ..f };
+        assert!(matches!(crate::spread::gate(&seats, filled), Err(FillError::Unsound(_))));
+    }
+
+    /// A room over 16 players with a world that cannot be filled alone falls back to the exact
+    /// fill, which fills it with the other worlds' locations. Here player 1's every location
+    /// reached with nothing held is excluded, so their first key has nowhere to go alone.
+    /// Fails without the fallback (the new fill is stuck on player 1).
+    #[test]
+    fn a_room_with_a_world_stuck_alone_falls_back_to_the_exact_fill() {
+        use crate::fill::FillError;
+        use crate::synth::Hostile;
+        let (m, inst) =
+            crate::synth::uploaded(&Shape { checks: 200, ..Shape::hostile(Hostile::Gated) }, 2, 0);
+        let w = World::load(&m).unwrap();
+        let plan = crate::fill::Plan::new(&w, &inst).unwrap();
+        let open = plan.solve(&w, &[]);
+        let mut shut = inst.clone();
+        shut.excluded =
+            inst.locations.iter().filter(|k| open.reached(w.loc(k).unwrap())).cloned().collect();
+        assert!(!shut.excluded.is_empty());
+        let n = rando_limits::FILL_EXACT_MAX_PLAYERS + 1;
+        let mut players = crate::synth::players(&inst, n);
+        players[0].instance = shut;
+        let insts: Vec<_> = players.iter().map(|p| &p.instance).collect();
+        let c = Compiled::shared(w.clone(), &insts).unwrap();
+        let seats = c.seats();
+        let level = crate::spread::Interdependence::for_room(n);
+        let alone = crate::spread::fill_room_spread(&seats, 4, level);
+        assert!(matches!(alone, Err(FillError::Stuck { player: 0, .. })), "{alone:?}");
+        let bundle = super::generate(&m, "s", &players, 4).unwrap();
+        let exact = crate::room::fill_room(
+            &seats,
+            &mut spec_rng::SpecRng::from_u64(4),
+            rando_limits::FILL_MAX_ATTEMPTS,
+        )
+        .unwrap();
+        let rows = crate::room::placements(&seats, &exact.placed, None).unwrap();
+        for (slot, row) in bundle.slots.iter().zip(rows) {
+            let got: Vec<_> =
+                slot.locations.iter().map(|x| (x.location, x.item, x.receiver)).collect();
+            let want: Vec<_> = row.iter().map(|x| (x.location, x.item, x.receiver)).collect();
+            assert_eq!(got, want);
         }
     }
 
