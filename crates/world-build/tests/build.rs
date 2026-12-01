@@ -658,6 +658,43 @@ fn a_component_past_the_cap_is_sampled_with_a_note() {
     assert!(all.contains("2 items to place and 1 checks"), "{all}");
 }
 
+/// One range option of 30,001 values that only sets copies is bounded exactly by its two
+/// ends: no note, and an overflow at the top end is found and named.
+#[test]
+fn a_large_range_that_only_sets_copies_is_bounded_by_its_ends() {
+    let w = |div: i64| {
+        pack::toggles_world(0)
+            .replace("start a\n", "option n: range 0..30000 = 1 \"N\"\nstart a\n")
+            .replace("item k progression", &format!("item k progression x opt.n div {div}"))
+    };
+    let b = lang::ok(&lang::mem(&[("world.rando", &w(30_000))]));
+    assert!(b.notes.is_empty() && b.warnings.is_empty(), "{:?} {:?}", b.notes, b.warnings);
+    let all = lang::errors(&lang::mem(&[("world.rando", &w(15_000))])).join("\n");
+    assert!(all.contains("n = 30000") && all.contains("2 items to place and 1 checks"), "{all}");
+}
+
+/// A sampled component is sampled the same way every build: an overflow only random settings
+/// reach (`o0` on and `o1` off, never at both ends) is reported with the same setting twice.
+#[test]
+fn a_sampled_component_reports_the_same_setting_every_build() {
+    let joint: Vec<String> = (0..15).map(|i| format!("opt.o{i}")).collect();
+    let opts: String = (0..15).map(|i| format!("option o{i}: toggle = off \"T{i}\"\n")).collect();
+    let w = format!(
+        "world tide \"Tide\" version 3\n{opts}start a\nitem k progression x 3\nregion a {{\n  check c\n  check e when not opt.o0 or opt.o1\n  check f when {} or not opt.o0\n}}\ngoal reach(a)\n",
+        joint.join(" or ")
+    );
+    let files = lang::mem(&[("world.rando", &w)]);
+    let first = lang::errors(&files);
+    assert_eq!(first, lang::errors(&files));
+    let all = first.join("\n");
+    assert!(
+        all.contains("o0 = 1")
+            && all.contains("o1 = 0")
+            && all.contains("3 items to place and 2 checks"),
+        "{all}"
+    );
+}
+
 #[test]
 fn past_the_warning_cap_the_rest_are_counted() {
     let mut w = tidewell();
