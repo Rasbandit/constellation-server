@@ -22,8 +22,8 @@ The seeded rooms use the admin key `demo-admin`. The stub hands every room's adm
 |---|---|---|
 | `/` | everyone | Create or join a room; active and closed rooms with who is online and who is done |
 | `/create` | host | Room name and rules, player YAMLs (or a player with game defaults), APWorlds. A checklist shows what blocks generation: missing APWorlds per game, duplicate world versions, unreadable YAMLs, empty, padded, overlong or duplicate connection names. Connection names are editable inline. |
-| `/rooms/:id` | players | Connect details (server, slot name, password) with copy buttons; "I am" picks your slot (kept in this browser) and personalises the page: your progress, items sent to you highlighted, hints split into "you are looking for" and "in your world for others", and hint status you can set. Live feed with filters; chat. |
-| `/rooms/:id/admin` | host | Room stats, pause, resume, close (with confirmation). Per player: send item (autocomplete from the game's item list), give a free hint, rename, set slot password, release, collect, disconnect (each destructive action asks twice). Editable rules with a save bar, broadcast, and a log of every host action. |
+| `/rooms/:id` | players | Connect details (server, player name, password) with copy buttons; "I am" picks your player (kept in this browser) and personalises the page: your progress, items sent to you highlighted, hints split into "you are looking for" and "in your world for others", and hint status you can set. Live feed with filters; chat. |
+| `/rooms/:id/admin` | host | Room stats, pause, resume, close (with confirmation). Per player: send item (autocomplete from the game's item list), give a free hint, rename, set player password, release, collect, disconnect (each destructive action asks twice). Editable rules with a save bar, broadcast, and a log of every host action. |
 
 The admin link carries `?key=`; the page stores the key in this browser and removes it from the address bar.
 
@@ -34,7 +34,7 @@ Types are in `src/api/types.ts`. Names follow CWP v1 (`crates/proto/schema/cwp-v
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/api/stub/games` | | stub only: `{ builtin, known }` demo game names |
-| GET | `/api/stub/games/:game` | | stub only: `GameCatalog` (items with flags, locations) |
+| GET | `/api/stub/games/:game` | | stub only: `GameCatalog` (items with flags, checks) |
 | GET | `/api/games?after=&limit=` | | catalogue page `{ items, next }` |
 | POST | `/api/games` | `{ name, description }` | 201, the game page |
 | GET | `/api/games/:game` | | game page: owners, versions with state, error and scan |
@@ -85,7 +85,7 @@ The API is on the server's one port (the `listening addr=` log line; use an SSH 
 With the server configured, the pages show the real server and nothing from the stub:
 
 - **Create room** posts the uploaded ids to `POST /api/worlds` and polls `GET /api/worlds/:id` until the server hosts the world as a room (the server needs `--rooms` as well as `--data-dir`). The room is the world: its page is `/rooms/<world id>`, named by its room key. Every player must come from an uploaded YAML. The page asks for no room name, password or rules, because the server cannot take them from it yet (the password is the server's `CONSTELLATION_ROOM_PASSWORD`); a second world with a seed the server already hosts fails instead of sharing that room.
-- **The room pages** read `GET /api/worlds/:id/room` (seed, key, join address `{host}:{port}/{room_key}` from the server's `--public-host`, or `{url}/{room_key}` when that is a `ws://` or `wss://` URL, and per slot: connected from live sessions, checks of total locations, items received, goal) and the event stream `GET /api/worlds/:id/room/events` (server-sent events: items, checks, goals, joins, leaves, chat). The stream resumes by itself; after a server restart it sends a reset and the page starts its feed over. A new stream replays at most the newest `view_history_events` (400) events, and at most `view_streams` (64) are open at once (`crates/config`).
-- **Not available yet**, so hidden: send item, free hints, rename, slot passwords, release, collect, disconnect, pause, start, close, broadcast, rules, the host action log, chat from the page, hints, the room list and room codes. The admin page says so. A renamed player still connects with the name in their YAML.
+- **The room pages** read `GET /api/worlds/:id/room` (seed, key, join address `{host}:{port}/{room_key}` from the server's `--public-host`, or `{url}/{room_key}` when that is a `ws://` or `wss://` URL, and per player: connected from live connections, checks done of total checks, items received, goal) and the event stream `GET /api/worlds/:id/room/events` (server-sent events: items, checks, goals, joins, leaves, chat). The stream resumes by itself; after a server restart it sends a reset and the page starts its feed over. A new stream replays at most the newest `view_history_events` (400) events, and at most `view_streams` (64) are open at once (`crates/config`).
+- **Not available yet**, so hidden: send item, free hints, rename, player passwords, release, collect, disconnect, pause, start, close, broadcast, rules, the host action log, chat from the page, hints, the room list and room codes. The admin page says so. A renamed player still connects with the name in their YAML.
 
 Only the dev server's own pages can use the proxy: a request for a proxied path whose `Host` is not a loopback name, or whose `Origin` or `Sec-Fetch-Site` says it comes from another page, gets 403 before the token is added (`mock/proxy.ts`, `adminGuard`). Without the proxy, every page carries a "Demo data" banner: rooms, players, checks and activity are made up by the stub, and the shared demo admin key stands in for host sign-in.

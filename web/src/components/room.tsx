@@ -137,7 +137,7 @@ export function HintBoard({
   onStatus?: (h: Hint, s: HintStatus) => void;
 }) {
   const [showFound, setShowFound] = useState(false);
-  const name = (n: SlotNo) => slots.find((s) => s.slot === n)?.name ?? `Slot ${n}`;
+  const name = (n: SlotNo) => slots.find((s) => s.slot === n)?.name ?? `Player ${n}`;
   const sort = (a: Hint, b: Hint) => statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status);
   const visible = hints.filter((h) => showFound || h.status !== 'found');
   const groups: { title: string; list: Hint[]; mineIsReceiver: boolean }[] =

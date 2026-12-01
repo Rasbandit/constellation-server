@@ -9,7 +9,7 @@ Both are generic. The only world-specific code is a small Python adapter you wri
 
 ## What you need
 
-1. The manifest of your port (doc 07 shape plus the `x.` extensions, see #71). Location and item keys in the manifest are the keys every exchange below uses.
+1. The manifest of your port (doc 07 shape plus the `x.` extensions, see #71). Check and item keys in the manifest are the keys every exchange below uses.
 2. A Python environment where the legacy world runs.
 3. An adapter file (next section). Keep it next to your world, not in this repository, if the legacy world's license does not allow redistribution.
 
@@ -22,27 +22,27 @@ Both are generic. The only world-specific code is a small Python adapter you wri
 | `hello()` | `{"name": str, "location_scope": "all" or "existing", "has_regions": bool, "has_events": bool}` |
 | `instance(seed)` | The legacy world's setup for that seed, before any item is placed (schema below) |
 | `solve(seed, inventory)` | What the legacy logic reaches holding the instance's start items plus `inventory` (a list of item keys, repeats allowed): `{"locations": [...], "regions": {key: time_mask}, "events": {key: count}}`. `regions` and `events` are optional; send them if your world has them |
-| `generate(seed)` | A full legacy generation for that seed: `{"placements": {location: item}}`, every filled location including locked ones |
+| `generate(seed)` | A full legacy generation for that seed: `{"placements": {location: item}}`, every filled check including locked ones |
 | `spheres(seed, placements)` | Load `placements` into a fresh legacy setup for that seed and collect sphere by sphere with the legacy world's own state: `{"spheres": [[location, ...], ...], "beatable": bool, "unreachable": [...], "violations": [...]}` |
 
-`location_scope`: `"all"` when `solve` reports every location of the world (also ones that do not exist this seed), `"existing"` when it reports only the seed's locations.
+`location_scope`: `"all"` when `solve` reports every check of the world (also ones that do not exist this seed), `"existing"` when it reports only the seed's checks.
 
-`spheres` semantics, which both sides follow: round 1 is every filled location reachable from the start state; then everything found so far is collected (only progression items count as held) and the next round is what became newly reachable. Rounds that contain only event locations (no key in the manifest) are dropped. `violations` lists anything the legacy world would reject about the placements: a location that does not exist, an item not in the pool, progression on an excluded location, an item outside its placement group, pool items left over. It must be empty for legacy-generated placements.
+`spheres` semantics, which both sides follow: round 1 is every filled check reachable from the start state; then everything found so far is collected (only progression items count as held) and the next round is what became newly reachable. Rounds that contain only event locations (no key in the manifest) are dropped. `violations` lists anything the legacy world would reject about the placements: a location that does not exist, an item not in the pool, progression on an excluded location, an item outside its placement group, pool items left over. It must be empty for legacy-generated placements.
 
 `instance(seed)` schema (the engine's `Instance`, `crates/data-fill/src/fill.rs`):
 
 | Key | Meaning |
 |---|---|
 | `options` | Option values the manifest's rules read |
-| `rolls` | Seeded values per location (`{roll name: {location: value}}`) |
-| `locations` | Locations that exist this seed |
-| `excluded` | Locations that may not hold progression |
-| `locked` | Location to the item fixed there |
+| `rolls` | Seeded values per check (`{roll name: {location: value}}`) |
+| `locations` | Checks that exist this seed |
+| `excluded` | Checks that may not hold progression |
+| `locked` | Check to the item fixed there |
 | `pool` | Items to place, repeats allowed |
 | `pool_class` | `progression`, `useful`, `filler` or `trap` for every item in the pool, the locked items and the start inventory |
 | `start_inventory` | Items the player starts with |
 | `logic_start` | Item counts the logic assumes from the start without them being real items |
-| `item_groups`, `location_groups` | An item in a group may go only to a location of the same group |
+| `item_groups`, `location_groups` | An item in a group may go only to a check of the same group |
 
 Write `solve` against the legacy world's own solver or state, not a re-implementation: the point is to compare against the original. Print anything you like; the driver sends stdout to stderr so it cannot break the protocol.
 
@@ -92,14 +92,14 @@ It writes `port-check-out/report.json` (also printed), the instances and legacy 
 
 | Check | Passes when |
 |---|---|
-| `reachability` | For every inventory, the same locations are reached, and (when reported) the same regions with the same time masks and the same event counts |
+| `reachability` | For every inventory, the same checks are reached, and (when reported) the same regions with the same time masks and the same event counts |
 | `legacy_seeds_replayed` | For each legacy generation, our engine finds the same spheres round by round, agrees on beatability, and the legacy side reports no violations |
 | `port_seeds_judged_by_legacy` | For each of our fills, the legacy side finds no violations, the same spheres and the same beatability |
 | `determinism` | Three fills of the same seed write byte-identical files |
 
 On failure, `first_divergence` says where to look:
-- reachability: the seed, the inventory (label and items), the first location (or region, or event) that differs, which side reached it, and every manifest rule that can reach that location;
-- spheres: the seed, the round, the location, which side reached it, the item there, the progression items held going into that round, and the location's rules.
+- reachability: the seed, the inventory (label and items), the first check (or region, or event) that differs, which side reached it, and every manifest rule that can reach that check;
+- spheres: the seed, the round, the check, which side reached it, the item there, the progression items held going into that round, and the check's rules.
 
 A legacy seed that fails to generate is listed under `legacy_generation_failures` and skipped; that is the legacy world's own failure, not a divergence.
 
@@ -122,7 +122,7 @@ The adapter gains these (every player number is 1 based; the keys are manifest k
 | `hello()` | also `"players": N` |
 | `instance(seed, player)` | the player's instance (their options, the pool they own, their start inventory, their locked items; an item they own may lie in another world) |
 | `solve(seed, inventory, player)` | what that player's legacy logic reaches, as above |
-| `room_generate(seed)` | `{"placements": {"1": {location: {"item": key, "owner": 2}, ...}, "2": {...}}}`: for each player's world, every filled location, the item there and the player it belongs to |
+| `room_generate(seed)` | `{"placements": {"1": {location: {"item": key, "owner": 2}, ...}, "2": {...}}}`: for each player's world, every filled check, the item there and the player it belongs to |
 | `room_spheres(seed, placements)` | `{"spheres": [[[player, location], ...], ...], "beatable": bool, "unreachable": [[player, location], ...], "violations": [...]}`: the placements loaded into a fresh room and collected round by round over the whole room (round 1 is every filled location of every world reachable from the start states; then everything found is collected). `beatable` means every player's goal. `violations` as above, plus an item with a placement group outside its owner's world |
 
 `tools/port-check/legacy_driver.py` forwards the new methods. The checks are the same four, over rooms: `reachability` (per player: every inventory, one request per player), `legacy_seeds_replayed` (our engine finds the same spheres over the whole room and the same beatability for the legacy room), `port_seeds_judged_by_legacy` (the legacy side judges our room), `determinism` (three fills of the same seed write byte-identical room files). `--inventories` is spread over seeds and players.
@@ -148,19 +148,19 @@ Current numbers come from the `bench-room` CI job (`.github/workflows/bench.yml`
 
 ### Tier 1: port sanity (part of `port-check`)
 
-`--sanity-seeds N` (default 200) fills one instance N times with our engine only and reports: per key item, the distinct locations it landed in and the entropy of its location distribution next to how many locations the placement rules allow and how many distinct locations a uniform spread would reach; the progression share of the top regions; a key-item depth histogram; a sphere-count histogram; and seed independence (below). An item that lands in fewer than a quarter of the distinct locations a uniform spread would reach, while the rules allow at least 10, is flagged. Logic often forces an item early, so a flag can be legitimate; it tells you which items to look at.
+`--sanity-seeds N` (default 200) fills one instance N times with our engine only and reports: per key item, the distinct checks it landed in and the entropy of its check distribution next to how many checks the placement rules allow and how many distinct checks a uniform spread would reach; the progression share of the top regions; a key-item depth histogram; a sphere-count histogram; and seed independence (below). An item that lands in fewer than a quarter of the distinct locations a uniform spread would reach, while the rules allow at least 10, is flagged. Logic often forces an item early, so a flag can be legitimate; it tells you which items to look at.
 
 ### Tier 2: engine fairness (`fill-fairness`)
 
 Runs on a small world where uniform random placement is often beatable, so an unbiased baseline exists: draw uniform random placements, keep the ones that respect the placement rules, are beatable and leave no progression unreachable. Then it compares our fill's item x location frequencies against that baseline:
 
-- two-sample chi-square over every item's location histogram, with an upper-tail p-value (Wilson-Hilferty approximation, about two digits);
-- the largest frequency gap and the item/location pair it is on;
+- two-sample chi-square over every item's check histogram, with an upper-tail p-value (Wilson-Hilferty approximation, about two digits);
+- the largest frequency gap and the item/check pair it is on;
 - a coverage map: pairs the baseline reaches often (expected count at least 10) that our fill produces less than a tenth as often;
-- seed independence: the share of locations holding the same item in adjacent fill seeds against seeds half the run apart, as a z-score (above 3 is flagged);
-- per item spread (distinct locations, entropy) next to the baseline's.
+- seed independence: the share of checks holding the same item in adjacent fill seeds against seeds half the run apart, as a z-score (above 3 is flagged);
+- per item spread (distinct checks, entropy) next to the baseline's.
 
-Assumed fill is not uniform over beatable seeds by design (it places items reachable without themselves, which favors earlier locations), so a small p-value on its own is expected. The numbers to watch over time are the largest gap and the coverage map.
+Assumed fill is not uniform over beatable seeds by design (it places items reachable without themselves, which favors earlier checks), so a small p-value on its own is expected. The numbers to watch over time are the largest gap and the coverage map.
 
 ```sh
 target/release/fill-fairness --world crates/data-fill/tests/fixtures/fairness_world.json \
@@ -178,20 +178,20 @@ target/release/fill-fairness --world crates/data-fill/tests/fixtures/fairness_wo
 
 ### Fairness of a room
 
-`fill-fairness --world crates/data-fill/tests/fixtures/room_world.json` (a world file with an `instances` list is a room: three players of the small fixture world, one a harder hall door, one a goal that stops at the hall and one location fewer) measures the room fill against uniform random rooms that are beatable for every player, the same two tests as for one player:
+`fill-fairness --world crates/data-fill/tests/fixtures/room_world.json` (a world file with an `instances` list is a room: three players of the small fixture world, one a harder hall door, one a goal that stops at the hall and one check fewer) measures the room fill against uniform random rooms that are beatable for every player, the same two tests as for one player:
 
-| World | Fill | Baseline | Max gap (item, location) | Coverage gaps | Chi-square (dof), p | Seed independence |
+| World | Fill | Baseline | Max gap (item, check) | Coverage gaps | Chi-square (dof), p | Seed independence |
 |---|---|---|---|---|---|---|
 | single player fixture (10 000 fills, 10 000 baseline of 40 091 candidates) | one item at a time | uniform, beatable | 0.074 (coin, l6) | 0 | 277.6 (15), 1e-42 | z = -0.13, not flagged |
 | room, three players (10 000, 10 000 of 54 388) | rounds | uniform, beatable for all | 0.136 (player 1's coin, player 2's vault) | 6, all player 2's vault | 9 218 (176), 0 | z = 1.18, not flagged |
 | room, three players (4 000, 4 000 of 21 897), one item at a time | one item at a time | same | 0.044 (player 1's coin, player 2's vault) | 0 | 519 (176), 9e-35 | z = -1.53, not flagged |
 
-As for one player, a small p-value on its own is expected: assumed fill is not uniform over beatable rooms. The room numbers to watch are the largest gap and the coverage map. The six gaps are one location: player 2's vault needs all three of player 2's progression items (hall door with the lamp, then the vault door), and in a round every player's last item is taken out of the state, so while each of the three players still has an item to place that location is unreachable for every item. The baseline puts another player's item there in 4 to 8 percent of rooms; the fill never does. That is the bias towards earlier locations the rounds are meant to have, magnified by a fixture whose players have only three progression items each.
+As for one player, a small p-value on its own is expected: assumed fill is not uniform over beatable rooms. The room numbers to watch are the largest gap and the coverage map. The six gaps are one check: player 2's vault needs all three of player 2's progression items (hall door with the lamp, then the vault door), and in a round every player's last item is taken out of the state, so while each of the three players still has an item to place that location is unreachable for every item. The baseline puts another player's item there in 4 to 8 percent of rooms; the fill never does. That is the bias towards earlier locations the rounds are meant to have, magnified by a fixture whose players have only three progression items each.
 
 
 ## Limits
 
 - The checks compare behaviour on the seeds and inventories drawn. They do not prove equivalence for every state; more seeds and inventories make a miss less likely.
-- Spheres compare which locations open in which round, not the order inside a round.
+- Spheres compare which checks open in which round, not the order inside a round.
 - `progression` in `pool_class` is what both sides count as held. An item the legacy logic reads but classifies as non-progression is never held on either side, matching the legacy generator.
 - A room is checked for the players the legacy side reports. Reachability is per player, with the other players' items not taken into account (the legacy solver is per world); the cross-world effects are checked through the room's spheres.

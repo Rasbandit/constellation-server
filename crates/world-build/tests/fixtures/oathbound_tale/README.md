@@ -9,7 +9,7 @@ Conventions it shows:
 - **Companions are progression.** They come from a table and a family, each opens something only they can do (Tamsin reads old script, Rourke picks locks, Ilse endures cold and poison, Bram clears rubble), and `party(n)` counts them through a group.
 - **Key items open the map**: a ferry pass, a skiff, a lamp, a rune and a war writ.
 - **Level gates through an item.** `veteran_rank x 6` stands for the levels a party would gain by fighting, and `rank(n)` gates the far roads, the dungeons and the bosses.
-- **Shop shelves are locations.** A town table and a family write one shop region per town, each with `shop_slots` shelves (a family's `where`); `safe_shops` keeps progression off them with `no_progression opt.safe_shops`. Each town has one exit into its shop.
+- **Shop shelves are checks.** A town table and a family write one shop region per town, each with `shop_slots` shelves (a family's `where`); `safe_shops` keeps progression off them with `no_progression opt.safe_shops`. Each town has one exit into its shop.
 - **A boss that holds a story item**: `goblin_chief` always holds the ferry pass (`holds`).
 - **A final gate on party size**: the keep wants `party(opt.party_needed)` and the war writ, and the last fight wants rank 6 and Ilse in particular (`can_endure`), so even `party_needed = 1` asks for her.
 

@@ -133,7 +133,7 @@ function ConnectCard({ room: r, me }: { room: Room; me: Slot | null }) {
       </div>
       <ol className="connect-steps">
         <li>
-          <span>Slot name</span>
+          <span>Player name</span>
           {me ? (
             <>
               <code>{me.name}</code>
@@ -156,7 +156,7 @@ function PickSlotCard() {
   return (
     <Card title="Which player are you?">
       <p className="muted">
-        Choose your slot under <strong>I am</strong> at the top. The page then shows your connect details, your progress, and the
+        Choose your player under <strong>I am</strong> at the top. The page then shows your connect details, your progress, and the
         hints that matter to you. Nothing is sent to the server; it is remembered in this browser only.
       </p>
     </Card>

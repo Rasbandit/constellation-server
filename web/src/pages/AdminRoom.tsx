@@ -135,7 +135,7 @@ function AdminView({ id, adminKey, onBadKey }: { id: string; adminKey: string; o
       {liveRooms && (
         <div className="callout">
           <strong>Host controls are not available yet.</strong> The server cannot yet send items, give free hints, rename players,
-          set slot passwords, release, collect, disconnect, pause, start, close, broadcast, edit rules or keep a host action log,
+          set player passwords, release, collect, disconnect, pause, start, close, broadcast, edit rules or keep a host action log,
           so this page only shows the live room.
         </div>
       )}
@@ -143,7 +143,7 @@ function AdminView({ id, adminKey, onBadKey }: { id: string; adminKey: string; o
       {params.get('created') && (
         <div className="callout ok">
           <strong>Your room is set up.</strong> Send players the {r.code ? 'room code or link' : 'player link'}; it shows them the server
-          address and their slot name.
+          address and their player name.
           <div className="share-line">
             {r.code ? (
               <>
@@ -507,12 +507,12 @@ function SlotActions({
             className="inline-form"
             onSubmit={(e) => {
               e.preventDefault();
-              run(admin.updateSlot(slot.slot, { password }), password ? 'Slot password set' : 'Slot password cleared');
+              run(admin.updateSlot(slot.slot, { password }), password ? 'Player password set' : 'Player password cleared');
               setPassword('');
             }}
           >
             <label className="field grow">
-              <span>Slot password</span>
+              <span>Player password</span>
               <input value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Empty clears it" autoComplete="off" />
             </label>
             <button type="submit" className="btn">

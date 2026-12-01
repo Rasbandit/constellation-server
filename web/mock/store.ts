@@ -95,7 +95,7 @@ function audit(rec: RoomRecord, action: string, detail: string) {
   rec.audit.unshift({ at: new Date().toISOString(), action, detail });
 }
 
-const name = (rec: RoomRecord, slot: SlotNo) => rec.room.slotList.find((s) => s.slot === slot)?.name ?? `Slot ${slot}`;
+const name = (rec: RoomRecord, slot: SlotNo) => rec.room.slotList.find((s) => s.slot === slot)?.name ?? `Player ${slot}`;
 
 /** One location check: `from` finds an item for `to`. Updates counters and the feed. */
 function sendItem(rec: RoomRecord, from: SlotNo, to: SlotNo, r: () => number, at?: string, itemName?: string) {
