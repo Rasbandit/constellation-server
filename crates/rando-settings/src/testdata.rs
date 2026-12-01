@@ -7,7 +7,7 @@ pub const CINDERFALL: &str =
 
 /// Every kind, groups, doors, a shuffle, an offered common key and a preset.
 pub const LANTERNFALL: &str = r#"{
-  "format": "schema/1", "world": "lanternfall", "version": "0.1.3",
+  "format": "schema/2", "world": "lanternfall", "version": "0.1.3",
   "options": [
     {"key": "goal", "kind": "choice", "values": ["find_the_crown", "light_every_lamp"], "default": "find_the_crown", "scope": "seed", "label": "opt.goal.label"},
     {"key": "traps", "kind": "choice", "values": ["none", "a_few", "lots"], "default": "none", "scope": "seed", "label": "opt.traps.label"},

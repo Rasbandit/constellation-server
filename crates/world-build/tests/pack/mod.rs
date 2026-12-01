@@ -456,7 +456,7 @@ fn the_settings_schema_keeps_option_scope_and_label() {
     assert_eq!(
         v,
         serde_json::json!({
-            "format": "schema/1", "world": "tide", "version": "1.2.0",
+            "format": "schema/2", "world": "tide", "version": "1.2.0",
             "options": [
                 {"key": "lamp_color", "kind": "choice", "values": ["teal", "amber"],
                  "default": "teal", "scope": "cosmetic", "label": "opt.lamp_color.label"},

@@ -249,7 +249,7 @@ fn a_middle_lean_peaks_in_the_middle() {
 #[test]
 fn a_middle_lean_cannot_reach_the_i64_edges() {
     let schema = crate::schema::Schema::parse(
-        r#"{"format": "schema/1", "world": "wide", "version": "1.0.0", "options": [{"key": "n", "kind": "range", "min": -9223372036854775808, "max": 9223372036854775807, "default": 0, "scope": "seed"}]}"#,
+        r#"{"format": "schema/2", "world": "wide", "version": "1.0.0", "options": [{"key": "n", "kind": "range", "min": -9223372036854775808, "max": 9223372036854775807, "default": 0, "scope": "seed"}]}"#,
         &L,
     )
     .unwrap();

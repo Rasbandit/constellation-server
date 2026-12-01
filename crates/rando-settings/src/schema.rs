@@ -2,8 +2,9 @@
 //! and the common vocabulary of doc 15 section 4, which the platform owns and this crate ships
 //! (doc 20 section 2.5).
 //!
-//! A reader of `schema/1` ignores keys it does not know (the writer's rule, `world-build`'s
-//! `schema.rs`), so a key the build tool adds later still reads.
+//! A reader of `schema/2` ignores keys it does not know (the writer's rule, `world-build`'s
+//! `schema.rs`), so a key the build tool adds later still reads. `schema/2` renamed `places`
+//! and `place_groups` to `checks` and `check_groups`, so a `schema/1` pack is refused.
 
 use alloc::borrow::ToOwned;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -14,8 +15,8 @@ use alloc::vec::Vec;
 use rando_limits::Limits;
 use serde_json::{Map, Value, json};
 
-/// The `format` this reader knows.
-pub const FORMAT: &str = "schema/1";
+/// The `format` this reader knows, and the one `world-build` writes.
+pub const FORMAT: &str = "schema/2";
 
 /// What a list option's names are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,7 +156,7 @@ pub struct Schema {
     pub checks: BTreeSet<String>,
     /// Item groups and their members.
     pub item_groups: BTreeMap<String, Vec<String>>,
-    /// Place groups and their members.
+    /// Check groups and their members.
     pub check_groups: BTreeMap<String, Vec<String>>,
     /// Door names.
     pub doors: BTreeSet<String>,
@@ -506,7 +507,7 @@ impl Schema {
     }
 
     /// The names `name` stands for in a list of `of`: itself, a group's members, or every item
-    /// or place for the built-in groups (doc 20 section 2.13). `None` for a name it does not
+    /// or check for the built-in groups (doc 20 section 2.13). `None` for a name it does not
     /// take; `early_checks` and `later_checks`, known only per seed, stand for no name here.
     #[must_use]
     pub fn members(&self, of: &Of, name: &str) -> Option<Vec<String>> {
@@ -589,8 +590,17 @@ mod tests {
     #[test]
     fn a_bad_schema_is_refused() {
         assert!(Schema::parse("{", &L).is_err());
-        assert!(Schema::parse(r#"{"format":"schema/2","world":"w","version":"1"}"#, &L).is_err());
-        let common = r#"{"format":"schema/1","world":"w","version":"1","options":[{"key":"keep_home","kind":"toggle","default":false}]}"#;
+        // A pack built before checks were named checks says `schema/1`: refused, naming the format.
+        let old = r#"{"format":"schema/1","world":"w","version":"1","places":[{"name":"c"}]}"#;
+        assert!(Schema::parse(old, &L).unwrap_err().contains("this reader knows \"schema/2\""));
+        let of = |o: &str| {
+            format!(
+                r#"{{"format":"schema/2","world":"w","version":"1","options":[{{"key":"t","kind":"set","of":"{o}","default":[]}}]}}"#
+            )
+        };
+        assert!(Schema::parse(&of("checks"), &L).is_ok());
+        assert!(Schema::parse(&of("places"), &L).unwrap_err().contains("has no `of`"));
+        let common = r#"{"format":"schema/2","world":"w","version":"1","options":[{"key":"keep_home","kind":"toggle","default":false}]}"#;
         assert!(Schema::parse(common, &L).unwrap_err().contains("common key"));
         let small = Limits { package_max_settings_bytes: 10, ..L };
         assert!(

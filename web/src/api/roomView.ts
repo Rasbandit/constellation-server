@@ -101,7 +101,7 @@ export function toFeed(e: RoomEvent, n: number): FeedItem | null {
     case 'item': {
       const from = e.from_name ?? `player ${e.from}`;
       const name = e.item_name ?? `item ${e.item}`;
-      const where = e.location_name ?? `location ${e.location}`;
+      const where = e.location_name ?? `check ${e.location}`;
       const text = e.from === e.to ? `${from} found their ${name} (${where})` : `${from} sent ${name} to ${e.to_name ?? `player ${e.to}`} (${where})`;
       return {
         ...base,

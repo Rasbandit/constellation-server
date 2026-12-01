@@ -34,7 +34,7 @@ Types are in `src/api/types.ts`. Names follow CWP v1 (`crates/proto/schema/cwp-v
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/api/stub/games` | | stub only: `{ builtin, known }` demo game names |
-| GET | `/api/stub/games/:game` | | stub only: `GameCatalog` (items with flags, checks) |
+| GET | `/api/stub/games/:game` | | stub only: `GameCatalog` (items with flags, and `locations`, the check names) |
 | GET | `/api/games?after=&limit=` | | catalogue page `{ items, next }` |
 | POST | `/api/games` | `{ name, description }` | 201, the game page |
 | GET | `/api/games/:game` | | game page: owners, versions with state, error and scan |

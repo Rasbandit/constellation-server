@@ -890,7 +890,7 @@ impl C<'_> {
                 s.items.keys().chain(s.item_groups.keys()).map(String::as_str).collect(),
             ),
             Of::Checks => (
-                "a place",
+                "a check",
                 s.checks.iter().chain(s.check_groups.keys()).map(String::as_str).collect(),
             ),
             Of::Words(w) => ("a word this option takes", w.iter().map(String::as_str).collect()),
@@ -1359,7 +1359,7 @@ impl C<'_> {
             V::Name(n) => Vec::from([(n.clone(), places.pos)]),
             V::List(es) => {
                 if let Some(e) = es.iter().find(|e| e.v.count.is_some()) {
-                    let msg = "A place takes one item at a time: checks have no counts.".into();
+                    let msg = "A check takes one item at a time: checks have no counts.".into();
                     self.err("settings.bad_value", e.pos, msg, None);
                     return None;
                 }
@@ -1633,6 +1633,8 @@ pub(crate) mod tests {
         assert_eq!(keys("no_important_at = [cave_places]\n"), ["settings.unknown_name"]);
         assert_eq!(keys("place rope at early_places\n"), ["settings.unknown_name"]);
         assert_eq!(keys("place rope at later_places\n"), ["settings.unknown_name"]);
+        let m = msgs("no_important_at = [every_place]\n");
+        assert!(m.iter().any(|m| m.contains("'every_place' is not a check in")), "{m:?}");
     }
 
     #[test]
@@ -1889,7 +1891,7 @@ pub(crate) mod tests {
         let items: Vec<String> =
             (0..50_000).map(|i| format!("{{\"name\":\"i{i}\",\"copies\":1}}")).collect();
         let schema = format!(
-            "{{\"format\":\"schema/1\",\"world\":\"big\",\"version\":\"1.0.0\",\"items\":[{}]}}",
+            "{{\"format\":\"schema/2\",\"world\":\"big\",\"version\":\"1.0.0\",\"items\":[{}]}}",
             items.join(",")
         );
         let s = Schema::parse(&schema, &L).unwrap();
@@ -1935,7 +1937,7 @@ pub(crate) mod tests {
             keys("connect cave_mouth to one_of(mill_door, mill_door)\n"),
             ["settings.surprise_shape"]
         );
-        let empty = r#"{"format":"schema/1","world":"w","version":"1.0.0","options":[{"key":"t","kind":"set","of":"items","default":[]}],"items":[{"name":"a","copies":1}],"item_groups":[{"name":"none","members":[]}]}"#;
+        let empty = r#"{"format":"schema/2","world":"w","version":"1.0.0","options":[{"key":"t","kind":"set","of":"items","default":[]}],"items":[{"name":"a","copies":1}],"item_groups":[{"name":"none","members":[]}]}"#;
         let s = Schema::parse(empty, &L).unwrap();
         let k = |body: &str| -> Vec<String> {
             let (f, _) = parse(&format!("settings for w\n{body}"), "f", &L);
@@ -1963,7 +1965,7 @@ pub(crate) mod tests {
             keys("when goal = light_every_lamp {\n  trap_mix += { slow = 1, slow = 2 }\n}\n"),
             ["settings.bad_value"]
         );
-        let no_default = r#"{"format":"schema/1","world":"w","version":"1","options":[{"key":"a","kind":"toggle"}]}"#;
+        let no_default = r#"{"format":"schema/2","world":"w","version":"1","options":[{"key":"a","kind":"toggle"}]}"#;
         assert!(Schema::parse(no_default, &L).unwrap_err().contains("default"));
     }
 
