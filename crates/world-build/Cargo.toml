@@ -49,7 +49,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 
 [features]
 default = ["engine"]
-engine = ["dep:data-fill", "dep:seed-bundle"]
+engine = ["dep:data-fill", "data-fill/parallel", "dep:seed-bundle"]
 
 [dev-dependencies]
 data-fill = { path = "../data-fill" }

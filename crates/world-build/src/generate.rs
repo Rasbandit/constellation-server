@@ -233,7 +233,7 @@ impl<'b> Generator<'b> {
                     "region": self.regions.get(&location).cloned().unwrap_or_default(),
                     "location": location,
                     "item": items.get(&p.item).cloned().unwrap_or_else(|| p.item.to_string()),
-                    "receiver": bundle.slots.iter().find(|x| x.id == p.receiver).map_or_else(String::new, |x| x.name.clone()),
+                    "receiver": bundle.slot(p.receiver).map_or_else(String::new, |x| x.name.clone()),
                     "class": class(p.flags),
                     "sphere": p.sphere,
                 }));
@@ -254,7 +254,7 @@ impl<'b> Generator<'b> {
             "world": self.key(),
             "players": bundle.slots.len(),
             "options": options,
-            "placements": placements,
+            "placements": null,
             "shuffles": shuffles,
             "fill": {
                 "attempts": r.attempts,
@@ -266,6 +266,9 @@ impl<'b> Generator<'b> {
                 "lowest_early_capacity_milli": (r.capacity_milli != u32::MAX).then_some(r.capacity_milli),
             },
         });
+        // Moved in, not interpolated: `json!` serializes an interpolated value by reference,
+        // a deep copy of the spoiler's largest array.
+        out["placements"] = Value::Array(placements);
         if options.is_none() {
             out.as_object_mut().map(|o| o.remove("options"));
         }
@@ -388,6 +391,7 @@ pub fn explain(e: GenerateError, players: &[Player]) -> String {
         ),
         GenerateError::Unfinishable(m) => format!("the seed cannot be finished: {m}"),
         GenerateError::Fill(FillError::Instance(m)) | GenerateError::Message(m) => m,
+        GenerateError::Fill(e @ FillError::Unsound(_)) => e.into(),
         GenerateError::Fill(FillError::Unstaged(what)) => {
             format!("the engine did not stage the world's shuffles: {what}")
         }

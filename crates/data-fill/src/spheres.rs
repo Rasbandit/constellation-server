@@ -68,7 +68,12 @@ pub fn room_spheres(
     placed: &[Vec<Option<Given>>],
 ) -> Result<RoomSpheres, crate::FillError> {
     crate::room::check_placed(seats, placed)?;
-    let mut models: Vec<Reach<'_>> = seats.iter().map(|s| s.plan.base(s.w, &[])).collect();
+    // Fill states (`Reach::lean`): only locations that exist are asked about. Built apart.
+    let mut models: Vec<Reach<'_>> = crate::par::map(seats, |_, s| {
+        let mut r = Reach::new(s.w, s.plan).lean();
+        s.plan.prime(&mut r, &[]);
+        r
+    });
     Ok(collect(seats, &mut models, &|p, l| placed[usize::from(p)][l as usize]))
 }
 
@@ -88,48 +93,70 @@ pub(crate) fn room_from_states(
 }
 
 /// Rounds over every player's states: run all, take what each filled location newly reached
-/// holds, give each progression item to its owner's state.
+/// holds, give each progression item to its owner's state. A state reads only its own
+/// player's items, so within a round each player's state takes its items, runs and is read
+/// apart, on every core ([`crate::par`]). Only sorting the round's items into their owners'
+/// inboxes is sequential; each inbox keeps the order of the room's sweep (by sender, then
+/// location), so the states are the same at any thread count.
 fn collect(
     seats: &[Seat<'_>],
     models: &mut [Reach<'_>],
-    at: &dyn Fn(u16, u32) -> Option<Given>,
+    at: &(dyn Fn(u16, u32) -> Option<Given> + Sync),
 ) -> RoomSpheres {
     let player = |p: usize| u16::try_from(p).unwrap_or(u16::MAX);
-    let filled: Vec<(u16, u32)> = seats
-        .iter()
+    // Per player: their state, their filled locations not reached yet (each round scans only
+    // these), what the round reached (ascending), and the items they get for the next round.
+    type Lane<'a, 'w> = (&'a mut Reach<'w>, Vec<u32>, Vec<u32>, Vec<u16>);
+    let mut lanes: Vec<Lane<'_, '_>> = models
+        .iter_mut()
+        .zip(seats)
         .enumerate()
-        .flat_map(|(p, s)| s.plan.included.iter().map(move |l| (player(p), *l)))
-        .filter(|(p, l)| at(*p, *l).is_some())
+        .map(|(p, (m, s))| {
+            let left = s.plan.included.iter().copied().filter(|l| at(player(p), *l).is_some());
+            (m, left.collect(), Vec::new(), Vec::new())
+        })
         .collect();
-    // Filled locations not reached yet: each round scans only these.
-    let mut left = filled;
     let mut out = Vec::new();
     loop {
-        models.iter_mut().for_each(Reach::run);
-        let mut new: Vec<(u16, u32)> = Vec::new();
-        left.retain(|&(p, l)| {
-            let reached = models[usize::from(p)].reached(l);
-            if reached {
-                new.push((p, l));
-            }
-            !reached
+        crate::par::each_mut(&mut lanes, |(m, left, new, inbox)| {
+            // In the order sent: by sender, then location.
+            inbox.drain(..).for_each(|i| m.add(i, 1));
+            m.run();
+            new.clear();
+            left.retain(|&l| {
+                let reached = m.reached(l);
+                if reached {
+                    new.push(l);
+                }
+                !reached
+            });
+            new.sort_unstable();
         });
+        let new: Vec<(u16, u32)> = lanes
+            .iter()
+            .enumerate()
+            .flat_map(|(p, lane)| lane.2.iter().map(move |l| (player(p), *l)))
+            .collect();
         if new.is_empty() {
             break;
         }
-        new.sort_unstable();
         for (p, l) in &new {
             if let Some(g) = at(*p, *l)
                 && crate::room::is_progression(seats, g)
             {
-                models[usize::from(g.to)].add(g.item, 1);
+                lanes[usize::from(g.to)].3.push(g.item);
             }
         }
         out.push(new);
     }
+    let unreachable = lanes
+        .iter()
+        .enumerate()
+        .flat_map(|(p, lane)| lane.1.iter().map(move |l| (player(p), *l)))
+        .collect();
     RoomSpheres {
         spheres: out,
-        beatable: models.iter().map(|m| m.goal()).collect(),
-        unreachable: left,
+        beatable: lanes.iter().map(|lane| lane.0.goal()).collect(),
+        unreachable,
     }
 }

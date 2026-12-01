@@ -329,6 +329,33 @@ pub const FILL_ROUND_MAX: usize = 16;
 // A round is cut by `chunks`, which panics on 0.
 const _: () = assert!(FILL_ROUND_MAX > 0);
 
+/// Most players a room may have to be filled by the exact whole-room fill (`data_fill::room`).
+/// A larger room is filled by the sphere-preserving fill (`data_fill::spread`, design doc 23):
+/// each world alone, in parallel, then progression swapped between worlds only within a
+/// sphere, and the whole room verified. The one place that routes the two (a design value:
+/// the exact fill takes about 2.8 s of one core at 32 players of the MM-derived world,
+/// measured on PR 243, and grows about P^1.5).
+pub const FILL_EXACT_MAX_PLAYERS: usize = 16;
+
+/// Most players a room may have for its fallback to the exact fill when a world cannot be
+/// filled alone (`data_fill::seed`); a larger room with such a world fails at once, naming
+/// the player. A design value under what the exact fill finishes inside a fill job's 60 s:
+/// on the MM-derived world it took 25.7 s at 100 players and 198 s at 300 (measured, one
+/// core, generation memory note), about P^1.86 between them, so 60 s near 158 players
+/// (estimated). Doc 23 estimated about 240 from the 32-player profile; the measured points
+/// say less.
+pub const FILL_FALLBACK_MAX_PLAYERS: usize = 128;
+
+/// The interdependence levels of the sphere-preserving fill (design doc 23 section 5): the
+/// percent of each world's movable progression that may cross to another world (low, medium,
+/// high). The rest stays in its own world. Design values, not tuned.
+pub const FILL_SHARE_PERCENT: [u8; 3] = [10, 35, 100];
+
+/// The interdependence a room gets by its size (design doc 23 section 5): up to the first of
+/// these players high, up to the second medium, larger rooms low (design values: one idle
+/// player should hold up few others in a large room).
+pub const FILL_SHARE_ROOM_PLAYERS: [usize; 2] = [16, 128];
+
 /// Placed items an exact fill tries to move, one fresh solve of the room each, for one item
 /// that has nowhere to go (`data_fill::room`, `displace`), before the attempt counts as stuck
 /// (a design value).
@@ -673,6 +700,8 @@ mod tests {
             (65_536, 1024, 128)
         );
         assert_eq!(SEED_GENERATOR_VERSION, (0, 6, 8));
+        assert_eq!((FILL_EXACT_MAX_PLAYERS, FILL_FALLBACK_MAX_PLAYERS), (16, 128));
+        assert_eq!((FILL_SHARE_PERCENT, FILL_SHARE_ROOM_PLAYERS), ([10, 35, 100], [16, 128]));
     }
 
     #[test]

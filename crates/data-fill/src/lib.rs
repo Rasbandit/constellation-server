@@ -13,6 +13,7 @@ pub mod fill;
 mod fold;
 pub mod job;
 mod live;
+pub mod par;
 pub mod parity_rng;
 pub mod prepared;
 pub mod reach;
@@ -21,6 +22,7 @@ pub mod section;
 pub mod seed;
 pub mod shuffle;
 pub mod spheres;
+pub mod spread;
 pub mod synth;
 pub mod world;
 

@@ -366,10 +366,15 @@ impl SeedBundle {
         Ok(b)
     }
 
-    /// The slot with this id.
+    /// The slot with this id. Slots are numbered from 1 in order (a generated seed's are), so
+    /// slot `id` is looked for at index `id - 1` first, then searched for: one read per call
+    /// instead of a scan, which made a spoiler of P players cost O(P^2).
     #[must_use]
     pub fn slot(&self, id: u32) -> Option<&Slot> {
-        self.slots.iter().find(|s| s.id == id)
+        let at = usize::try_from(id).ok().and_then(|i| i.checked_sub(1));
+        at.and_then(|i| self.slots.get(i))
+            .filter(|s| s.id == id)
+            .or_else(|| self.slots.iter().find(|s| s.id == id))
     }
 
     /// The placement table: per slot, location id to (receiving slot, item id). The map form

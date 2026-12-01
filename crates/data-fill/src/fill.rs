@@ -128,6 +128,10 @@ pub enum FillError {
     /// The world declares shuffles that have not run for this seed: the caller has to stage
     /// it ([`crate::shuffle::stage`]). Not a fault of the instance.
     Unstaged(&'static str),
+    /// The final check of a filled room failed (`crate::spread`): items lost or duplicated, a
+    /// progression item where the placement rules refuse it, or a room whose worlds each
+    /// finish alone but not together. An engine fault, never the instance's: no seed is made.
+    Unsound(String),
     /// More items than locations, or the reverse.
     Count {
         /// Items to place.
@@ -147,6 +151,9 @@ impl From<FillError> for String {
                 "Stuck: player {}'s item {item:?} had no reachable location left after {attempts} attempts",
                 player + 1
             ),
+            FillError::Unsound(m) => {
+                format!("the filled room failed its final check, so no seed was made: {m}")
+            }
             e => format!("{e:?}"),
         }
     }
@@ -260,6 +267,34 @@ impl Plan {
                     w.item_key(kind[0]),
                     kind.len(),
                     all - free
+                )));
+            }
+        }
+        // Every confined item, of any class, takes a location of its group that exists and is
+        // not locked: a group that holds confined filler and has fewer of those locations than
+        // copies confined to it can never be filled. Said here by name, not left to the fill
+        // to report stuck. (A group of progression only is still left to the fill, above.)
+        let (mut need, mut filler) = (vec![0usize; groups.len()], vec![false; groups.len()]);
+        for (i, is_filler) in
+            progression.iter().map(|i| (i, false)).chain(rest.iter().map(|i| (i, true)))
+        {
+            if let Some(g) = item_group[usize::from(*i)] {
+                need[g as usize] += 1;
+                filler[g as usize] |= is_filler;
+            }
+        }
+        for (g, n) in need.iter().enumerate().filter(|x| filler[x.0]) {
+            let gid = u32::try_from(g).unwrap_or(0);
+            let room = included
+                .iter()
+                .filter(|l| loc_group[**l as usize] == Some(gid))
+                .filter(|l| locked.binary_search_by_key(*l, |x| x.0).is_err())
+                .count();
+            if room < *n {
+                return Err(e(format!(
+                    "placement group {:?}: {n} items are confined to it and it has {room} \
+                     locations that exist and are not locked",
+                    groups[g]
                 )));
             }
         }

@@ -331,8 +331,14 @@ async fn a_worker_killed_between_jobs_fails_no_job() {
 #[tokio::test]
 async fn a_job_whose_worker_ran_out_of_memory_after_others_is_filled_on_a_new_one() {
     let bin = own_binary("memory");
-    let never_early =
-        Limits { fill_worker_recycle_percent: 100, fill_worker_jobs: usize::MAX, ..ON };
+    // One thread: the probe's peak is then what its job holds, not malloc arenas reserved for
+    // other threads, which later jobs would fill without growing the address space.
+    let never_early = Limits {
+        fill_worker_recycle_percent: 100,
+        fill_worker_jobs: usize::MAX,
+        fill_threads: 1,
+        ..ON
+    };
     // Another game name is another prepared file: a world the worker has not kept.
     let world = |n: usize| {
         let (mut manifest, instance) = data_fill::synth::world(&Shape::default(), 1, 0);
@@ -424,19 +430,19 @@ async fn a_worker_is_replaced_after_its_jobs_and_after_a_refusal() {
 }
 
 /// A worker is replaced when its address space after a job is over the configured share of
-/// the cap, and when its CPU cap could not cover what its jobs may have used plus one more
-/// whole job: at once where a single job leaves no room, and after some jobs where they add
-/// up to it.
+/// the cap, and when its hard CPU cap could not grant one more whole job: at once where its
+/// life holds one job, never while it holds many.
 #[tokio::test]
 async fn a_worker_is_replaced_when_its_size_or_its_cpu_time_leave_the_next_job_too_little() {
     let (key, file, instance) = prepared(&small(), 1);
     let head = head(&["Ann"], &instance, 1);
     let want = alone(&head, &file).unwrap();
-    // One percent of the cap is less than any process's address space; one CPU second past a
-    // job's time leaves no margin.
+    // One percent of the cap is less than any process's address space; a life of two
+    // one-second jobs has no room for a second job once a second is kept in hand, whatever
+    // the first used (none, as read in clock ticks, on a fast machine).
     let at_once = [
         ("size", Limits { fill_worker_recycle_percent: 1, ..ON }),
-        ("cpu", Limits { fill_cpu_secs: 61, ..ON }),
+        ("cpu", Limits { fill_cpu_secs: 1, fill_worker_jobs: 2, ..ON }),
     ];
     for (which, limits) in at_once {
         let bin = own_binary(&format!("fit-{which}"));
@@ -444,20 +450,83 @@ async fn a_worker_is_replaced_when_its_size_or_its_cpu_time_leave_the_next_job_t
         assert_eq!(pool.fill(job(&head, &key, &file)).await.as_ref(), Ok(&want));
         assert!(pool.idle_pids().is_empty() && running(&bin).is_empty(), "{which}");
     }
-    // Room for one second of jobs: kept after the first, replaced once they add up.
-    let bin = own_binary("fit-adds-up");
-    let adds_up =
-        Limits { fill_timeout_ms: 20_000, fill_cpu_secs: 22, fill_worker_jobs: usize::MAX, ..ON };
-    let pool = pool(&bin, adds_up);
-    assert_eq!(pool.fill(job(&head, &key, &file)).await.as_ref(), Ok(&want));
-    let first = pool.idle_pids();
-    assert_eq!(first.len(), 1, "one short job leaves time for more");
-    let mut jobs = 1;
-    while pool.idle_pids() == first {
-        assert!(jobs < 5000, "never replaced: its jobs' time is not counted");
-        assert_eq!(pool.fill(job(&head, &key, &file)).await.as_ref(), Ok(&want));
-        jobs += 1;
+}
+
+/// Every job on a worker gets what a one-job child gets: before a later job the worker's soft
+/// CPU cap is what it has used, rounded down, plus `fill_cpu_secs`, under a hard cap for its
+/// life; and the worker runs with the malloc arena cap and nothing else in its environment.
+/// Fails if earlier jobs' CPU time counts against a later job, or the arena cap is not set.
+#[tokio::test]
+async fn a_later_job_on_a_worker_gets_a_whole_jobs_cpu_time() {
+    let (key, file, instance) = prepared(&small(), 1);
+    let one = head(&["Ann"], &instance, 1);
+    let want = alone(&one, &file).unwrap();
+    // A first job that uses over a CPU second (a debug build), so a grant shows above the cap
+    // the worker started with.
+    let (big_key, big_file, big) = prepared(&Shape::heavy(), 1);
+    let names: Vec<String> = (0..40).map(|k| format!("P{k}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let big_head = head(&names, &big, 1);
+    let bin = own_binary("grant");
+    let limits = Limits { fill_cpu_secs: 30, fill_worker_jobs: 10, ..ON };
+    let pool = pool(&bin, limits);
+    // (soft, hard) CPU seconds of `pid`, from `/proc/<pid>/limits`.
+    let cpu = |pid: u32| {
+        let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+        let line = limits.lines().find(|l| l.starts_with("Max cpu time")).unwrap().to_owned();
+        let v: Vec<u64> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        (v[0], v[1])
+    };
+    // CPU seconds `pid` has used, over all its threads (clock ticks of 10 ms).
+    let used = |pid: u32| {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let after: Vec<u64> = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .skip(11)
+            .take(2)
+            .map(|x| x.parse().unwrap())
+            .collect();
+        (after[0] + after[1]) / 100
+    };
+    assert!(pool.fill(job(&big_head, &big_key, &big_file)).await.is_ok());
+    let pid = pool.idle_pids()[0];
+    assert_eq!(cpu(pid), (30, 300), "a fresh worker: one job's soft cap, its life's hard cap");
+    let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+    assert_eq!(env, format!("MALLOC_ARENA_MAX={}\0", config::FILL_MALLOC_ARENAS).into_bytes());
+    let before = used(pid);
+    assert!(before >= 1, "the first job used under a CPU second: the test shows nothing");
+    for _ in 0..3 {
+        let had = used(pid);
+        assert_eq!(pool.fill(job(&one, &key, &file)).await.as_ref(), Ok(&want));
+        assert_eq!(pool.idle_pids(), [pid], "kept");
+        // Granted before the job: what it had used then, rounded down, plus a job.
+        assert_eq!(cpu(pid), (had + 30, 300));
     }
+}
+
+/// A job that overruns its CPU time on a reused worker fails as a one-job child's would, and
+/// is not run again on a fresh worker (which would give it a second whole job's time). Fails
+/// when a worker stopped at its CPU cap is taken for a broken worker.
+#[tokio::test]
+async fn a_job_past_its_cpu_time_on_a_reused_worker_is_not_run_again() {
+    let (key, file, instance) = prepared(&small(), 1);
+    let small_head = head(&["Ann"], &instance, 1);
+    let want = alone(&small_head, &file).unwrap();
+    // A room far over one CPU second in a debug build.
+    let (big_key, big_file, big) = prepared(&Shape::heavy(), 1);
+    let names: Vec<String> = (0..300).map(|k| format!("P{k}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let big_head = head(&names, &big, 1);
+    let bin = own_binary("cpu-overrun");
+    let pool = pool(&bin, Limits { fill_cpu_secs: 1, fill_worker_jobs: 10, ..ON });
+    assert_eq!(pool.fill(job(&small_head, &key, &file)).await.as_ref(), Ok(&want));
+    assert_eq!(pool.idle_pids().len(), 1, "reused for the next job");
+    let failed = pool.fill(job(&big_head, &big_key, &big_file)).await.unwrap_err();
+    assert_eq!(failed, Failure::Broken("used more than its 1 CPU seconds and was stopped".into()));
+    assert!(pool.idle_pids().is_empty() && running(&bin).is_empty(), "{:?}", running(&bin));
 }
 
 /// Backpressure: jobs asked at once take a worker each up to the pool's size and wait in
@@ -550,7 +619,7 @@ fn a_starting_worker_is_in_sight_at_every_look() {
         let mut worker = std::process::Command::new("/usr/bin/prlimit")
             .args(["--as=1073741824", "--"])
             .arg(&*bin)
-            .args(["fill-job", "worker=1048576,1048576"])
+            .args(["fill-job", "worker=1048576,1048576", "1"])
             .env_clear()
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
@@ -582,7 +651,7 @@ fn a_starting_worker_is_in_sight_at_every_look() {
 #[test]
 fn a_worker_whose_server_is_gone_exits_by_itself() {
     let mut worker = std::process::Command::new(BIN)
-        .args(["fill-job", "worker=1048576,1048576"])
+        .args(["fill-job", "worker=1048576,1048576", "1"])
         .env_clear()
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -591,7 +660,16 @@ fn a_worker_whose_server_is_gone_exits_by_itself() {
     drop(worker.stdin.take());
     assert!(worker.wait().unwrap().success());
     // And a job name that only looks like a worker's is refused, not served.
-    let bad = std::process::Command::new(BIN).args(["fill-job", "worker=1"]).output().unwrap();
+    let bad = std::process::Command::new(BIN).args(["fill-job", "worker=1", "1"]).output().unwrap();
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("bad worker caps"));
+    // So is a thread count out of range.
+    for threads in ["0", "65", "x", ""] {
+        let bad = std::process::Command::new(BIN)
+            .args(["fill-job", "worker=1048576,1048576", threads])
+            .output()
+            .unwrap();
+        assert!(!bad.status.success(), "{threads:?}");
+        assert!(String::from_utf8_lossy(&bad.stderr).contains("threads"), "{threads:?}");
+    }
 }
