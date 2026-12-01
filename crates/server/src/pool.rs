@@ -512,6 +512,10 @@ impl Pool {
         if worker.jobs > 0 {
             // Read now, not after the last job: what it did since counts too.
             let granted = match pid.map(|pid| (pid, cpu_ms(pid))) {
+                // What it did since its last job may leave less than a whole job.
+                Some((_, Some(used))) if !has_cpu_left(used, l) => {
+                    Err("too little CPU time left for a whole job".to_owned())
+                }
                 Some((pid, Some(used))) => grant(pid, used, l).await,
                 _ => Err("its CPU time cannot be read".to_owned()),
             };
