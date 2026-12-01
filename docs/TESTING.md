@@ -34,7 +34,7 @@ Hard rules for every agent and human writing code here. They sit under the lint 
 
 - The e2e crate starts the **real server** on an ephemeral port against a real Postgres (a CI service container) and drives it with real WebSocket clients built on `sdk-core`. No mocks of our own code at this layer.
 - Each scenario owns a fresh database schema and room; scenarios run in parallel and never share state.
-- First scenarios, in order: connect and resume with a cursor; check a location and receive the item; duplicate `cid` is applied once; `kill -9` the server mid-batch and resume with zero loss or duplicates (gate 0 (c)); an old Archipelago client plays through `edge-compat`; compression negotiation (gate G-WS).
+- First scenarios, in order: connect and resume with a cursor; send a check and receive its item; duplicate `cid` is applied once; `kill -9` the server mid-batch and resume with zero loss or duplicates (gate 0 (c)); an old Archipelago client plays through `edge-compat`; compression negotiation (gate G-WS).
 - Browser end to end (host console, lobby, pairing) uses Playwright against the running server, once the web UI exists.
 - An e2e test that needs a sleep is a missing signal in the product: add the signal (an event, a metric), then wait on it.
 

@@ -2,7 +2,7 @@
 
 This repo is a proof of concept. It has to answer three questions, with tests as the evidence:
 
-1. **Does it work with what already exists?** Clients and games built for Archipelago connect to our server and play a real multiworld without noticing a difference.
+1. **Does it work with what already exists?** Clients and games built for Archipelago connect to our server and play a real room without noticing a difference.
 2. **Does our native protocol work?** A client written against our own protocol (doc 01 in the `constellation` design repo) plays a room, and plays in the *same* room as a client compatible with Archipelago.
 3. **Can real games move to data-only worlds?** A few existing games are written as `.rando` worlds (data only: doc 18, D-141) and generate seeds that match what they generate today on IDs, item pools and beatability.
 
@@ -26,7 +26,7 @@ Design references point at the `constellation` repo: `docs/design/NN-*.md`, deci
 | Milestone | Proves | Done when |
 |---|---|---|
 | **M0. Open for contributors** | People can join | License chosen, `CONTRIBUTING.md`, issues filed from this roadmap, CI green on a fork PR |
-| **M1. Real clients play** | Question 1 | Friends play a full multiworld on a hosted server with at least three different existing games, and the remaining gaps in `compat-status.md` that those games hit are closed |
+| **M1. Real clients play** | Question 1 | Friends play a full room on a hosted server with at least three different existing games, and the remaining gaps in `compat-status.md` that those games hit are closed |
 | **M2. Native round trip** | Question 2 | A native client (Rust SDK) and an existing client play in one room; each sees the other's items; restart in the middle loses nothing |
 | **M3. Games on the standard** | Question 3 | Archipela-Go plus two other worlds have a manifest that passes the validator and matches the original on IDs, item pools and beatability |
 | **M4. Findings report** | The POC verdict | Gate 0 numbers recorded as measured (doc 05 section 20), and a written list of what worked, what broke, and what the design must change |

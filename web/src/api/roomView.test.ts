@@ -66,7 +66,7 @@ describe('toFeed', () => {
   it('describes an own-world item, unnamed ids, joins, leaves, chat and goals', () => {
     expect(toFeed({ ...item, to: 1, to_name: 'Alice', flags: 0 }, 1)?.text).toBe('Alice found their Ocarina (Clock Town Chest)');
     expect(toFeed({ ...item, item_name: null, location_name: null, flags: 4 }, 1)).toMatchObject({
-      text: 'Alice sent item 126 to Bob (location 1)',
+      text: 'Alice sent item 126 to Bob (check 1)',
       item: { flag: 'trap' },
     });
     expect(toFeed({ kind: 'join', slot: 1, name: 'Alice' }, 1)).toMatchObject({ kind: 'join', text: 'Alice connected', slots: [1] });

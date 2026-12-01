@@ -1086,7 +1086,7 @@ impl P<'_> {
             let l = self.list()?;
             return Ok(self.node(start, Value::List(l)));
         }
-        let n = self.name("a place or a place group")?;
+        let n = self.name("a check or a check group")?;
         Ok(self.node(start, Value::Name(n.v)))
     }
 
@@ -1305,7 +1305,7 @@ keep_home = [lantern, rope]
 send_away = [crown_piece]
 start_with = { items = [boots], from_shuffle = [arrow x 10] }
 reveal_items = [pickaxe]
-reveal_places = [vault_altar]
+reveal_checks = [vault_altar]
 no_important_at = [well_bucket]
 important_at = [mine_cart]
 shared_deaths = on                         # my opt-in; the host must allow it
@@ -1339,7 +1339,7 @@ when goal = light_every_lamp {
 # By hand
 place pickaxe at mine_cart
 place rope at [vault_altar, cave_chest]
-place some_of(2, bomb_bag, lamp_oil, potion) at early_places if_possible
+place some_of(2, bomb_bag, lamp_oil, potion) at early_checks if_possible
 connect cave_mouth to mill_door one_way
 "#;
 
@@ -1402,7 +1402,7 @@ connect cave_mouth to mill_door one_way
             "settings for w\nwhen traps = lots and logic_level = expert 50% {\n  trap_mix = { slow = 20, ice = 80 }\n}\nwith 30% {\n  start_with = { items = [boots] }\n}\n",
         );
         ok(
-            "settings for w\nplace [potion x 3, rope] at [p1, p2, p3, p4]\nplace chance(rope 25%, boots 75%) at s copy 50%\nplace arrow x all at cave_places\nconnect a to one_of(b, c) 50%\nconnect a to b way_out\npin stone_golem at mill_arena in bosses\ncount = chance(5 60%, between(1, 3, low) 40%)\nlegacy {\n  old_thing = 3\n}\n",
+            "settings for w\nplace [potion x 3, rope] at [p1, p2, p3, p4]\nplace chance(rope 25%, boots 75%) at s copy 50%\nplace arrow x all at cave_checks\nconnect a to one_of(b, c) 50%\nconnect a to b way_out\npin stone_golem at mill_arena in bosses\ncount = chance(5 60%, between(1, 3, low) 40%)\nlegacy {\n  old_thing = 3\n}\n",
         );
     }
 

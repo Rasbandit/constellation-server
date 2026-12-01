@@ -379,7 +379,7 @@ pub fn explain(e: GenerateError, players: &[Player]) -> String {
     };
     match e {
         GenerateError::Fill(FillError::Stuck { item, player, attempts }) => format!(
-            "the fill could not place {}item `{item}` after {attempts} attempts: no reachable location was left for it\n  help: give `{item}` more places it can go early (checks with looser rules, or fewer items that need the same places), or lower its count",
+            "the fill could not place {}item `{item}` after {attempts} attempts: no reachable check was left for it\n  help: give `{item}` more checks it can go early (checks with looser rules, or fewer items that need the same checks), or lower its count",
             whose(player)
         ),
         GenerateError::Fill(FillError::Count { items, locations }) => format!(
@@ -468,8 +468,7 @@ pub fn spoiler_text(s: &Value) -> String {
     }
     line(
         &mut out,
-        "\nPlay order (progression items, by the sphere their location is first reachable in)"
-            .into(),
+        "\nPlay order (progression items, by the sphere their check is first reachable in)".into(),
     );
     for (k, ps) in &spheres {
         let label = if *k == u64::MAX { "?".to_owned() } else { k.to_string() };
@@ -506,7 +505,7 @@ pub fn spoiler_text(s: &Value) -> String {
         let shown = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
         for (player, r) in set {
             if multi {
-                line(&mut out, format!("  {player} (seat {})", r["seat"]));
+                line(&mut out, format!("  {player} (player {})", r["seat"]));
             }
             for (k, v) in r["options"].as_object().into_iter().flatten() {
                 line(&mut out, format!("{pad}{k}: {}", shown(v)));

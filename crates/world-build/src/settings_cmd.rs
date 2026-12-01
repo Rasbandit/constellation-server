@@ -134,7 +134,7 @@ pub enum Mode {
     Roll {
         /// The seed number.
         seed: u64,
-        /// The player (the lobby's seat), 1 when not given.
+        /// The player, 1 when not given.
         player: u32,
     },
     /// `rando plan FILE.randoset [--seed N] [--player N] [--json]`: what the file makes of
@@ -360,7 +360,7 @@ pub fn seed_number(v: &str) -> Result<u64, String> {
     })
 }
 
-/// `--player`'s number: the lobby's seat, from 1 (design doc 20 section 2.10).
+/// `--player`'s number: the player, from 1 (design doc 20 section 2.10).
 pub fn player_number(v: &str) -> Result<u32, String> {
     v.parse::<u32>()
         .ok()

@@ -2,8 +2,9 @@
 //! and the common vocabulary of doc 15 section 4, which the platform owns and this crate ships
 //! (doc 20 section 2.5).
 //!
-//! A reader of `schema/1` ignores keys it does not know (the writer's rule, `world-build`'s
-//! `schema.rs`), so a key the build tool adds later still reads.
+//! A reader of `schema/2` ignores keys it does not know (the writer's rule, `world-build`'s
+//! `schema.rs`), so a key the build tool adds later still reads. `schema/2` renamed `places`
+//! and `place_groups` to `checks` and `check_groups`, so a `schema/1` pack is refused.
 
 use alloc::borrow::ToOwned;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -14,8 +15,8 @@ use alloc::vec::Vec;
 use rando_limits::Limits;
 use serde_json::{Map, Value, json};
 
-/// The `format` this reader knows.
-pub const FORMAT: &str = "schema/1";
+/// The `format` this reader knows, and the one `world-build` writes.
+pub const FORMAT: &str = "schema/2";
 
 /// What a list option's names are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,8 +25,8 @@ pub enum Of {
     Words(Vec<String>),
     /// Item names and item groups.
     Items,
-    /// Place names and place groups.
-    Places,
+    /// Check names and check groups.
+    Checks,
     /// Item link names, which the room declares (`shared_items`, doc 20 section 3); any name.
     Links,
 }
@@ -151,12 +152,12 @@ pub struct Schema {
     pub order: Vec<String>,
     /// Items by name.
     pub items: BTreeMap<String, Item>,
-    /// Place names.
-    pub places: BTreeSet<String>,
+    /// Check names.
+    pub checks: BTreeSet<String>,
     /// Item groups and their members.
     pub item_groups: BTreeMap<String, Vec<String>>,
-    /// Place groups and their members.
-    pub place_groups: BTreeMap<String, Vec<String>>,
+    /// Check groups and their members.
+    pub check_groups: BTreeMap<String, Vec<String>>,
     /// Door names.
     pub doors: BTreeSet<String>,
     /// Shuffles by name.
@@ -172,12 +173,12 @@ pub struct Schema {
 
 /// The built-in item groups (doc 20 section 2.13).
 pub const EVERY_ITEM: &str = "every_item";
-/// The built-in place group of every place.
-pub const EVERY_PLACE: &str = "every_place";
-/// The places reachable from the start, known per seed.
-pub const EARLY_PLACES: &str = "early_places";
-/// Every other place, known per seed.
-pub const LATER_PLACES: &str = "later_places";
+/// The built-in check group of every check.
+pub const EVERY_CHECK: &str = "every_check";
+/// The checks reachable from the start, known per seed.
+pub const EARLY_CHECKS: &str = "early_checks";
+/// Every other check, known per seed.
+pub const LATER_CHECKS: &str = "later_checks";
 
 /// The screen section of the common keys (doc 15 section 2.5).
 const WITH_OTHERS: &str = "Playing with others";
@@ -249,15 +250,15 @@ fn common() -> Vec<Opt> {
         Opt {
             scope: Scope::Knowledge,
             aliases: &["start_location_hints"],
-            ..opt("reveal_places", "Show what is at these places", set(Of::Places), json!([]))
+            ..opt("reveal_checks", "Show what is at these checks", set(Of::Checks), json!([]))
         },
         Opt {
             aliases: &["exclude_locations"],
-            ..opt("no_important_at", "Never put important items here", set(Of::Places), json!([]))
+            ..opt("no_important_at", "Never put important items here", set(Of::Checks), json!([]))
         },
         Opt {
             aliases: &["priority_locations"],
-            ..opt("important_at", "Put important items here", set(Of::Places), json!([]))
+            ..opt("important_at", "Put important items here", set(Of::Checks), json!([]))
         },
         Opt {
             aliases: &["item_links"],
@@ -330,7 +331,7 @@ fn option_kind(o: &Map<String, Value>, key: &str) -> Result<(Kind, Value), Strin
     let of = |o: &Map<String, Value>| -> Result<Of, String> {
         match o.get("of") {
             Some(Value::String(s)) if s == "items" => Ok(Of::Items),
-            Some(Value::String(s)) if s == "places" => Ok(Of::Places),
+            Some(Value::String(s)) if s == "checks" => Ok(Of::Checks),
             Some(v @ Value::Array(_)) => Ok(Of::Words(str_list(v, "`of`")?)),
             _ => Err(format!("option `{key}` has no `of`")),
         }
@@ -489,9 +490,9 @@ impl Schema {
             options,
             order,
             items,
-            places: names(v.get("places"), "places")?.into_iter().map(|p| p.0).collect(),
+            checks: names(v.get("checks"), "checks")?.into_iter().map(|p| p.0).collect(),
             item_groups: groups("item_groups")?,
-            place_groups: groups("place_groups")?,
+            check_groups: groups("check_groups")?,
             doors: names(v.get("doors"), "doors")?.into_iter().map(|p| p.0).collect(),
             shuffles,
             offers: str_list(v.get("offers").unwrap_or(&json!([])), "`offers`")?
@@ -506,8 +507,8 @@ impl Schema {
     }
 
     /// The names `name` stands for in a list of `of`: itself, a group's members, or every item
-    /// or place for the built-in groups (doc 20 section 2.13). `None` for a name it does not
-    /// take; `early_places` and `later_places`, known only per seed, stand for no name here.
+    /// or check for the built-in groups (doc 20 section 2.13). `None` for a name it does not
+    /// take; `early_checks` and `later_checks`, known only per seed, stand for no name here.
     #[must_use]
     pub fn members(&self, of: &Of, name: &str) -> Option<Vec<String>> {
         let one = || Some(Vec::from([name.to_owned()]));
@@ -517,10 +518,10 @@ impl Schema {
             Of::Items if self.items.contains_key(name) => one(),
             Of::Items if name == EVERY_ITEM => Some(self.items.keys().cloned().collect()),
             Of::Items => self.item_groups.get(name).cloned(),
-            Of::Places if self.places.contains(name) => one(),
-            Of::Places if name == EVERY_PLACE => Some(self.places.iter().cloned().collect()),
-            Of::Places if name == EARLY_PLACES || name == LATER_PLACES => Some(Vec::new()),
-            Of::Places => self.place_groups.get(name).cloned(),
+            Of::Checks if self.checks.contains(name) => one(),
+            Of::Checks if name == EVERY_CHECK => Some(self.checks.iter().cloned().collect()),
+            Of::Checks if name == EARLY_CHECKS || name == LATER_CHECKS => Some(Vec::new()),
+            Of::Checks => self.check_groups.get(name).cloned(),
         }
     }
 
@@ -560,7 +561,7 @@ mod tests {
         assert!(matches!(s.options["relics_needed"].kind, Kind::Range { min: 1, max: 4, .. }));
         assert_eq!(s.items["blade"].copies, Some(3));
         assert!(s.items["coin"].filler);
-        assert!(s.places.contains("anvil") && s.doors.contains("mill_door"));
+        assert!(s.checks.contains("anvil") && s.doors.contains("mill_door"));
         assert!(s.options["shared_deaths"].needs_offer && s.offers.is_empty());
         assert_eq!(s.options["hint_price"].kind, Kind::Room);
     }
@@ -580,7 +581,7 @@ mod tests {
         assert!(matches!(&s.options["title"].kind, Kind::Choice { or_text: Some(16), .. }));
         assert_eq!(s.options["lamp_color"].scope, Scope::Cosmetic);
         assert_eq!(s.item_groups["tools"], ["boots", "pickaxe", "rope"]);
-        assert_eq!(s.place_groups["cave_places"].len(), 2);
+        assert_eq!(s.check_groups["cave_checks"].len(), 2);
         assert!(s.shuffles["bosses"].slots.contains("mill_arena"));
         assert!(s.offers.contains("shared_deaths"));
         assert!(s.presets.contains_key("relaxed"));
@@ -589,8 +590,17 @@ mod tests {
     #[test]
     fn a_bad_schema_is_refused() {
         assert!(Schema::parse("{", &L).is_err());
-        assert!(Schema::parse(r#"{"format":"schema/2","world":"w","version":"1"}"#, &L).is_err());
-        let common = r#"{"format":"schema/1","world":"w","version":"1","options":[{"key":"keep_home","kind":"toggle","default":false}]}"#;
+        // A pack built before checks were named checks says `schema/1`: refused, naming the format.
+        let old = r#"{"format":"schema/1","world":"w","version":"1","places":[{"name":"c"}]}"#;
+        assert!(Schema::parse(old, &L).unwrap_err().contains("this reader knows \"schema/2\""));
+        let of = |o: &str| {
+            format!(
+                r#"{{"format":"schema/2","world":"w","version":"1","options":[{{"key":"t","kind":"set","of":"{o}","default":[]}}]}}"#
+            )
+        };
+        assert!(Schema::parse(&of("checks"), &L).is_ok());
+        assert!(Schema::parse(&of("places"), &L).unwrap_err().contains("has no `of`"));
+        let common = r#"{"format":"schema/2","world":"w","version":"1","options":[{"key":"keep_home","kind":"toggle","default":false}]}"#;
         assert!(Schema::parse(common, &L).unwrap_err().contains("common key"));
         let small = Limits { package_max_settings_bytes: 10, ..L };
         assert!(

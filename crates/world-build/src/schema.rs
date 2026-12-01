@@ -2,18 +2,16 @@
 //! checked against, so the checker and the web screen never run the world compiler. Options
 //! in declaration order (the order a screen shows them), then the names a setting may hold.
 //!
-//! Versioning: a reader of `schema/1` ignores keys it does not know, so a key added later
-//! stays `schema/1`; a key whose meaning changes makes `schema/2`.
+//! Versioning: a reader ignores keys it does not know, so a key added later keeps the format;
+//! a key renamed or whose meaning changes bumps it (`schema/2` renamed `places` to `checks`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rando_settings::schema::FORMAT;
 use serde_json::{Value, json};
 
 use crate::lower::OptTy;
 use crate::world::{Model, NOTHING};
-
-/// The schema's `format` value.
-pub(crate) const FORMAT: &str = "schema/1";
 
 /// The one language labels are written in today.
 const LANG: &str = "en";
@@ -70,9 +68,9 @@ pub(crate) fn of(
             v
         })
         .collect();
-    // Every list holds objects, so an entry can gain keys within `schema/1`.
+    // Every list holds objects, so an entry can gain keys within one format.
     let named = |n: &Value| json!({"name": n});
-    let places: Vec<Value> =
+    let checks: Vec<Value> =
         manifest["locations"].as_array().into_iter().flatten().map(|x| named(&x["key"])).collect();
     let regions = manifest["regions"].as_array().into_iter().flatten();
     let doors: BTreeSet<&str> = regions
@@ -85,7 +83,7 @@ pub(crate) fn of(
         "version": meta.version,
         "options": options,
         "items": items,
-        "places": places,
+        "checks": checks,
         "strings": strings,
         "doors": doors.into_iter().map(|d| named(&json!(d))).collect::<Vec<_>>(),
     }))

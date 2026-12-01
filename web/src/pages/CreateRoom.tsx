@@ -270,7 +270,7 @@ export function CreateRoom() {
           <Card title={<StepTitle n={3} text="Game files (APWorlds)" />}>
             <div className="help">
               <p>
-                An <strong>APWorld</strong> describes one game: its items, locations and rules. You need one per game, not per player;
+                An <strong>APWorld</strong> describes one game: its items, checks and rules. You need one per game, not per player;
                 two players of the same game share it. Games built into the server need none.
               </p>
               <p>
@@ -550,10 +550,10 @@ export function RulesForm({ rules, onChange }: { rules: RoomRules; onChange: (r:
     <div className="rules">
       <label className="field">
         <span>
-          Hint cost: <strong>{rules.hintCostPct}%</strong> of a world's locations
+          Hint cost: <strong>{rules.hintCostPct}%</strong> of a world's checks
         </span>
         <input type="range" min={0} max={100} step={5} value={rules.hintCostPct} onChange={(e) => set('hintCostPct', Number(e.target.value))} />
-        <span className="small muted">{rules.hintCostPct === 0 ? 'Hints are free.' : 'Points come from checking locations.'}</span>
+        <span className="small muted">{rules.hintCostPct === 0 ? 'Hints are free.' : 'Points come from checks.'}</span>
       </label>
       <div className="row">
         <label className="field">

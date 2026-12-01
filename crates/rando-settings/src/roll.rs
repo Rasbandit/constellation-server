@@ -14,7 +14,7 @@
 //! is final), then every surprise still left is drawn, then the results are checked against
 //! the options' own limits (a `+=` can overfill a list). Placements get their chance and
 //! their item draws here; where each copy lands is drawn by the generator from the same
-//! stream, as the fill starts, since only it knows which places exist and are free (2.11).
+//! stream, as the fill starts, since only it knows which checks exist and are free (2.11).
 
 use alloc::borrow::ToOwned;
 use alloc::collections::BTreeSet;
@@ -27,7 +27,7 @@ use spec_rng::SpecRng;
 
 use crate::ast::Op;
 use crate::canon::{apply, hash};
-use crate::schema::{EARLY_PLACES, Kind, LATER_PLACES, Of, Opt, Schema};
+use crate::schema::{EARLY_CHECKS, Kind, LATER_CHECKS, Of, Opt, Schema};
 
 /// One `place` line, rolled.
 #[derive(Debug, Clone)]
@@ -39,9 +39,9 @@ pub struct Place {
     /// The items it takes, groups expanded, each with its copies (`None` for `x all`); drawn
     /// when the line draws them. Empty when it does not apply.
     pub items: Vec<(String, Option<i64>)>,
-    /// Its candidate places, groups expanded and sorted; `early_places` and `later_places`
+    /// Its candidate checks, groups expanded and sorted; `early_checks` and `later_checks`
     /// stay as names, known only once the fill starts.
-    pub places: Vec<String>,
+    pub checks: Vec<String>,
     /// The rest of its stream, for the position draws.
     pub rng: SpecRng,
 }
@@ -127,7 +127,7 @@ impl R<'_> {
                     let pool: BTreeSet<String> = match of {
                         Of::Words(w) => w.iter().cloned().collect(),
                         Of::Items => self.s.items.keys().cloned().collect(),
-                        Of::Places => self.s.places.clone(),
+                        Of::Checks => self.s.checks.clone(),
                         Of::Links => return Err(bad()),
                     };
                     Self::subset(pool, None, *count, *copies, rng)
@@ -362,19 +362,19 @@ pub fn roll(j: &Value, s: &Schema, seed: u64, seat: u32) -> Result<Rolled, Strin
         let chance = p["chance"].as_i64().unwrap_or(100);
         let applies = chance >= 100 || R::int(&mut rng, 1, 100)? <= chance;
         let items = if applies { r.items(&p["items"], &mut rng)? } else { Vec::new() };
-        let mut places = BTreeSet::new();
-        for n in p["places"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            if n == EARLY_PLACES || n == LATER_PLACES {
-                places.insert(n.to_owned());
+        let mut checks = BTreeSet::new();
+        for n in p["checks"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if n == EARLY_CHECKS || n == LATER_CHECKS {
+                checks.insert(n.to_owned());
                 continue;
             }
-            places.extend(s.members(&Of::Places, n).ok_or_else(|| format!("no place '{n}'"))?);
+            checks.extend(s.members(&Of::Checks, n).ok_or_else(|| format!("no check '{n}'"))?);
         }
         place.push(Place {
             line: p.clone(),
             applies,
             items,
-            places: places.into_iter().collect(),
+            checks: checks.into_iter().collect(),
             rng,
         });
     }
@@ -420,7 +420,7 @@ impl Rolled {
                     .map(|(n, c)| json!([n, c.map_or(json!("all"), |c| json!(c))]))
                     .collect();
                 v["take"] = json!(take);
-                v["at"] = json!(p.places);
+                v["at"] = json!(p.checks);
                 v
             })
             .collect();

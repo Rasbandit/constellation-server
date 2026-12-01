@@ -21,7 +21,7 @@ use crate::ast::{
 };
 use crate::diag;
 use crate::schema::{
-    EARLY_PLACES, EVERY_ITEM, EVERY_PLACE, Kind, LATER_PLACES, Of, Opt, Schema, Scope,
+    EARLY_CHECKS, EVERY_CHECK, EVERY_ITEM, Kind, LATER_CHECKS, Of, Opt, Schema, Scope,
 };
 
 /// The settings format this crate reads (doc 20 section 11.1).
@@ -864,9 +864,9 @@ impl C<'_> {
             Of::Items if s.items.contains_key(name) => Some(1),
             Of::Items if name == EVERY_ITEM => Some(s.items.len()),
             Of::Items => s.item_groups.get(name).map(Vec::len),
-            Of::Places if s.places.contains(name) => Some(1),
-            Of::Places if name == EVERY_PLACE => Some(s.places.len()),
-            Of::Places if name == EARLY_PLACES || name == LATER_PLACES => {
+            Of::Checks if s.checks.contains(name) => Some(1),
+            Of::Checks if name == EVERY_CHECK => Some(s.checks.len()),
+            Of::Checks if name == EARLY_CHECKS || name == LATER_CHECKS => {
                 if !place {
                     let msg = format!(
                         "`{name}` is known only once the seed is made, so it may stand only after `place ... at`."
@@ -876,7 +876,7 @@ impl C<'_> {
                 }
                 Some(0)
             }
-            Of::Places => s.place_groups.get(name).map(Vec::len),
+            Of::Checks => s.check_groups.get(name).map(Vec::len),
         };
         if let Some(n) = size {
             if !self.count_expanded(n, pos) {
@@ -889,9 +889,9 @@ impl C<'_> {
                 "an item",
                 s.items.keys().chain(s.item_groups.keys()).map(String::as_str).collect(),
             ),
-            Of::Places => (
-                "a place",
-                s.places.iter().chain(s.place_groups.keys()).map(String::as_str).collect(),
+            Of::Checks => (
+                "a check",
+                s.checks.iter().chain(s.check_groups.keys()).map(String::as_str).collect(),
             ),
             Of::Words(w) => ("a word this option takes", w.iter().map(String::as_str).collect()),
             Of::Links => unreachable!(),
@@ -1352,14 +1352,14 @@ impl C<'_> {
             }
             Items::Pick(_) => return None,
         };
-        // The candidate places; `None` when per-seed groups make them unknown until generation.
+        // The candidate checks; `None` when per-seed groups make them unknown until generation.
         let mut written: Vec<String> = Vec::new();
         let mut known: Option<BTreeSet<String>> = Some(BTreeSet::new());
         let list: Vec<(String, Pos)> = match &places.v {
             V::Name(n) => Vec::from([(n.clone(), places.pos)]),
             V::List(es) => {
                 if let Some(e) = es.iter().find(|e| e.v.count.is_some()) {
-                    let msg = "A place takes one item at a time: places have no counts.".into();
+                    let msg = "A check takes one item at a time: checks have no counts.".into();
                     self.err("settings.bad_value", e.pos, msg, None);
                     return None;
                 }
@@ -1368,10 +1368,10 @@ impl C<'_> {
             _ => Vec::new(),
         };
         for (n, at) in list {
-            if n == EARLY_PLACES || n == LATER_PLACES {
+            if n == EARLY_CHECKS || n == LATER_CHECKS {
                 known = None;
             }
-            match self.expand(&Of::Places, &n, at, true) {
+            match self.expand(&Of::Checks, &n, at, true) {
                 Some(m) => {
                     if let Some(k) = &mut known {
                         k.extend(m);
@@ -1392,14 +1392,14 @@ impl C<'_> {
             && copies > k.len() as i64
         {
             let msg = format!(
-                "This places {copies} copies at {} places; each copy needs a place of its own.",
+                "This places {copies} copies at {} checks; each copy needs a check of its own.",
                 k.len()
             );
             self.err(
                 "settings.placement",
                 pos,
                 msg,
-                Some("list more places, or place fewer copies".into()),
+                Some("list more checks, or place fewer copies".into()),
             );
             return None;
         }
@@ -1407,7 +1407,7 @@ impl C<'_> {
         let single = known.as_ref().filter(|k| k.len() == 1).and_then(|k| k.first().cloned());
         let json = json!({
             "items": items_json,
-            "places": written,
+            "checks": written,
             "copy": copy,
             "if_possible": if_possible,
             "chance": chance.map_or(100, |c| c.0),
@@ -1614,11 +1614,27 @@ pub(crate) mod tests {
             json!({"items": [["boots", 1]], "from_shuffle": [["arrow", 10]]})
         );
         assert_eq!(
-            plain("no_important_at = [every_place]\n", "no_important_at").as_array().unwrap().len(),
+            plain("no_important_at = [every_check]\n", "no_important_at").as_array().unwrap().len(),
             10
         );
         // NFC: a decomposed e-acute is stored composed.
         assert_eq!(plain("greeting = \"Caf\u{65}\u{301}\"\n", "greeting"), json!("Caf\u{e9}"));
+    }
+
+    /// The glossary rename (doc 20 section 20.10 item 3): the place-word keys say "check", and
+    /// the old names are unknown, with no alias.
+    #[test]
+    fn check_words_parse_and_place_words_are_unknown() {
+        assert!(keys("reveal_checks = [vault_altar, cave_checks]\n").is_empty());
+        assert!(keys("no_important_at = [every_check]\nplace rope at early_checks\n").is_empty());
+        assert!(keys("place rope at later_checks\n").is_empty());
+        assert_eq!(keys("reveal_places = [vault_altar]\n"), ["settings.unknown_option"]);
+        assert_eq!(keys("no_important_at = [every_place]\n"), ["settings.unknown_name"]);
+        assert_eq!(keys("no_important_at = [cave_places]\n"), ["settings.unknown_name"]);
+        assert_eq!(keys("place rope at early_places\n"), ["settings.unknown_name"]);
+        assert_eq!(keys("place rope at later_places\n"), ["settings.unknown_name"]);
+        let m = msgs("no_important_at = [every_place]\n");
+        assert!(m.iter().any(|m| m.contains("'every_place' is not a check in")), "{m:?}");
     }
 
     #[test]
@@ -1639,8 +1655,8 @@ pub(crate) mod tests {
         assert_eq!(keys("start_with = { items = [rope x all] }\n"), ["settings.placement"]);
         assert_eq!(keys("start_with = { from_shuffle = [rope x 2] }\n"), ["settings.placement"]);
         assert_eq!(keys("start_with = { item = [rope] }\n"), ["settings.bad_value"]);
-        assert_eq!(keys("reveal_places = [early_places]\n"), ["settings.bad_value"]);
-        assert_eq!(keys("reveal_places = [vault_alter]\n"), ["settings.unknown_name"]);
+        assert_eq!(keys("reveal_checks = [early_checks]\n"), ["settings.bad_value"]);
+        assert_eq!(keys("reveal_checks = [vault_alter]\n"), ["settings.unknown_name"]);
         assert_eq!(keys("lamp_color = blue\n"), ["settings.bad_value"]);
     }
 
@@ -1782,7 +1798,7 @@ pub(crate) mod tests {
     #[test]
     fn placements_check_names_and_copies() {
         let (l, e) = run(
-            "settings for lanternfall\nplace pickaxe at mine_cart\nplace [potion x 3, rope] at [p1, p2, p3, p4]\nplace arrow x all at cave_places copy\nplace some_of(2, bomb_bag, lamp_oil, potion) at early_places if_possible\nconnect cave_mouth to one_of(mill_door, well_door) way_out 50%\npin stone_golem at mill_arena in bosses\n",
+            "settings for lanternfall\nplace pickaxe at mine_cart\nplace [potion x 3, rope] at [p1, p2, p3, p4]\nplace arrow x all at cave_checks copy\nplace some_of(2, bomb_bag, lamp_oil, potion) at early_checks if_possible\nconnect cave_mouth to one_of(mill_door, well_door) way_out 50%\npin stone_golem at mill_arena in bosses\n",
         );
         let e: Vec<String> = e.iter().map(ToString::to_string).collect();
         assert_eq!(
@@ -1794,7 +1810,7 @@ pub(crate) mod tests {
         assert_eq!(l.place[0].single.as_deref(), Some("mine_cart"));
         assert_eq!(
             l.place[1].json,
-            json!({"items": [["potion", 3], ["rope", 1]], "places": ["p1", "p2", "p3", "p4"], "copy": false, "if_possible": false, "chance": 100})
+            json!({"items": [["potion", 3], ["rope", 1]], "checks": ["p1", "p2", "p3", "p4"], "copy": false, "if_possible": false, "chance": 100})
         );
         assert_eq!(
             l.place[2].json["items"],
@@ -1875,7 +1891,7 @@ pub(crate) mod tests {
         let items: Vec<String> =
             (0..50_000).map(|i| format!("{{\"name\":\"i{i}\",\"copies\":1}}")).collect();
         let schema = format!(
-            "{{\"format\":\"schema/1\",\"world\":\"big\",\"version\":\"1.0.0\",\"items\":[{}]}}",
+            "{{\"format\":\"schema/2\",\"world\":\"big\",\"version\":\"1.0.0\",\"items\":[{}]}}",
             items.join(",")
         );
         let s = Schema::parse(&schema, &L).unwrap();
@@ -1921,7 +1937,7 @@ pub(crate) mod tests {
             keys("connect cave_mouth to one_of(mill_door, mill_door)\n"),
             ["settings.surprise_shape"]
         );
-        let empty = r#"{"format":"schema/1","world":"w","version":"1.0.0","options":[{"key":"t","kind":"set","of":"items","default":[]}],"items":[{"name":"a","copies":1}],"item_groups":[{"name":"none","members":[]}]}"#;
+        let empty = r#"{"format":"schema/2","world":"w","version":"1.0.0","options":[{"key":"t","kind":"set","of":"items","default":[]}],"items":[{"name":"a","copies":1}],"item_groups":[{"name":"none","members":[]}]}"#;
         let s = Schema::parse(empty, &L).unwrap();
         let k = |body: &str| -> Vec<String> {
             let (f, _) = parse(&format!("settings for w\n{body}"), "f", &L);
@@ -1949,7 +1965,7 @@ pub(crate) mod tests {
             keys("when goal = light_every_lamp {\n  trap_mix += { slow = 1, slow = 2 }\n}\n"),
             ["settings.bad_value"]
         );
-        let no_default = r#"{"format":"schema/1","world":"w","version":"1","options":[{"key":"a","kind":"toggle"}]}"#;
+        let no_default = r#"{"format":"schema/2","world":"w","version":"1","options":[{"key":"a","kind":"toggle"}]}"#;
         assert!(Schema::parse(no_default, &L).unwrap_err().contains("default"));
     }
 
