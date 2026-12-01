@@ -438,8 +438,8 @@ async fn a_worker_is_replaced_when_its_size_or_its_cpu_time_leave_the_next_job_t
     let head = head(&["Ann"], &instance, 1);
     let want = alone(&head, &file).unwrap();
     // One percent of the cap is less than any process's address space; a life of two
-    // one-second jobs has no room for a second once the first used any CPU and a second is
-    // kept in hand.
+    // one-second jobs has no room for a second job once a second is kept in hand, whatever
+    // the first used (none, as read in clock ticks, on a fast machine).
     let at_once = [
         ("size", Limits { fill_worker_recycle_percent: 1, ..ON }),
         ("cpu", Limits { fill_cpu_secs: 1, fill_worker_jobs: 2, ..ON }),

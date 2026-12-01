@@ -321,7 +321,7 @@ const SIGXCPU: i32 = 24;
 fn has_cpu_left(cpu_ms: u128, l: &Limits) -> bool {
     let job = u128::from(l.fill_cpu_secs) * 1000;
     let worst = cpu_ms + job + u128::from(config::FILL_WORKER_CPU_MARGIN_MS);
-    worst <= u128::from(worker_cpu_secs(l)) * 1000
+    worst < u128::from(worker_cpu_secs(l)) * 1000
 }
 
 /// CPU time process `pid` has used over all its threads, ms (`/proc/<pid>/stat`, user and

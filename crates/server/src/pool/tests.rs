@@ -306,7 +306,7 @@ async fn the_world_is_sent_on_a_miss_only_and_the_seed_is_the_same_cold_and_warm
 /// A worker's hard CPU cap covers `fill_worker_jobs` whole jobs; it is replaced while one more
 /// whole job (`fill_cpu_secs`, all its threads) and a margin still fit under it, so a later
 /// job is never cut short by what earlier ones used. With the design limits (120 CPU seconds
-/// a job, 256 jobs, a second in hand) that is up to 30,599 s used.
+/// a job, 256 jobs, a second in hand) that is under 30,599 s used.
 #[test]
 fn a_worker_is_replaced_before_its_cpu_cap_could_end_a_job_that_did_nothing_wrong() {
     let l = Limits::DESIGN;
@@ -314,8 +314,8 @@ fn a_worker_is_replaced_before_its_cpu_cap_could_end_a_job_that_did_nothing_wron
     assert_eq!(config::FILL_WORKER_CPU_MARGIN_MS, 1000);
     assert_eq!(worker_cpu_secs(&l), 30_720);
     assert!(has_cpu_left(0, &l));
-    assert!(has_cpu_left(30_599_000, &l));
-    assert!(!has_cpu_left(30_599_001, &l), "a second is kept in hand");
+    assert!(has_cpu_left(30_598_999, &l));
+    assert!(!has_cpu_left(30_599_000, &l), "a second is kept in hand");
     assert!(!has_cpu_left(0, &Limits { fill_worker_jobs: 1, ..l }), "one job, no second");
     assert!(has_cpu_left(118_999, &Limits { fill_worker_jobs: 2, ..l }));
     assert!(!has_cpu_left(u128::MAX / 4, &l));
