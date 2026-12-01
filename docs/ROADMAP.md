@@ -16,7 +16,7 @@ Design references point at the `constellation` repo: `docs/design/NN-*.md`, deci
 - With a database URL set, the room log is in Postgres and survives `kill -9`; without one it is in memory.
 - A seed made by Archipelago's own generator converts to our bundle (`tools/ap-import`).
 - The fill: `crates/data-fill` makes a seed from a data-only world manifest (#81), for several players in one room (#95), with one fill method on one path (#222). Rules are compiled into a bytecode rules section and evaluated inside `data-fill` (#81, #205); the separate evaluator crate with shared test vectors (#28) is not built. `crates/rule-ops` holds only the comparison operators that `data-fill` and `world-build` share.
-- The language and CLI: the `.rando` authoring language and the `rando` tool with `check`, `fmt`, `build` and `generate` (#223), then a second grammar round (#228); the lexer is its own crate, `crates/rando-syntax` (#232). The validator issue #27 is closed, by hand, with a comment that #223 did the work.
+- The language and CLI: the `.rando` authoring language and the `rando` tool with `validate`, `fmt`, `build`, `generate`, `test` and `plan` (#223), then a second grammar round (#228); the lexer is its own crate, `crates/rando-syntax` (#232). The validator issue #27 is closed, by hand, with a comment that #223 did the work.
 - Packaging: `rando.toml`, `rando.lock` and `rando pack` (#230).
 - The settings schema: option scope and labels, and `settings.json` in the package (#231).
 - Not started: the native edge (`edge-native`) and the client SDK (no such crates on main).
