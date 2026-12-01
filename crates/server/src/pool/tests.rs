@@ -322,6 +322,39 @@ fn a_worker_is_replaced_before_its_cpu_cap_could_end_a_job_that_did_nothing_wron
     assert_eq!(worker_cpu_secs(&Limits { fill_worker_jobs: usize::MAX, ..l }), u64::MAX);
 }
 
+/// A grant raises a process's soft CPU cap to what it has used, rounded down, plus one job,
+/// and keeps its hard cap; never past the hard cap. Fails without the grant (the soft cap
+/// stays the one the process started with).
+#[tokio::test]
+async fn a_grant_raises_the_soft_cpu_cap_to_what_was_used_plus_a_job() {
+    let l = Limits { fill_cpu_secs: 5, fill_worker_jobs: 10, ..Limits::DESIGN };
+    let mut child = tokio::process::Command::new(crate::sandbox::PRLIMIT)
+        .args(["--cpu=5:50", "--", "sleep", "30"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap();
+    let cpu = || {
+        let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+        let line = limits.lines().find(|l| l.starts_with("Max cpu time")).unwrap().to_owned();
+        let v: Vec<u64> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        // `unlimited` until `prlimit` has set them.
+        (v.first().copied().unwrap_or(0), v.get(1).copied().unwrap_or(0))
+    };
+    // Until `prlimit` has set its caps and run `sleep` in its place.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while cpu() != (5, 50) {
+        assert!(std::time::Instant::now() < deadline, "the caps were never set");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    grant(pid, 3_999, &l).await.unwrap();
+    assert_eq!(cpu(), (8, 50), "3 s used, rounded down, plus a 5 s job");
+    grant(pid, 47_000, &l).await.unwrap();
+    assert_eq!(cpu(), (50, 50), "never past the hard cap");
+    child.kill().await.unwrap();
+    assert!(grant(u32::MAX, 0, &l).await.is_err(), "no process");
+}
+
 /// The CPU time of a process is read over all its threads: this test process has used some,
 /// and a process that is gone has none to read.
 #[test]

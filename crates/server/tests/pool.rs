@@ -453,16 +453,22 @@ async fn a_worker_is_replaced_when_its_size_or_its_cpu_time_leave_the_next_job_t
 }
 
 /// Every job on a worker gets what a one-job child gets: before a later job the worker's soft
-/// CPU cap is what it has used, rounded up, plus `fill_cpu_secs`, under a hard cap for its
+/// CPU cap is what it has used, rounded down, plus `fill_cpu_secs`, under a hard cap for its
 /// life; and the worker runs with the malloc arena cap and nothing else in its environment.
 /// Fails if earlier jobs' CPU time counts against a later job, or the arena cap is not set.
 #[tokio::test]
 async fn a_later_job_on_a_worker_gets_a_whole_jobs_cpu_time() {
     let (key, file, instance) = prepared(&small(), 1);
-    let head = head(&["Ann"], &instance, 1);
-    let want = alone(&head, &file).unwrap();
+    let one = head(&["Ann"], &instance, 1);
+    let want = alone(&one, &file).unwrap();
+    // A first job that uses over a CPU second (a debug build), so a grant shows above the cap
+    // the worker started with.
+    let (big_key, big_file, big) = prepared(&Shape::heavy(), 1);
+    let names: Vec<String> = (0..40).map(|k| format!("P{k}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let big_head = head(&names, &big, 1);
     let bin = own_binary("grant");
-    let limits = Limits { fill_cpu_secs: 5, fill_worker_jobs: 10, ..ON };
+    let limits = Limits { fill_cpu_secs: 30, fill_worker_jobs: 10, ..ON };
     let pool = pool(&bin, limits);
     // (soft, hard) CPU seconds of `pid`, from `/proc/<pid>/limits`.
     let cpu = |pid: u32| {
@@ -471,18 +477,33 @@ async fn a_later_job_on_a_worker_gets_a_whole_jobs_cpu_time() {
         let v: Vec<u64> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
         (v[0], v[1])
     };
-    assert_eq!(pool.fill(job(&head, &key, &file)).await.as_ref(), Ok(&want));
+    // CPU seconds `pid` has used, over all its threads (clock ticks of 10 ms).
+    let used = |pid: u32| {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let after: Vec<u64> = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .skip(11)
+            .take(2)
+            .map(|x| x.parse().unwrap())
+            .collect();
+        (after[0] + after[1]) / 100
+    };
+    assert!(pool.fill(job(&big_head, &big_key, &big_file)).await.is_ok());
     let pid = pool.idle_pids()[0];
-    assert_eq!(cpu(pid), (5, 50), "a fresh worker: one job's soft cap, its life's hard cap");
+    assert_eq!(cpu(pid), (30, 300), "a fresh worker: one job's soft cap, its life's hard cap");
     let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
     assert_eq!(env, format!("MALLOC_ARENA_MAX={}\0", config::FILL_MALLOC_ARENAS).into_bytes());
+    let before = used(pid);
+    assert!(before >= 1, "the first job used under a CPU second: the test shows nothing");
     for _ in 0..3 {
-        assert_eq!(pool.fill(job(&head, &key, &file)).await.as_ref(), Ok(&want));
+        let had = used(pid);
+        assert_eq!(pool.fill(job(&one, &key, &file)).await.as_ref(), Ok(&want));
         assert_eq!(pool.idle_pids(), [pid], "kept");
-        let (soft, hard) = cpu(pid);
-        assert_eq!(hard, 50);
-        // Granted before the job: what it had used then, rounded up, plus a job.
-        assert!((5..=7).contains(&soft), "soft cap {soft}");
+        // Granted before the job: what it had used then, rounded down, plus a job.
+        assert_eq!(cpu(pid), (had + 30, 300));
     }
 }
 

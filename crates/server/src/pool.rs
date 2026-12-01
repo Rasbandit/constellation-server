@@ -310,8 +310,9 @@ async fn ask<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     }
 }
 
-/// The signal the kernel ends a process with at its soft CPU cap (Linux).
-const SIGXCPU: i32 = 24;
+/// The signal the kernel ends a process with at its soft CPU cap: the platform's number (24
+/// on x86_64 and aarch64, 30 on MIPS).
+const SIGXCPU: i32 = libc::SIGXCPU;
 
 /// Whether a worker that has used `cpu_ms` of CPU time can be granted one more whole job
 /// ([`grant`]: `fill_cpu_secs`, over all its threads) inside its hard cap

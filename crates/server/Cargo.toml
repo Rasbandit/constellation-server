@@ -68,6 +68,8 @@ edge-compat = { path = "../edge-compat" }
 # The package upload inflates deflate entries itself (flate2 is already in the tree, MIT OR
 # Apache-2.0) and rebuilds a package's source with the build tool it ships.
 flate2 = "1"
+# The platform's signal numbers (a pooled job stopped at its CPU cap, `pool`); already in the tree.
+libc = "0.2"
 world-build = { path = "../world-build" }
 futures-util.workspace = true
 getrandom = { version = "0.4", default-features = false }

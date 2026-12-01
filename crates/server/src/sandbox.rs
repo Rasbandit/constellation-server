@@ -243,6 +243,9 @@ pub fn job_argv(exe: &Path, job: &str, l: &Limits) -> Vec<OsString> {
         format!("--cpu={}", l.fill_cpu_secs),
         format!("--nofile={}", l.gen_max_open_files),
         "--fsize=0".to_owned(),
+        // A job stopped at its CPU cap (SIGXCPU) would dump core by default: a core holds
+        // the request's player data. None is written.
+        "--core=0".to_owned(),
     ]
     .into_iter()
     .chain((l.fill_max_processes > 0).then(|| format!("--nproc={}", l.fill_max_processes)));
@@ -784,6 +787,7 @@ pub(crate) mod tests {
         assert_eq!(a[0], "/usr/bin/prlimit");
         assert!(a.contains(&"--as=7".to_owned()) && a.contains(&"--cpu=3".to_owned()), "{a:?}");
         assert!(a.contains(&"--nproc=9".to_owned()), "{a:?}");
+        assert!(a.contains(&"--core=0".to_owned()), "{a:?}");
         let off = Limits { fill_max_processes: 0, ..l };
         let a = job_argv(Path::new("/x/server"), "generate", &off);
         assert!(!a.iter().any(|x| x.to_string_lossy().starts_with("--nproc")));
