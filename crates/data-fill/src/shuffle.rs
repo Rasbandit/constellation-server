@@ -237,21 +237,59 @@ impl Bound {
     }
 }
 
-/// The whole-world check (doc 17 section 4.5): holding every item still in the pool, with a
-/// fixed item collected only where its check is reached, every region and every check that
-/// exists this seed is reached and the goal holds. Every region of the manifest counts: the
-/// engine has no way to say that a region does not exist in a seed.
+/// What holding every item still in the pool (a fixed item collected only where its check is
+/// reached) leaves unreached: regions and checks that exist this seed, by key in world order,
+/// and whether the goal holds. Every region of the manifest counts: the engine has no way to
+/// say that a region does not exist in a seed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreached {
+    /// Regions never reached.
+    pub regions: Vec<String>,
+    /// Checks that exist this seed and are never reached.
+    pub checks: Vec<String>,
+    /// The goal holds.
+    pub goal: bool,
+}
+
+impl Unreached {
+    /// Holding every item of `plan`'s pool on `w`.
+    #[must_use]
+    pub fn of(w: &World, plan: &Plan) -> Self {
+        let held: Vec<u16> = plan.progression.iter().chain(&plan.rest).copied().collect();
+        let r = plan.state(w, &held, &plan.locked_placed(w));
+        let regions = (0..w.regions())
+            .filter(|i| r.masks[*i] == 0)
+            .map(|i| w.region_key(u32::try_from(i).unwrap_or(0)).to_owned())
+            .collect();
+        let checks =
+            plan.included.iter().filter(|l| !r.reached(**l)).map(|l| w.loc_key(*l).to_owned());
+        Self { regions, checks: checks.collect(), goal: r.goal() }
+    }
+
+    /// `inst` on `w` with every exit where the manifest has it (the unshuffled layout of a
+    /// world with shuffles), the layout the whole-world check judges.
+    ///
+    /// # Errors
+    /// As [`unshuffled`] and [`Plan::new`].
+    pub fn unshuffled(w: &World, inst: &Instance) -> R<Self> {
+        Ok(match unshuffled(w, inst)? {
+            Some(s) => Self::of(&s.world, &s.plan),
+            None => Self::of(w, &Plan::new(w, inst)?),
+        })
+    }
+}
+
+/// The whole-world check (doc 17 section 4.5): every region and every check that exists this
+/// seed is reached and the goal holds, holding every item ([`Unreached`]).
 fn whole_world(w: &World, plan: &Plan) -> Result<(), String> {
-    let held: Vec<u16> = plan.progression.iter().chain(&plan.rest).copied().collect();
-    let r = plan.state(w, &held, &plan.locked_placed(w));
-    if let Some(region) = r.masks.iter().position(|m| *m == 0) {
-        let region = w.region_key(u32::try_from(region).unwrap_or(0));
+    let u = Unreached::of(w, plan);
+    if let Some(region) = u.regions.first() {
         return Err(format!("region {region:?} is not reached with every item held"));
     }
-    if let Some(l) = plan.included.iter().find(|l| !r.reached(**l)) {
-        return Err(format!("check {:?} is not reached with every item held", w.loc_key(*l)));
+    if let Some(l) = u.checks.first() {
+        return Err(format!("check {l:?} is not reached with every item held"));
     }
-    if !r.goal() {
+    if !u.goal {
         return Err("the goal does not hold with every item held".to_owned());
     }
     Ok(())

@@ -18,4 +18,4 @@ Invented: the world, the five worlds, every marble, move and collectible, and ev
 
 What the language cannot express yet: nothing this world needed. A collect-a-thon whose doors count collectibles picked up at their places (rather than items placed anywhere) would need a rule to read checks done, which rules never do by design.
 
-What its settings file cannot do yet: a hand placement at the places reachable from the start. A collect-a-thon player would write `place glide_cape at early_places`; `rando check` takes it, but `generate` refuses `early_places` and `later_places` (the engine does not expose its start sweep), so the file names `meadow_stump` instead.
+What its settings file cannot do yet: a hand placement at the places reachable from the start. A collect-a-thon player would write `place glide_cape at early_places`; `rando validate` takes it, but `generate` refuses `early_places` and `later_places` (the engine does not expose its start sweep), so the file names `meadow_stump` instead.

@@ -383,7 +383,7 @@ pub fn explain(e: GenerateError, players: &[Player]) -> String {
             whose(player)
         ),
         GenerateError::Fill(FillError::Count { items, locations }) => format!(
-            "{items} items to place and {locations} free checks\n  help: the two must match; `rando check` names the settings"
+            "{items} items to place and {locations} free checks\n  help: the two must match; `rando validate` names the settings"
         ),
         GenerateError::Unbeatable { player } => format!(
             "the filled world leaves {}goal unreachable\n  help: the goal needs something the world never gives; check the goal's rule and that every item it needs is in the pool",
@@ -637,9 +637,9 @@ mod tests {
     }
 }
 
-/// How `rando generate --check-seeds` went over a run of seeds.
+/// How `rando test` went over a run of seeds.
 #[derive(Debug, Clone, Default)]
-pub struct SeedCheck {
+pub struct SeedTest {
     /// Seeds tried.
     pub tried: u64,
     /// Seeds that filled.
@@ -659,15 +659,15 @@ impl Generator<'_> {
     ///
     /// # Errors
     /// No seeds, or a range that goes past the largest seed number.
-    pub fn check_seeds<'a>(
+    pub fn test_seeds<'a>(
         &self,
         ask: impl Into<Ask<'a>>,
         players: u32,
         from: u64,
         count: u64,
-    ) -> Result<SeedCheck, String> {
+    ) -> Result<SeedTest, String> {
         let ask = ask.into();
-        let after = count.checked_sub(1).ok_or("checking seeds takes at least 1 seed")?;
+        let after = count.checked_sub(1).ok_or("testing takes at least 1 seed")?;
         let last = from
             .checked_add(after)
             .filter(|l| *l <= rando_limits::SEED_NUMBER_MAX)
@@ -677,7 +677,7 @@ impl Generator<'_> {
                     rando_limits::SEED_NUMBER_MAX
                 )
             })?;
-        let mut c = SeedCheck::default();
+        let mut c = SeedTest::default();
         for seed in from..=last {
             let t = Instant::now();
             let r = self.run(ask, players, seed);

@@ -44,7 +44,7 @@ fn a_region_when_removes_the_region_and_both_values_fill() {
 }
 
 /// A rule that reads an event only an optional region fires would be false in every seed
-/// where that region is gone: `check` names it instead of passing the world.
+/// where that region is gone: `validate` names it instead of passing the world.
 #[test]
 fn a_read_of_an_event_only_an_optional_region_fires_is_an_error() {
     let files = world(

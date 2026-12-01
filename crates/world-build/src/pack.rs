@@ -136,7 +136,7 @@ fn text(b: &[u8]) -> bool {
 /// leave it out only for local use).
 ///
 /// # Errors
-/// Every reason it was refused, one line each, printed as `rando check` prints them.
+/// Every reason it was refused, one line each, printed as `rando validate` prints them.
 pub fn pack(
     dir: &dyn Folder,
     source: bool,

@@ -1,34 +1,40 @@
 //! `rando`, the world tool (design doc 18 section 5.1; a working name, to be renamed with the
 //! file extension):
 //!
-//! - `rando check [dir] [--allow-edited]`: read and check the world in `dir`, print every error
-//!   and warning with its file, line and column.
+//! - `rando validate [dir] [--allow-edited]`: read and validate the world in `dir`, print every
+//!   error and warning with its file, line and column.
 //! - `rando fmt [dir] [--check]`: rewrite every `.rando` file under `dir` in the canonical
 //!   layout; with `--check`, change nothing and fail when a file would change.
 //! - `rando build [dir] [-o manifest.json] [--instance instance.json] [--allow-edited]
-//!   [--publish]`: check, then write the canonical manifest (to standard output without `-o`)
-//!   and `rando.lock` back into `dir` (warning loudly when it had none); `--instance` also writes the per-seed instance at the
-//!   options' defaults.
+//!   [--publish]`: validate, then write the canonical manifest (to standard output without
+//!   `-o`) and `rando.lock` back into `dir` (warning loudly when it had none); `--instance`
+//!   also writes the per-seed instance at the options' defaults.
 //! - `rando generate [dir] [--seed N] [--players N] [--option name=value ...] [--options file]
-//!   [--settings FILE.randoset [--seat N]] [-o out/] [--format text|json] [--check-seeds K]`:
-//!   build in memory with the checks of `build`, fill a room of N copies with the engine's fill
-//!   and write `<world>-<seed>.seed` and a spoiler log into `out/`; `--check-seeds K` fills K
-//!   seeds instead and reports how it went. `--settings` takes the options from a settings file
-//!   instead, rolled from the seed per seat (player K is seat K; `--seat` names the seat of a
-//!   room of one), and writes what was drawn into the spoiler and the seed.
-//! - `rando pack [dir] [-o file] [--no-source]`: check and build with the rules of `build
+//!   [--settings FILE.randoset [--player N]] [-o out/] [--format text|json]`: build in memory
+//!   with the checks of `build`, fill a room of N copies with the engine's fill and write
+//!   `<world>-<seed>.seed` and a spoiler log into `out/`. `--settings` takes the options from a
+//!   settings file instead, rolled from the seed per player (player K is the lobby's seat K;
+//!   `--player` names the player of a room of one), and writes what was drawn into the spoiler
+//!   and the seed.
+//! - `rando test [dir] [--seeds K] [--seed N] [...]`: the same, but fills K seeds (default
+//!   50) from N, writes nothing and reports how it went.
+//! - `rando plan [dir] --base <git-ref|folder> [--json]`: what the world in `dir` changes
+//!   against the base (design doc 24); writes nothing. `rando plan FILE.randoset [--world PATH]
+//!   [--seed N] [--player N] [--json]`: what a settings file makes of one player's seed.
+//! - `rando pack [dir] [-o file] [--no-source]`: validate and build with the rules of `build
 //!   --publish`, require `rando.toml`'s publish fields, and write `<name>-<version>.randopack`
 //!   (design doc 19), then `rando.lock` with its ids marked published.
-//! - `rando check FILE.randoset [--world PATH]` and `rando settings json FILE [--world PATH]`:
-//!   check a settings file against its world, layered with its presets; `json` also prints its
-//!   canonical JSON and, on the next line, its settings hash (design doc 20 section 8.2).
-//!   `rando settings roll FILE --seed N [--seat N] [--world PATH]` prints the file rolled for
-//!   that seat of that seed: every option resolved and every draw (section 2.10).
-//!   `rando fmt` formats `.randoset` files beside `.rando` ones.
-//! - `rando stamp FILE --tool "NAME VERSION" [--source PATH ...] [--expect TABLE>=N ...]`:
-//!   write or refresh the `generated` header of FILE (a generator's output in any language),
-//!   with the SHA-256 of each source (paths relative to the world's folder, the nearest folder
-//!   above FILE with a `world.rando`) and of the content.
+//! - `rando validate FILE.randoset [--world PATH]` and `rando settings show FILE [--json]
+//!   [--world PATH]`: validate a settings file against its world, layered with its presets;
+//!   `show` also prints its canonical JSON (one line with `--json`) and then its settings hash
+//!   (design doc 20 section 8.2). `rando settings roll FILE --seed N [--player N] [--world
+//!   PATH]` prints the file rolled for that player of that seed: every option resolved and
+//!   every draw (section 2.10). `rando fmt` formats `.randoset` files beside `.rando` ones.
+//! - `rando stamp FILE --tool "NAME VERSION" [--source PATH ...] [--expect TABLE>=N ...]`, an
+//!   internal tool for converters, left out of the usage text: write or refresh the
+//!   `generated` header of FILE (a generator's output in any language), with the SHA-256 of
+//!   each source (paths relative to the world's folder, the nearest folder above FILE with a
+//!   `world.rando`) and of the content.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -41,7 +47,7 @@ use world_build::{Error, build};
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: rando check|fmt|build|generate|pack [dir] [options], rando check FILE.randoset [--world PATH], rando settings json FILE [--world PATH], rando settings roll FILE --seed N [--seat N] [--world PATH], or rando stamp FILE --tool NAME [--source PATH] [--expect TABLE>=N]; see docs/world-build.md"
+        "usage: rando validate|fmt|build|generate|test|pack [dir] [options], rando plan [dir] --base GIT_REF|FOLDER [--json], rando validate FILE.randoset [--world PATH], rando plan FILE.randoset [--world PATH] [--seed N] [--player N] [--json], rando settings show FILE [--json] [--world PATH], or rando settings roll FILE --seed N [--player N] [--world PATH]; see docs/world-build.md"
     );
     ExitCode::from(2)
 }
@@ -216,14 +222,23 @@ fn main() -> ExitCode {
         a.is_some_and(|a| Path::new(a).extension().is_some_and(|x| x == settings_cmd::EXT))
     };
     let sub = |s: &str| verb == "settings" && args.get(1).is_some_and(|a| a == s);
-    let (json, roll) = (sub("json"), sub("roll"));
-    if json || roll || (verb == "check" && settings_file(args.get(1))) {
-        let from = if json || roll { 2 } else { 1 };
-        return match settings_cmd::args(&args[from..], roll) {
-            Ok(Some((file, world, mode))) => {
-                let mode = if json { settings_cmd::Mode::Json } else { mode };
-                settings_cmd::run(&file, world.as_deref(), mode)
-            }
+    let on_file = settings_file(args.get(1));
+    let settings_verb = match verb.as_str() {
+        _ if sub("show") => Some((settings_cmd::Verb::Show, 2)),
+        _ if sub("roll") => Some((settings_cmd::Verb::Roll, 2)),
+        "validate" if on_file => Some((settings_cmd::Verb::Validate, 1)),
+        "plan" if on_file => Some((settings_cmd::Verb::Plan, 1)),
+        _ => None,
+    };
+    if (verb == "plan" || verb == "generate" || verb == "test") && !cfg!(feature = "engine") {
+        eprintln!(
+            "error: this rando was built without the engine (feature `engine`), so it cannot fill seeds; build it with default features"
+        );
+        return ExitCode::FAILURE;
+    }
+    if let Some((v, from)) = settings_verb {
+        return match settings_cmd::args(&args[from..], v) {
+            Ok(Some((file, world, mode))) => settings_cmd::run(&file, world.as_deref(), mode),
             Ok(None) => usage(),
             Err(e) => {
                 eprintln!("error: {e}");
@@ -231,15 +246,10 @@ fn main() -> ExitCode {
             }
         };
     }
-    if verb == "generate" && !cfg!(feature = "engine") {
-        eprintln!(
-            "error: this rando was built without the engine (feature `engine`), so it cannot generate seeds; build it with default features"
-        );
-        return ExitCode::FAILURE;
-    }
     let mut dir = None::<PathBuf>;
     let (mut out, mut instance) = (None::<PathBuf>, None::<PathBuf>);
     let (mut opts, mut check_only, mut no_source) = (Options::default(), false, false);
+    let (mut base, mut json) = (None::<String>, false);
     #[cfg(feature = "engine")]
     let (mut g, mut gen_flags) = (Gen::default(), false);
     #[cfg(not(feature = "engine"))]
@@ -248,8 +258,8 @@ fn main() -> ExitCode {
     while let Some(a) = rest.next() {
         match a.as_str() {
             #[cfg(feature = "engine")]
-            "--seed" | "--players" | "--option" | "--options" | "--format" | "--check-seeds"
-            | "--settings" | "--seat" => {
+            "--seed" | "--players" | "--option" | "--options" | "--format" | "--seeds"
+            | "--settings" | "--player" => {
                 let Some(v) = rest.next() else { return usage() };
                 gen_flags = true;
                 if let Err(e) = g.set(a, v) {
@@ -265,6 +275,11 @@ fn main() -> ExitCode {
                     instance = Some(PathBuf::from(p));
                 }
             }
+            "--base" => {
+                let Some(v) = rest.next() else { return usage() };
+                base = Some(v.clone());
+            }
+            "--json" => json = true,
             "--allow-edited" => opts.allow_edited = true,
             "--publish" => opts.publish = true,
             "--check" => check_only = true,
@@ -283,8 +298,20 @@ fn main() -> ExitCode {
     });
     // A flag of one command given to another is a mistake, not something to ignore.
     let pack_only = no_source;
-    if (gen_flags && verb != "generate")
-        || (verb == "generate" && (instance.is_some() || check_only))
+    let fills = verb == "generate" || verb == "test";
+    #[cfg(feature = "engine")]
+    if (verb == "generate" && g.seeds.is_some()) || (verb == "test" && (out.is_some() || g.json)) {
+        return usage();
+    }
+    if (gen_flags && !fills)
+        || (fills && (instance.is_some() || check_only))
+        || (verb != "plan" && (base.is_some() || json))
+        || (verb == "plan"
+            && (base.is_none()
+                || out.is_some()
+                || instance.is_some()
+                || check_only
+                || opts.publish))
         || (pack_only && verb != "pack")
         || (verb == "pack"
             && (instance.is_some() || check_only || opts.allow_edited || opts.publish))
@@ -297,7 +324,7 @@ fn main() -> ExitCode {
     if verb == "fmt" {
         return fmt(&dir, check_only);
     }
-    if !matches!(verb.as_str(), "check" | "build" | "generate") {
+    if !matches!(verb.as_str(), "validate" | "build" | "generate" | "test" | "plan") {
         return usage();
     }
     let built = match build(&Dir(dir.clone()), &opts) {
@@ -323,12 +350,16 @@ fn main() -> ExitCode {
         eprintln!("error: publishing refuses a world with warnings");
         return ExitCode::FAILURE;
     }
-    if verb == "check" {
+    if verb == "validate" {
         return ExitCode::SUCCESS;
     }
     #[cfg(feature = "engine")]
-    if verb == "generate" {
-        return generate(&built, &g, out.as_deref(), &dir);
+    if fills {
+        return generate(&built, &g, verb == "test", out.as_deref(), &dir);
+    }
+    #[cfg(feature = "engine")]
+    if let Some(base) = &base {
+        return plan(&built, base, &dir, &opts, json);
     }
     let write = |p: &Path, text: &str| write_file(p, text.as_bytes());
     let mut steps = Vec::new();
@@ -408,11 +439,12 @@ struct Gen {
     /// `name=value` pairs, in the order given (`--options` files first where they came first).
     options: Vec<(String, String)>,
     json: bool,
-    check_seeds: Option<u64>,
+    /// `rando test --seeds K`.
+    seeds: Option<u64>,
     /// `--settings FILE`: a settings file in place of `--option` and `--options`.
     settings: Option<PathBuf>,
-    /// `--seat N`: the seat of a room of one, for `--settings`.
-    seat: Option<u32>,
+    /// `--player N`: the player (the lobby's seat) of a room of one, for `--settings`.
+    player: Option<u32>,
 }
 
 #[cfg(feature = "engine")]
@@ -423,7 +455,7 @@ impl Gen {
         };
         match flag {
             "--seed" => self.seed = Some(settings_cmd::seed_number(v)?),
-            "--seat" => self.seat = Some(settings_cmd::seat_number(v)?),
+            "--player" => self.player = Some(settings_cmd::player_number(v)?),
             "--settings" => self.settings = Some(PathBuf::from(v)),
             "--players" => {
                 let n = u32::try_from(num("--players")?).ok().filter(|n| {
@@ -434,9 +466,9 @@ impl Gen {
                     format!("--players takes a number from 1 to {}", rando_limits::ROOM_MAX_PLAYERS)
                 })?);
             }
-            "--check-seeds" => {
-                let n = Some(num("--check-seeds")?).filter(|n| *n >= 1);
-                self.check_seeds = Some(n.ok_or("--check-seeds takes a number of at least 1")?);
+            "--seeds" => {
+                let n = Some(num("--seeds")?).filter(|n| *n >= 1);
+                self.seeds = Some(n.ok_or("--seeds takes a number of at least 1")?);
             }
             "--format" => match v {
                 "json" => self.json = true,
@@ -478,7 +510,14 @@ fn random_seed() -> u64 {
 }
 
 #[cfg(feature = "engine")]
-fn generate(built: &world_build::Built, g: &Gen, out: Option<&Path>, dir: &Path) -> ExitCode {
+/// `rando generate`, or with `test` true `rando test`.
+fn generate(
+    built: &world_build::Built,
+    g: &Gen,
+    test: bool,
+    out: Option<&Path>,
+    dir: &Path,
+) -> ExitCode {
     use world_build::generate::{Ask, Generator, spoiler_text};
     if g.settings.is_some() && !g.options.is_empty() {
         eprintln!(
@@ -486,9 +525,9 @@ fn generate(built: &world_build::Built, g: &Gen, out: Option<&Path>, dir: &Path)
         );
         return ExitCode::from(2);
     }
-    if g.seat.is_some() && (g.settings.is_none() || g.players.is_some_and(|n| n > 1)) {
+    if g.player.is_some() && (g.settings.is_none() || g.players.is_some_and(|n| n > 1)) {
         eprintln!(
-            "error: --seat names the seat of a room of one, with --settings; in a bigger room player K is seat K"
+            "error: --player names the player of a room of one, with --settings; in a bigger room player K is the lobby's seat K"
         );
         return ExitCode::from(2);
     }
@@ -524,13 +563,14 @@ fn generate(built: &world_build::Built, g: &Gen, out: Option<&Path>, dir: &Path)
     let players = g.players.unwrap_or(1);
     let ask = match &settled {
         Some((schema, settled)) => {
-            Ask::Settings { settled, schema, seat: g.seat, limits: &rando_limits::Limits::DESIGN }
+            Ask::Settings { settled, schema, seat: g.player, limits: &rando_limits::Limits::DESIGN }
         }
         None => Ask::Options(&options),
     };
-    if let Some(count) = g.check_seeds {
+    if test {
+        let count = g.seeds.unwrap_or(TEST_SEEDS);
         let from = g.seed.unwrap_or(1);
-        let c = match generator.check_seeds(ask, players, from, count) {
+        let c = match generator.test_seeds(ask, players, from, count) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("error: {e}");
@@ -604,6 +644,128 @@ fn generate(built: &world_build::Built, g: &Gen, out: Option<&Path>, dir: &Path)
     }
     println!("seed {seed}: wrote {} and {}", seed_path.display(), spoiler_path.display());
     ExitCode::SUCCESS
+}
+
+/// The seeds `rando test` fills when `--seeds` is not given.
+#[cfg(feature = "engine")]
+const TEST_SEEDS: u64 = 50;
+
+/// `rando plan [dir] --base <git-ref|folder>`: `built` (the world in `dir`) against the base,
+/// both built in memory; nothing is written, `rando.lock` included.
+#[cfg(feature = "engine")]
+fn plan(
+    built: &world_build::Built,
+    base: &str,
+    dir: &Path,
+    opts: &Options,
+    json: bool,
+) -> ExitCode {
+    let folder = Path::new(base);
+    let fetched = if folder.is_dir() { None } else { Some(git_tree(dir, base)) };
+    let base_dir = match &fetched {
+        None => folder.to_path_buf(),
+        Some(Ok(t)) => t.0.clone(),
+        Some(Err(e)) => {
+            eprintln!("error: --base {base}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    // A build with no lock numbers ids afresh, so ids are compared only when both have one.
+    let has_lock =
+        |d: &Path| world_build::front::Files::read(&Dir(d.to_path_buf()), LEDGER).is_some();
+    let m = world_build::plan::Match::of(has_lock(&base_dir), has_lock(dir));
+    let before = match build(&Dir(base_dir), opts) {
+        Ok(b) => b,
+        Err(list) => {
+            eprintln!("error: the base {base} does not build:");
+            report(&list, "error");
+            return ExitCode::FAILURE;
+        }
+    };
+    let v = world_build::plan::world(&before, built, m);
+    if json {
+        match world_build::canon::to_string(&v) {
+            Ok(t) => print!("{t}"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        print!("{}", world_build::plan::world_text(&v, base));
+    }
+    ExitCode::SUCCESS
+}
+
+/// A folder of the system's temp folder, removed on drop.
+#[cfg(feature = "engine")]
+struct TempDir(PathBuf);
+
+#[cfg(feature = "engine")]
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir_all(&self.0));
+    }
+}
+
+/// A new folder of the system's temp folder, only the user's, made fresh (never one that was
+/// there before, which someone else could own).
+#[cfg(feature = "engine")]
+fn fresh_temp() -> Result<TempDir, String> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    let mut last = String::new();
+    for n in 0..16u32 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let p = std::env::temp_dir().join(format!("rando-plan-{}-{nanos}-{n}", std::process::id()));
+        match b.create(&p) {
+            Ok(()) => return Ok(TempDir(p)),
+            Err(e) => last = format!("{}: {e}", p.display()),
+        }
+    }
+    Err(last)
+}
+
+/// The world folder `dir` as git revision `rev` has it: `git archive REV` run in `dir` (run in
+/// a subfolder, git writes that folder's files only, by paths under it), unpacked by `tar`
+/// into a fresh temp folder.
+#[cfg(feature = "engine")]
+fn git_tree(dir: &Path, rev: &str) -> Result<TempDir, String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    // A revision starting with `-` would be read as a flag by git.
+    if rev.starts_with('-') {
+        return Err("not a folder or a git revision".into());
+    }
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["archive", "--format=tar", rev, "--"])
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("not a folder, and git cannot read it: {}", why.trim()));
+    }
+    let t = fresh_temp()?;
+    let mut tar = Command::new("tar")
+        .arg("-x")
+        .arg("-C")
+        .arg(&t.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("tar: {e}"))?;
+    let fed = tar.stdin.take().ok_or("tar took no input")?.write_all(&out.stdout);
+    let done = tar.wait().map_err(|e| format!("tar: {e}"))?;
+    if fed.is_err() || !done.success() {
+        return Err("tar could not unpack the git tree".into());
+    }
+    Ok(t)
 }
 
 /// Write `bytes` to `p`, never through a link (it could lead out of the folder).

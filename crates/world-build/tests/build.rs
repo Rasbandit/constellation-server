@@ -4,6 +4,7 @@
 mod grammar;
 mod lang;
 mod pack;
+mod plan;
 mod seeds;
 mod settings;
 mod support;
