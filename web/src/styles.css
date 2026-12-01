@@ -364,3 +364,23 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 
 .version-tag { position: fixed; right: 8px; bottom: 6px; z-index: 10; padding: 2px 6px; border-radius: 4px; font-size: 11px; color: var(--muted); background: var(--surface); border: 1px solid var(--border); }
 .version-tag.mismatch { color: var(--danger); background: var(--danger-soft); border-color: var(--danger); }
+
+/* ---- Game catalogue ------------------------------------------------------------------------ */
+.game-row { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 12px 4px; border-bottom: 1px solid var(--border); }
+.game-row p { margin: 4px 0 0; }
+.version-list { list-style: none; margin: 0; padding: 0; }
+.version-row { padding: 12px 4px; border-bottom: 1px solid var(--border); }
+.version-row p { margin: 4px 0 0; }
+.version-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.version-head > .btn, .version-head > .confirm-inline { margin-left: auto; }
+.version-live { background: var(--ok-soft); color: var(--ok); }
+.version-checking { background: var(--accent-soft); color: var(--accent); }
+.version-failed { background: var(--danger-soft); color: var(--danger); }
+.version-needs_update { background: var(--warn-soft); color: var(--warn); }
+.version-withdrawn { background: var(--surface-2); color: var(--muted); }
+.version-row-withdrawn strong { text-decoration: line-through; color: var(--muted); }
+.note { white-space: pre-wrap; }
+.flags { margin-top: 6px; }
+.flags ul { margin: 6px 0 0; padding-left: 18px; }
+.flags code { font-size: 0.8rem; }
+.tag-catalogue { margin-left: 8px; font-size: 0.75rem; color: var(--accent); background: var(--accent-soft); padding: 1px 6px; border-radius: 4px; }

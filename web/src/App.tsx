@@ -3,6 +3,8 @@ import { liveRooms } from './api/client';
 import { AdminRoom } from './pages/AdminRoom';
 import { CodeRedirect } from './pages/CodeRedirect';
 import { CreateRoom } from './pages/CreateRoom';
+import { GamePage } from './pages/GamePage';
+import { Games } from './pages/Games';
 import { Home } from './pages/Home';
 import { NotFound } from './pages/NotFound';
 import { PlayRoom } from './pages/PlayRoom';
@@ -25,6 +27,7 @@ export function App() {
             Rooms
           </NavLink>
           <NavLink to="/create">Create room</NavLink>
+          <NavLink to="/games">Games</NavLink>
           {/* Temporary shortcut to a seeded room's admin page while there is no host sign-in. */}
           {!liveRooms && (
             <NavLink to="/rooms/friday-7k2q/admin?key=demo-admin" className="nav-temp">
@@ -46,6 +49,8 @@ export function App() {
           <Route path="/login" element={<AuthPage mode="login" />} />
           <Route path="/signup" element={<AuthPage mode="signup" />} />
           <Route path="/create" element={<RequireSession><CreateRoom /></RequireSession>} />
+          <Route path="/games" element={<RequireSession><Games /></RequireSession>} />
+          <Route path="/games/:name" element={<RequireSession><GamePage /></RequireSession>} />
           <Route path="/c/:code" element={<CodeRedirect />} />
           <Route path="/rooms/:id" element={<RequireSession><PlayRoom /></RequireSession>} />
           <Route path="/rooms/:id/admin" element={<RequireSession><AdminRoom /></RequireSession>} />
