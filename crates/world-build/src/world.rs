@@ -111,10 +111,6 @@ impl Errs {
         self.warning(Some(pos), msg, help);
     }
 
-    pub(crate) fn warn_whole(&mut self, msg: impl Into<String>, help: &str) {
-        self.warning(None, msg, help);
-    }
-
     /// A note about the whole file: information that stops nothing, publishing included.
     pub(crate) fn note_whole(&mut self, msg: impl Into<String>, help: &str) {
         let mut e = self.make(None, msg, help);

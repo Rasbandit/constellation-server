@@ -287,14 +287,6 @@ pub(crate) fn of(m: &Model, given: &HashMap<String, i64>) -> Result<Value, Strin
     }))
 }
 
-/// Every option key an options-only rule of `m` reads, through the defs it names.
-fn read_options(m: &Model) -> Vec<String> {
-    let mut todo: Vec<&Value> = m.checks.iter().map(|c| &c.when).collect();
-    todo.extend(m.start_items.iter().chain(&m.assumed).map(|g| &g.when));
-    todo.extend(m.copies.values());
-    options_read(todo, &m.defs)
-}
-
 /// Every option key the options-only rules `todo` read, through the defs they name (each def
 /// walked once).
 pub(crate) fn options_read<'v>(
@@ -328,6 +320,13 @@ pub(crate) fn options_read<'v>(
     out
 }
 
+/// Whether options with these numbers of values have at most
+/// [`rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS`] settings together.
+fn fits(sizes: impl Iterator<Item = u128>) -> bool {
+    let most = rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS as u128;
+    sizes.into_iter().try_fold(1u128, u128::checked_mul).is_some_and(|n| n <= most)
+}
+
 /// The option settings a build-time test tries for the options `keys` (each a key of
 /// `options`): every combination; when there are more than
 /// [`rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS`], every combination of each option's lowest and
@@ -336,7 +335,6 @@ pub(crate) fn options_read<'v>(
 pub(crate) fn settings(options: &[OptM], keys: &[String]) -> (Vec<Vec<(String, i64)>>, bool) {
     let opts: Vec<&OptM> =
         keys.iter().filter_map(|k| options.iter().find(|o| o.key == *k)).collect();
-    let most = rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS;
     let ends = |o: &OptM| {
         let (lo, hi) = bounds(&o.ty);
         if lo == hi { vec![lo] } else { vec![lo, hi] }
@@ -347,9 +345,7 @@ pub(crate) fn settings(options: &[OptM], keys: &[String]) -> (Vec<Vec<(String, i
         .map(|o| bounds(&o.ty))
         .map(|(lo, hi)| (hi - lo + 1).unsigned_abs().into())
         .collect();
-    let fits = |sizes: &[u128]| {
-        sizes.iter().try_fold(1u128, |n, s| n.checked_mul(*s)).is_some_and(|n| n <= most as u128)
-    };
+    let fits = |sizes: &[u128]| fits(sizes.iter().copied());
     let grid: Vec<Vec<i64>> = if fits(&sizes) {
         opts.iter()
             .map(|o| {
@@ -401,27 +397,208 @@ pub(crate) fn setting_text(options: &[OptM], given: &[(String, i64)]) -> String 
     set.join(", ")
 }
 
-/// Doc 16 section 3.4: too many items for the checks is an error at build time. Every
-/// combination of the options the counts read is tried; when there are more than
-/// [`rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS`], every combination of each option's lowest and
-/// highest value; when those are still too many, each option alone at its two ends (with a
-/// note, which publishing allows). Generation checks the actual settings again.
-pub(crate) fn pool_test(m: &Model, errs: &mut Errs) {
-    let (all, partly) = settings(&m.options, &read_options(m));
-    if partly {
-        errs.note_whole(
-            format!(
-                "the pool test tried each option alone at its two ends: over {} combinations",
-                rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS
-            ),
-            "generation still checks the pool for the actual settings",
-        );
+/// A sum `settle` checks against a limit; the pool test looks for the setting that makes each
+/// one largest. Each is a sum of parts that read a few options, so its largest value over a
+/// world's settings is the sum of each component's largest (see [`pool_test`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Sum<'m> {
+    /// Items to place less the checks to hold them: over 0 does not fit.
+    Short,
+    /// Start item copies: over [`rando_limits::WORLD_START_COPIES_MAX`] is refused.
+    Start,
+    /// An item's fixed and start copies less its copies: over 0 is refused.
+    Taken(&'m str),
+    /// An item's copies, and their negation: outside 0 to the copies cap is refused.
+    More(&'m str),
+    Fewer(&'m str),
+}
+
+/// One part of the sums: checks with the same `when` and fixed item, `n` of them; a start
+/// item; or an item's copies that read options.
+enum Part<'m> {
+    Checks { when: usize, holds: Option<&'m str>, n: i64 },
+    Start(&'m GrantM),
+    Copies(&'m str, &'m Value),
+}
+
+/// What `part` adds to each sum it touches with the option values `o`; `None` when one of its
+/// rules cannot be evaluated (settling that setting then says why).
+fn add<'m: 'e, 'e>(
+    m: &'m Model,
+    part: &Part<'m>,
+    ev: &mut Ev<'e>,
+    out: &mut HashMap<Sum<'m>, i64>,
+) -> Option<()> {
+    let item = |k: &str| m.items.iter().any(|i| i.0 == k);
+    let mut put = |s, n| *out.entry(s).or_default() += n;
+    match part {
+        Part::Checks { when, holds, n } => {
+            if ev.rule(&m.checks.rules[*when])? {
+                // A check with no fixed item is a slot; one holding a world item takes a copy.
+                if holds.is_none_or(item) {
+                    put(Sum::Short, -n);
+                }
+                if let Some(i) = holds {
+                    put(Sum::Taken(i), *n);
+                }
+            }
+        }
+        Part::Start(g) => {
+            if ev.rule(&g.when)? {
+                if item(&g.item) {
+                    put(Sum::Short, -g.n);
+                }
+                put(Sum::Start, g.n);
+                put(Sum::Taken(&g.item), g.n);
+            }
+        }
+        Part::Copies(k, v) => {
+            let n = int(v, ev.o)?;
+            put(Sum::Short, n);
+            put(Sum::Taken(k), -n);
+            put(Sum::More(k), n);
+            put(Sum::Fewer(k), -n);
+        }
     }
-    for given in &all {
-        if !fill(m, given, errs) {
+    Some(())
+}
+
+/// Doc 16 section 3.4: too many items for the checks is an error at build time, for any
+/// setting of the options. Each limit `settle` checks is a sum of parts (checks that share a
+/// condition, start items, copies) that each read a few options. Options no part reads
+/// together form components, and a sum's largest value over all settings is the sum of each
+/// component's largest: so each component is tried at every setting of its own options, and
+/// the worst setting for each sum is put together from them and settled exactly, which
+/// reports the error with that setting. A component of more than
+/// [`rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS`] settings is tried at both ends of all
+/// its options and at that many seeded random settings, with a note: generation checks each
+/// player's actual settings again.
+pub(crate) fn pool_test(m: &Model, errs: &mut Errs) {
+    let at = |k: &str| m.options.iter().position(|o| o.key == k);
+    let reads = |v: &Value| -> Vec<usize> {
+        options_read(vec![v], &m.defs).iter().filter_map(|k| at(k)).collect()
+    };
+    let mut groups: BTreeMap<(usize, Option<&str>), i64> = BTreeMap::new();
+    for (c, &(when, _)) in m.checks.iter().zip(&m.checks.of) {
+        *groups.entry((when, c.holds.as_deref())).or_default() += 1;
+    }
+    let mut parts: Vec<(Vec<usize>, Part<'_>)> = groups
+        .into_iter()
+        .map(|((when, holds), n)| (reads(&m.checks.rules[when]), Part::Checks { when, holds, n }))
+        .collect();
+    parts.extend(m.start_items.iter().map(|g| (reads(&g.when), Part::Start(g))));
+    parts.extend(m.copies.iter().map(|(k, v)| (reads(v), Part::Copies(k, v))));
+    parts.retain(|p| !p.0.is_empty());
+    // Components: options joined by any part that reads them together.
+    let mut root: Vec<usize> = (0..m.options.len()).collect();
+    let find = |root: &mut Vec<usize>, mut x: usize| {
+        while root[x] != x {
+            root[x] = root[root[x]];
+            x = root[x];
+        }
+        x
+    };
+    for (vars, _) in &parts {
+        for v in &vars[1..] {
+            let (a, b) = (find(&mut root, vars[0]), find(&mut root, *v));
+            root[a] = b;
+        }
+    }
+    let mut comps: BTreeMap<usize, (Vec<usize>, Vec<&Part<'_>>)> = BTreeMap::new();
+    for (vars, part) in &parts {
+        comps.entry(find(&mut root, vars[0])).or_default().1.push(part);
+    }
+    for o in 0..m.options.len() {
+        let r = find(&mut root, o);
+        if let Some(c) = comps.get_mut(&r) {
+            c.0.push(o);
+        }
+    }
+    let defaults: HashMap<&str, i64> =
+        m.options.iter().map(|o| (o.key.as_str(), o.default)).collect();
+    // Per sum, per component: its largest value there and the setting that gives it.
+    let mut worst: BTreeMap<Sum<'_>, Vec<Vec<(String, i64)>>> = BTreeMap::new();
+    let mut tried: Vec<Vec<(String, i64)>> = Vec::new();
+    for (vars, comp) in comps.values() {
+        let (each, sampled) = component_settings(&m.options, vars);
+        if sampled {
+            let keys: Vec<&str> = vars.iter().map(|v| m.options[*v].key.as_str()).collect();
+            errs.note_whole(
+                format!(
+                    "the pool test tried both ends and {} random settings of the options {}: they change the check and item counts together, over {} combinations",
+                    rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS,
+                    keys.join(", "),
+                    rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS
+                ),
+                "generation re-checks the pool for each player's actual settings",
+            );
+        }
+        // Each setting's sums; a sum a setting does not touch is 0 there.
+        let mut all: Vec<HashMap<Sum<'_>, i64>> = Vec::with_capacity(each.len());
+        let mut o = defaults.clone();
+        for setting in &each {
+            // A component's settings list its options in `vars` order.
+            for (v, (_, x)) in vars.iter().zip(setting) {
+                o.insert(m.options[*v].key.as_str(), *x);
+            }
+            let mut ev = Ev::new(&o, &m.defs);
+            let mut sums = HashMap::new();
+            if comp.iter().any(|p| add(m, p, &mut ev, &mut sums).is_none()) {
+                tried.push(setting.clone());
+            }
+            all.push(sums);
+        }
+        let touched: std::collections::BTreeSet<Sum<'_>> =
+            all.iter().flat_map(HashMap::keys).copied().collect();
+        for s in touched {
+            let at = |i: &usize| all[*i].get(&s).copied().unwrap_or(0);
+            // The first of the largest, so the setting reported is the same every build.
+            let i = (0..all.len()).rev().max_by_key(at).unwrap_or(0);
+            worst.entry(s).or_default().push(each[i].clone());
+        }
+    }
+    tried.extend(worst.into_values().map(|parts| parts.concat()));
+    if tried.is_empty() {
+        tried.push(Vec::new());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for given in tried {
+        if seen.insert(given.clone()) && !fill(m, &given, errs) {
             return;
         }
     }
+}
+
+/// The settings a component of the options `vars` (indexes into `options`) is tried at: every
+/// one when there are at most [`rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS`]; otherwise
+/// every option at its lowest, every option at its highest and that many seeded random
+/// settings, and `true` for "sampled".
+fn component_settings(options: &[OptM], vars: &[usize]) -> (Vec<Vec<(String, i64)>>, bool) {
+    let most = rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS;
+    if fits(
+        vars.iter()
+            .map(|v| bounds(&options[*v].ty))
+            .map(|(lo, hi)| (hi - lo + 1).unsigned_abs().into()),
+    ) {
+        let keys: Vec<String> = vars.iter().map(|v| options[*v].key.clone()).collect();
+        return (settings(options, &keys).0, false);
+    }
+    let ends = |pick: fn((i64, i64)) -> i64| {
+        vars.iter().map(|v| (options[*v].key.clone(), pick(bounds(&options[*v].ty)))).collect()
+    };
+    let mut out: Vec<Vec<(String, i64)>> = vec![ends(|b| b.0), ends(|b| b.1)];
+    let mut rng = spec_rng::SpecRng::from_u64(0);
+    for _ in 0..most {
+        out.push(
+            vars.iter()
+                .map(|v| {
+                    let (lo, hi) = bounds(&options[*v].ty);
+                    (options[*v].key.clone(), rng.between(lo, hi).unwrap_or(lo))
+                })
+                .collect(),
+        );
+    }
+    (out, true)
 }
 
 /// The value `text` gives option `key`, as an author writes it: `on`/`off` (or `true`/`false`)
