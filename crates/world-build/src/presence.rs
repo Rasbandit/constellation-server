@@ -86,7 +86,7 @@ pub(crate) fn check(
     let keys = options_read(m.regions.iter().map(|r| &r.2).collect(), defs);
     let (all, partly) = settings(options, &keys);
     if partly {
-        errs.warn_whole(
+        errs.note_whole(
             format!(
                 "the region conditions were tried with each option alone at its two ends: over {} combinations",
                 rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS

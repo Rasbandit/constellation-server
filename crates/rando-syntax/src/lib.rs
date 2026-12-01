@@ -90,11 +90,13 @@ pub enum Severity {
     /// It stops the build or the check.
     #[default]
     Error,
-    /// Worth a look; it stops nothing.
+    /// Worth a look; it stops nothing, though publishing refuses it.
     Warning,
+    /// Information; it stops nothing, publishing included.
+    Note,
 }
 
-/// One error or warning: where, what, and what to do.
+/// One error, warning or note: where, what, and what to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     /// The file it is in, as the caller named it.
@@ -108,7 +110,7 @@ pub struct Diagnostic {
     /// Its stable message key (`settings.unknown_option`, design doc 20 section 7.1), when it
     /// has one.
     pub key: Option<String>,
-    /// An error or a warning.
+    /// An error, a warning or a note.
     pub severity: Severity,
 }
 

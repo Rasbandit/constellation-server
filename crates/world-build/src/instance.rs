@@ -405,11 +405,11 @@ pub(crate) fn setting_text(options: &[OptM], given: &[(String, i64)]) -> String 
 /// combination of the options the counts read is tried; when there are more than
 /// [`rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS`], every combination of each option's lowest and
 /// highest value; when those are still too many, each option alone at its two ends (with a
-/// warning). Generation checks the actual settings again.
+/// note, which publishing allows). Generation checks the actual settings again.
 pub(crate) fn pool_test(m: &Model, errs: &mut Errs) {
     let (all, partly) = settings(&m.options, &read_options(m));
     if partly {
-        errs.warn_whole(
+        errs.note_whole(
             format!(
                 "the pool test tried each option alone at its two ends: over {} combinations",
                 rando_limits::WORLD_POOL_TEST_MAX_COMBINATIONS
