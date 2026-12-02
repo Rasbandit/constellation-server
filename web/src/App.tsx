@@ -7,6 +7,8 @@ import { CreateRoom } from './pages/CreateRoom';
 import { GamePage } from './pages/GamePage';
 import { Games } from './pages/Games';
 import { Home } from './pages/Home';
+import { LobbyPage } from './pages/LobbyPage';
+import { NewLobby } from './pages/NewLobby';
 import { NotFound } from './pages/NotFound';
 import { PlayRoom } from './pages/PlayRoom';
 import { RequireSession, UserMenu } from './components/Account';
@@ -54,6 +56,8 @@ export function App() {
           <Route path="/login" element={<AuthPage mode="login" />} />
           <Route path="/signup" element={<AuthPage mode="signup" />} />
           <Route path="/create" element={<RequireSession><CreateRoom /></RequireSession>} />
+          <Route path="/lobby/new" element={<RequireSession><NewLobby /></RequireSession>} />
+          <Route path="/lobby/:id" element={<RequireSession><LobbyPage /></RequireSession>} />
           <Route path="/games" element={<RequireSession><Games /></RequireSession>} />
           <Route path="/games/:name" element={<RequireSession><GamePage /></RequireSession>} />
           <Route path="/admins" element={<RequireSession><Admins /></RequireSession>} />

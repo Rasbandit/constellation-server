@@ -384,3 +384,30 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 .flags ul { margin: 6px 0 0; padding-left: 18px; }
 .flags code { font-size: 0.8rem; }
 .tag-catalogue { margin-left: 8px; font-size: 0.75rem; color: var(--accent); background: var(--accent-soft); padding: 1px 6px; border-radius: 4px; }
+
+/* ---- Lobbies ------------------------------------------------------------------------------- */
+.seat-setup { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.seat-setup li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.lobby-rules { display: grid; gap: 8px; justify-items: start; }
+.game-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px 12px; padding: 4px 0 4px 2px; width: 100%; }
+.lobby-reasons { margin: 0 0 12px; padding-left: 18px; color: var(--muted); }
+.lobby-world { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.lobby-picked { display: flex; align-items: center; gap: 8px; margin: 0; }
+.lobby-picker .dropzone { margin: 8px 0 0; }
+.pick-list { list-style: none; margin: 4px 0 0; padding: 0; max-height: 260px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; }
+.pick-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.pick-list li:last-child { border-bottom: 0; }
+fieldset.plain { border: 0; margin: 0; padding: 0; min-width: 0; }
+fieldset.plain:disabled { opacity: 0.7; }
+.opt-label { font-size: 0.85rem; font-weight: 600; padding: 0; }
+.opt-help { white-space: pre-wrap; }
+.opt-pair { display: flex; gap: 8px; flex-wrap: wrap; }
+.opt-pair > * { flex: 1; min-width: 140px; }
+.opt-other { overflow-wrap: anywhere; font-size: 0.85rem; }
+.mono { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 0.85rem; }
+.more-options { margin: 4px 0 12px; }
+.more-options summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; margin-bottom: 10px; }
+.lobby-rules input[type='radio'] { width: auto; }
+textarea.mono { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; width: 100%; }
+.seat-setup select { width: auto; flex: 1; min-width: 180px; }
+fieldset.plain.field { margin-bottom: 12px; }

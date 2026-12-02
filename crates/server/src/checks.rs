@@ -40,6 +40,9 @@ pub(crate) enum Step {
     Scan,
     /// `check`: one test seed of the world in `module`.
     Seed { module: String, seed: u32 },
+    /// `options`: the game and option declarations of the world in `module`, for a lobby
+    /// ([`crate::lobbies`]). Not a catalogue check; it runs the same way.
+    Options { module: String },
 }
 
 /// A test's stand-in for the sandbox: what a step prints, or how it fails.
@@ -67,7 +70,12 @@ impl Checks {
         }
     }
 
-    async fn step(&self, w: &Worlds, step: &Step, apworld: &[u8]) -> Result<Vec<u8>, Failure> {
+    pub(crate) async fn step(
+        &self,
+        w: &Worlds,
+        step: &Step,
+        apworld: &[u8],
+    ) -> Result<Vec<u8>, Failure> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
             return fake(step, apworld);
@@ -246,13 +254,13 @@ async fn checks(w: &Worlds, v: &GameVersion) -> Result<Outcome, StoreError> {
 }
 
 /// The scan's result when it could not run: one blocking flag that says why.
-fn unscanned(why: &str) -> Vec<Value> {
+pub(crate) fn unscanned(why: &str) -> Vec<Value> {
     let reason = format!("the scan could not run: {why}");
     vec![serde_json::json!({"file": "", "line": 0, "reason": reason, "blocks": true})]
 }
 
 /// How many flags block and the first few, as `file:line reason`; None when none does.
-fn blocked(flags: &[Value]) -> Option<String> {
+pub(crate) fn blocked(flags: &[Value]) -> Option<String> {
     const SHOWN: usize = 3;
     let serious: Vec<&Value> = flags.iter().filter(|f| f["blocks"] == true).collect();
     serious.first()?;

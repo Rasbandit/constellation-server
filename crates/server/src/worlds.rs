@@ -72,8 +72,8 @@ mod view;
 
 use engine::*;
 use jobs::*;
-pub(crate) use legacy::valid_module;
 use legacy::*;
+pub(crate) use legacy::{start_legacy_world, store_player_file, valid_module};
 #[cfg(test)]
 use package::upload_package;
 use package::{package_manifest, put_package};
@@ -134,6 +134,8 @@ pub(crate) struct Worlds {
     catalogue_checks: crate::checks::Checks,
     /// The server's admins, by account name (`CONSTELLATION_ADMINS`): they review new games.
     admins: std::collections::BTreeSet<String>,
+    /// The option declarations of the worlds lobby seats picked, read in the sandbox.
+    lobby_options: crate::lobbies::Declared,
     /// Tests generate a world here instead of in the sandbox: what `ap_gen.py generate` would
     /// print for the world folder.
     #[cfg(test)]
@@ -251,6 +253,7 @@ pub(crate) fn open(
         generator,
         catalogue_checks: crate::checks::Checks::new(&limits),
         admins: std::collections::BTreeSet::new(),
+        lobby_options: crate::lobbies::Declared::default(),
         #[cfg(test)]
         fake_generation: None,
     })
@@ -275,6 +278,19 @@ impl core::fmt::Debug for Worlds {
 }
 
 impl Worlds {
+    /// A lobby's world for its players: where its generation is (`queued`, `running`, `done`,
+    /// `failed`), why it failed, and the room's key and address once it runs. Not the full
+    /// status, which stays its owner's (`GET /api/worlds/{id}`). None when it is not stored.
+    pub(crate) async fn lobby_world(&self, id: &str) -> Option<Value> {
+        let status = view::read_status(self, id).await.ok()?;
+        let mut out = json!({"status": status["status"], "error": status.get("error")});
+        if let Some((_, key, address)) = publish::hosted(self, &status) {
+            out["room_key"] = json!(key.as_str());
+            out["address"] = json!(address);
+        }
+        Some(out)
+    }
+
     /// Whether the Archipelago generation paths are set (a sandbox runs `.apworld` code).
     pub(crate) const fn has_generation(&self) -> bool {
         self.sandbox.is_some()
@@ -357,6 +373,10 @@ impl Worlds {
         &self.catalogue_checks
     }
 
+    pub(crate) const fn lobby_options(&self) -> &crate::lobbies::Declared {
+        &self.lobby_options
+    }
+
     /// Wait for a generation slot (`gen_concurrency`), in the one line players' worlds wait in.
     pub(crate) async fn generation_turn(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
         self.one_gen.acquire().await.ok()
@@ -413,6 +433,7 @@ fn routes(state: Arc<Worlds>) -> Router {
         .merge(crate::room_admins::routes())
         .merge(crate::catalogue::routes())
         .merge(crate::site_admins::routes())
+        .merge(crate::lobbies::routes(&l))
         .route("/api/worlds", post(create_world))
         .route("/api/worlds/{id}", get(world_status))
         .route("/api/worlds/{id}/room", get(room_summary))
