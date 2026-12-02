@@ -3,6 +3,8 @@ use super::*;
 /// Where a generation's time goes, on a release build (CI's `bench` job).
 #[cfg(feature = "gen-bench")]
 mod gen_bench;
+/// Lobbies: seats, games, options and generating from them.
+mod lobbies;
 /// Whole generations through real fill processes, with and without the pool.
 #[cfg(feature = "pool-tests")]
 mod pool_path;
@@ -1311,6 +1313,9 @@ enum Class {
     CatchAll,
     /// The game catalogue: every account reads it, only a game's owners change it.
     Catalogue,
+    /// Lobbies: every account with the link reads one and claims a free seat; only a seat's
+    /// holder (or the host, to free it) changes a seat, and only the host generates.
+    Lobby,
 }
 
 /// Every `/api` route of the router and what it may show another account. A route the
@@ -1339,6 +1344,15 @@ const ROUTES: &[(&str, &[&str], Class)] = &[
     ("/api/games/{game}/owners/{name}", &["PUT", "DELETE"], Class::Catalogue),
     ("/api/games/{game}/versions", &["POST"], Class::Catalogue),
     ("/api/games/{game}/versions/{version}/withdraw", &["POST"], Class::Catalogue),
+    ("/api/lobbies", &["POST"], Class::Lobby),
+    ("/api/lobbies/{id}", &["GET"], Class::Lobby),
+    ("/api/lobbies/{id}/seats/{n}/claim", &["POST"], Class::Lobby),
+    ("/api/lobbies/{id}/seats/{n}/leave", &["POST"], Class::Lobby),
+    ("/api/lobbies/{id}/seats/{n}/game", &["PUT"], Class::Lobby),
+    ("/api/lobbies/{id}/seats/{n}/options", &["GET", "PUT"], Class::Lobby),
+    ("/api/lobbies/{id}/seats/{n}/ready", &["POST"], Class::Lobby),
+    ("/api/lobbies/{id}/seats/{n}/unready", &["POST"], Class::Lobby),
+    ("/api/lobbies/{id}/generate", &["POST"], Class::Lobby),
     ("/api", &["ANY"], Class::CatchAll),
     ("/api/", &["ANY"], Class::CatchAll),
     ("/api/{*rest}", &["ANY"], Class::CatchAll),
@@ -1502,11 +1516,20 @@ async fn another_account_walking_every_route_never_reaches_the_first_ones_data()
     let a_admins = admins_of(&app, &key, &ann).await;
     let a_world = json_of_call(&app, &format!("/api/worlds/{id}"), &ann).await;
     let a_game = ann_game(&w, &app, &ann).await;
+    // Ann's lobby of one seat, which she holds.
+    let r = call(&app, "POST", "/api/lobbies", &ann, r#"{"seats":[{}]}"#).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let lobby = json_of(r).await["id"].as_str().unwrap().to_owned();
+    let r = call(&app, "POST", &format!("/api/lobbies/{lobby}/seats/1/claim"), &ann, "").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let a_lobby = json_of_call(&app, &format!("/api/lobbies/{lobby}"), &ann).await;
     for (template, methods, class) in ROUTES.iter().filter(|r| r.2 != Class::Public) {
         // `{name}` is the owner, and B himself (B tries to make himself an admin).
         for name in ["ann", "bob"] {
+            let target = if *class == Class::Lobby { &lobby } else { &id };
             let path = template
-                .replace("{id}", &id)
+                .replace("{id}", target)
+                .replace("{n}", "1")
                 .replace("{key}", &key)
                 .replace("{name}", name)
                 .replace("{game}", "annsgame")
@@ -1529,9 +1552,10 @@ async fn another_account_walking_every_route_never_reaches_the_first_ones_data()
                     // Uploads are global until #127. Open routes are skipped above (B's
                     // own logout would end B's session).
                     // B reads ann's game, and changes nothing of it.
-                    Class::Catalogue if method != "GET" => {
+                    Class::Catalogue | Class::Lobby if method != "GET" => {
                         assert!(!status.is_success(), "{what}");
                     }
+                    Class::Lobby => {}
                     Class::Catalogue | Class::Global | Class::Public => {}
                 }
                 assert!(!body.contains("pw:ann"), "A's account id leaked: {what}");
@@ -1545,6 +1569,7 @@ async fn another_account_walking_every_route_never_reaches_the_first_ones_data()
     assert_eq!(admins_of(&app, &key, &ann).await, a_admins);
     assert_eq!(json_of_call(&app, &format!("/api/worlds/{id}"), &ann).await, a_world);
     assert_eq!(json_of_call(&app, "/api/games/annsgame", &ann).await, a_game);
+    assert_eq!(json_of_call(&app, &format!("/api/lobbies/{lobby}"), &ann).await, a_lobby);
 }
 
 /// A router whose catalogue checks run `fake` in place of the sandbox, with generator
@@ -1596,8 +1621,38 @@ async fn checked(w: &Worlds, v: &str) -> log::GameVersion {
     panic!("version {v} is still checking");
 }
 
-/// A stand-in sandbox: the module is `ww`, the scan flags one line, and a test seed of an
-/// `.apworld` whose bytes start with `bad` fails. Every step it ran is in the list.
+/// What the stand-in sandbox's options read prints: the game `Wind Waker` with one option of
+/// most kinds.
+fn declared_options() -> Value {
+    let o = |key: &str, kind: &str, default: Value| json!({"key": key, "label": key, "help": "", "simple": true, "kind": kind, "default": default});
+    let mut goal = o("goal", "choice", json!("ganon"));
+    goal["choices"] = json!(["ganon", "triforce"]);
+    let mut swords = o("swords", "range", json!(1));
+    (swords["min"], swords["max"]) = (json!(1), json!(4));
+    let mut balance = o("balance", "named_range", json!(50));
+    (balance["min"], balance["max"], balance["names"]) =
+        (json!(0), json!(99), json!({"normal": 50}));
+    let mut local = o("local", "set", json!([]));
+    local["valid"] = json!(["a", "b"]);
+    let mut start = o("start", "dict", json!({}));
+    start["valid"] = Value::Null;
+    let options = [
+        o("death_link", "toggle", json!(false)),
+        goal,
+        swords,
+        balance,
+        local,
+        start,
+        o("note", "text", json!("")),
+        o("plando", "other", Value::Null),
+    ];
+    json!({"game": "Wind Waker", "options": options})
+}
+
+/// A stand-in sandbox: the module is `ww`, the scan flags one line, a test seed of an
+/// `.apworld` whose bytes start with `bad` fails, and an options read prints
+/// [`declared_options`] (or fails for one that starts with `unloadable`). Every step it ran is
+/// in the list.
 fn fake_sandbox() -> (crate::checks::FakeRunner, Arc<std::sync::Mutex<Vec<String>>>) {
     use crate::checks::Step;
     let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1607,6 +1662,7 @@ fn fake_sandbox() -> (crate::checks::FakeRunner, Arc<std::sync::Mutex<Vec<String
             Step::Inspect => "inspect".to_owned(),
             Step::Scan => "scan".to_owned(),
             Step::Seed { module, .. } => format!("seed {module}"),
+            Step::Options { module } => format!("options {module}"),
         });
         match step {
             Step::Inspect if apworld.starts_with(b"not a zip") => {
@@ -1629,6 +1685,10 @@ fn fake_sandbox() -> (crate::checks::FakeRunner, Arc<std::sync::Mutex<Vec<String
                 Err(Failure::Refused("KeyError: 'Master Sword'".to_owned()))
             }
             Step::Seed { .. } => Ok(br#"{"report":{"slots":1}}"#.to_vec()),
+            Step::Options { .. } if apworld.starts_with(b"unloadable") => {
+                Err(Failure::Refused("ModuleNotFoundError: No module named 'gone'".to_owned()))
+            }
+            Step::Options { .. } => Ok(declared_options().to_string().into_bytes()),
         }
     });
     (fake, ran)
@@ -1641,11 +1701,34 @@ fn fake_sandbox() -> (crate::checks::FakeRunner, Arc<std::sync::Mutex<Vec<String
 async fn catalogue_host(
     name: &str,
 ) -> (Arc<Worlds>, Router, String, Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
-    let limits = Limits { signup_burst: 10, catalogue_check_seeds: 1, ..Limits::DESIGN };
+    let (w, app, ann, handed, _) =
+        catalogue_host_steps(name, Limits::DESIGN.admin_write_burst).await;
+    (w, app, ann, handed)
+}
+
+/// [`catalogue_host`] with `write_burst` writes a client address may make in a burst, and the
+/// list of the sandbox steps it ran ([`fake_sandbox`]).
+async fn catalogue_host_steps(
+    name: &str,
+    write_burst: u32,
+) -> (
+    Arc<Worlds>,
+    Router,
+    String,
+    Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let limits = Limits {
+        signup_burst: 10,
+        catalogue_check_seeds: 1,
+        admin_write_burst: write_burst,
+        ..Limits::DESIGN
+    };
     let root = temp(name);
     let mut w = worlds(&root, limits);
     w.generator = Some("gen-1".to_owned());
-    w.catalogue_checks.fake = Some(fake_sandbox().0);
+    let (fake, ran) = fake_sandbox();
+    w.catalogue_checks.fake = Some(fake);
     let handed = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = Arc::clone(&handed);
     let seed = std::fs::read_to_string(
@@ -1670,7 +1753,7 @@ async fn catalogue_host(
         assert_eq!(r.status(), StatusCode::CREATED);
         assert_eq!(checked(&w, v).await.state, log::VersionState::Live);
     }
-    (w, app, ann, handed)
+    (w, app, ann, handed, ran)
 }
 
 /// A world made from a catalogue game uses its newest live version and records it; its

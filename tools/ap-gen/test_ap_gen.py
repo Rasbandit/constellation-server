@@ -228,6 +228,119 @@ __import__(name)
                          {"name": "Tester", "game": "A: Game", "A: Game": {}})
 
 
+# Stand-ins for a generator's option classes: only their names and attributes matter.
+class Option:
+    visibility = 0b1111
+    default = 0
+
+
+class Toggle(Option):
+    """Turn it on.
+
+        Indented second line."""
+    display_name = "Turn It On"
+
+
+class DefaultOnToggle(Toggle):
+    default = 1
+
+
+class Choice(Option):
+    options = {"small": 0, "big": 1, "large": 1}
+    name_lookup = {0: "small", 1: "big"}
+    default = 1
+
+
+class TextChoice(Choice):
+    pass
+
+
+class Range(Option):
+    range_start, range_end, default = 1, 10, 3
+
+
+class NamedRange(Range):
+    special_range_names = {"off": 0}
+
+
+class OptionSet(Option):
+    valid_keys = {"b", "a"}
+    default = frozenset({"z", "y"})
+
+
+class ItemSet(OptionSet):
+    valid_keys = ()
+
+
+class OptionList(Option):
+    default = ("x",)
+
+
+class OptionDict(Option):
+    default = {"k": 1}
+
+
+class OptionCounter(OptionDict):
+    pass
+
+
+class StartInventory(OptionCounter):
+    pass
+
+
+class FreeText(Option):
+    default = "hi"
+
+
+class PlandoThing(Option):
+    default = object()
+
+
+class Hidden(Toggle):
+    visibility = 0b1001  # template and spoiler only
+
+
+class FullOnly(Toggle):
+    visibility = 0b0100
+
+
+class OptionDeclarations(unittest.TestCase):
+    def test_each_option_class_gets_its_kind_subclasses_before_bases(self):
+        for cls, kind in [(Toggle, "toggle"), (DefaultOnToggle, "toggle"), (Choice, "choice"),
+                          (TextChoice, "text_choice"), (Range, "range"),
+                          (NamedRange, "named_range"), (OptionSet, "set"), (ItemSet, "set"),
+                          (OptionList, "list"), (OptionDict, "dict"), (StartInventory, "dict"),
+                          (FreeText, "text"), (PlandoThing, "other")]:
+            with self.subTest(cls=cls.__name__):
+                self.assertEqual(ap_gen.option_kind(cls), kind)
+
+    def test_a_declaration_has_its_label_help_kind_and_default(self):
+        d = ap_gen.option_declaration("on", Toggle)
+        self.assertEqual(d, {"key": "on", "label": "Turn It On",
+                             "help": "Turn it on.\n\nIndented second line.", "simple": True,
+                             "kind": "toggle", "default": False})
+        self.assertEqual(ap_gen.option_declaration("x", DefaultOnToggle)["default"], True)
+        self.assertEqual(ap_gen.option_declaration("plain", Range)["label"], "plain")
+
+    def test_kinds_carry_their_choices_bounds_and_valid_keys(self):
+        c = ap_gen.option_declaration("size", TextChoice)
+        self.assertEqual((c["choices"], c["default"]), (["small", "big"], "big"))
+        r = ap_gen.option_declaration("n", NamedRange)
+        self.assertEqual((r["min"], r["max"], r["names"], r["default"]), (1, 10, {"off": 0}, 3))
+        s = ap_gen.option_declaration("s", OptionSet)
+        self.assertEqual((s["valid"], s["default"]), (["a", "b"], ["y", "z"]))
+        self.assertIsNone(ap_gen.option_declaration("i", ItemSet)["valid"])
+        self.assertEqual(ap_gen.option_declaration("l", OptionList)["default"], ["x"])
+        self.assertEqual(ap_gen.option_declaration("d", StartInventory)["default"], {"k": 1})
+        self.assertEqual(ap_gen.option_declaration("t", FreeText)["default"], "hi")
+        self.assertIsNone(ap_gen.option_declaration("p", PlandoThing)["default"])
+
+    def test_options_on_no_screen_are_left_out_and_full_only_ones_are_not_simple(self):
+        got = ap_gen.option_declarations({"a": Hidden, "b": FullOnly, "c": Toggle})
+        self.assertEqual([(d["key"], d["simple"]) for d in got], [("b", False), ("c", True)])
+        json.dumps(got)
+
+
 class Cli(unittest.TestCase):
     def test_a_refusal_exits_1(self):
         self.assertEqual(ap_gen.main(["inspect-apworld", "/nonexistent/x.apworld",

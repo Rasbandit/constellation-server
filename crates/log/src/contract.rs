@@ -27,6 +27,7 @@ trait Store:
     + crate::AccountStore
     + crate::CatalogueStore
     + crate::PackageStore
+    + crate::LobbyStore
 {
     fn bump(&self, room: RoomId) -> impl Future<Output = Epoch> + Send;
     /// Change a stored upload's file without its id: a torn row.
@@ -889,6 +890,30 @@ async fn room_admins_are_granted_once_found_by_key_and_end_with_their_account<S:
     assert!(s.rooms_administered("bea").await.unwrap().is_empty());
 }
 
+async fn a_lobby_is_written_only_over_the_revision_read<S: Store>(s: Arc<S>) {
+    let (id, other) = ("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210");
+    assert_eq!(s.lobby_get(id).await.unwrap(), None);
+    assert!(s.lobby_create(id, r#"{"n":0}"#).await.unwrap());
+    assert!(!s.lobby_create(id, r#"{"n":9}"#).await.unwrap(), "an id is taken once");
+    let first = crate::StoredLobby { rev: 0, doc: r#"{"n":0}"#.to_owned() };
+    assert_eq!(s.lobby_get(id).await.unwrap(), Some(first));
+    assert!(s.lobby_put(id, 0, r#"{"n":1}"#).await.unwrap());
+    assert!(!s.lobby_put(id, 0, r#"{"n":2}"#).await.unwrap(), "a stale revision writes nothing");
+    let now = s.lobby_get(id).await.unwrap().unwrap();
+    assert_eq!((now.rev, now.doc.as_str()), (1, r#"{"n":1}"#));
+    assert!(!s.lobby_put(other, 0, "{}").await.unwrap(), "no such lobby");
+    // Two writers over one read: exactly one lands.
+    let (a, b) = (Arc::clone(&s), Arc::clone(&s));
+    let one = tokio::spawn(async move { a.lobby_put(id, 1, r#"{"n":"a"}"#).await.unwrap() });
+    let two = tokio::spawn(async move { b.lobby_put(id, 1, r#"{"n":"b"}"#).await.unwrap() });
+    let (one, two) = (one.await.unwrap(), two.await.unwrap());
+    assert!(one ^ two, "exactly one write lands: {one} {two}");
+    let last = s.lobby_get(id).await.unwrap().unwrap();
+    assert_eq!(last.rev, 2);
+    assert_eq!(last.doc, if one { r#"{"n":"a"}"# } else { r#"{"n":"b"}"# });
+    assert_eq!(s.lobby_get(other).await.unwrap(), None);
+}
+
 macro_rules! suite {
     ($store:ident, $make:ident, [$($name:ident),* $(,)?]) => {
         mod $store {
@@ -935,6 +960,7 @@ macro_rules! contract {
                 catalogue_checking_versions_are_found_and_scans_recorded,
                 a_package_name_has_one_owner_and_a_version_is_published_once,
                 two_publishes_over_one_base_store_one_and_the_other_is_stale,
+                a_lobby_is_written_only_over_the_revision_read,
                 a_seed_is_written_once_and_a_different_one_is_refused,
                 no_append_that_starts_after_a_claim_returns_commits_under_the_old_epoch,
                 no_epoch_0_append_commits_after_the_first_claim_returns,

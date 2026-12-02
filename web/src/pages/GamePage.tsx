@@ -68,9 +68,14 @@ export function GameView({ page, onChange }: { page: Page; onChange: (p: Page) =
         </div>
         <div className="head-actions">
           {live ? (
-            <Link to={`/create?game=${encodeURIComponent(page.name)}`} className="btn btn-primary">
-              Make a room
-            </Link>
+            <>
+              <Link to={`/lobby/new?game=${encodeURIComponent(page.name)}`} className="btn">
+                Start a lobby
+              </Link>
+              <Link to={`/create?game=${encodeURIComponent(page.name)}`} className="btn btn-primary">
+                Make a room
+              </Link>
+            </>
           ) : (
             <span className="muted small">No version is live yet, so no room can use it.</span>
           )}

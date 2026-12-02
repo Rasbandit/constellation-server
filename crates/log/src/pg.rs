@@ -1861,6 +1861,67 @@ impl crate::PackageStore for PgLogStore {
     }
 }
 
+impl crate::LobbyStore for PgLogStore {
+    async fn lobby_create(&self, id: &str, doc: &str) -> Result<bool, StoreError> {
+        let (id, doc) = (id.to_owned(), doc.to_owned());
+        self.isolated(move |c| {
+            Box::pin(async move {
+                let done = sqlx::query(
+                    "INSERT INTO lobbies (id, rev, doc) VALUES ($1, 0, $2) \
+                     ON CONFLICT (id) DO NOTHING",
+                )
+                .bind(&id)
+                .bind(&doc)
+                .execute(&mut *c)
+                .await
+                .map_err(|e| db::<StoreError>(&e))?;
+                Ok(done.rows_affected() == 1)
+            })
+        })
+        .await
+    }
+
+    async fn lobby_get(&self, id: &str) -> Result<Option<crate::StoredLobby>, StoreError> {
+        let id = id.to_owned();
+        let row: Option<(i64, String)> = self
+            .isolated(move |c| {
+                Box::pin(async move {
+                    sqlx::query_as("SELECT rev, doc FROM lobbies WHERE id = $1")
+                        .bind(&id)
+                        .fetch_optional(&mut *c)
+                        .await
+                        .map_err(|e| db::<StoreError>(&e))
+                })
+            })
+            .await?;
+        row.map(|(rev, doc)| Ok(crate::StoredLobby { rev: stored(rev, "lobby revision")?, doc }))
+            .transpose()
+    }
+
+    async fn lobby_put(&self, id: &str, rev: u64, doc: &str) -> Result<bool, StoreError> {
+        let (id, doc) = (id.to_owned(), doc.to_owned());
+        let rev = i64::try_from(rev)
+            .map_err(|_| StoreError::Corrupt(format!("lobby revision {rev} is above i64::MAX")))?;
+        self.isolated(move |c| {
+            Box::pin(async move {
+                // One statement: the revision read and the write cannot be split by another.
+                let done = sqlx::query(
+                    "UPDATE lobbies SET doc = $3, rev = rev + 1, updated_at = now() \
+                     WHERE id = $1 AND rev = $2",
+                )
+                .bind(&id)
+                .bind(rev)
+                .bind(&doc)
+                .execute(&mut *c)
+                .await
+                .map_err(|e| db::<StoreError>(&e))?;
+                Ok(done.rows_affected() == 1)
+            })
+        })
+        .await
+    }
+}
+
 impl crate::CatalogueStore for PgLogStore {
     async fn game_create(&self, game: &crate::Game) -> Result<bool, StoreError> {
         let (key, game) = (crate::game_key(&game.name), game.clone());

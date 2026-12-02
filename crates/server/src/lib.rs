@@ -16,6 +16,7 @@ mod accounts;
 mod cache;
 mod catalogue;
 mod checks;
+mod lobbies;
 mod manifests;
 mod room_admins;
 mod room_view;

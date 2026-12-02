@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, liveRooms, HttpError } from '../api/client';
 import type { ApWorld, CollectMode, ManifestWorld, PlayerFile, ReadinessCheck, ReleaseMode, RoomRules } from '../api/types';
 import { Phases } from '../components/phases';
@@ -145,6 +145,9 @@ export function CreateRoom() {
         <div>
           <h1>Create a room</h1>
           <p className="muted">Add files in any order. The checklist on the right shows what is left.</p>
+          <p className="small">
+            <Link to="/lobby/new">Or start a lobby where each player picks their own game</Link>
+          </p>
         </div>
         {/* The sample files exist only in the stub; the server would refuse them. */}
         {!liveRooms && (

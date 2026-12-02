@@ -204,6 +204,19 @@ pub struct Limits {
     /// generation slot (`gen_concurrency`) in the same line as players, so a player is behind
     /// at most this many; at most `gen_concurrency` (design value).
     pub catalogue_check_concurrency: usize,
+    /// Most seats one lobby has (design value, issue 262).
+    pub lobby_seats_max: usize,
+    /// Longest connection (slot) name a lobby seat takes, in characters (design value: the
+    /// generator's own cap on a player name).
+    pub lobby_name_max_chars: usize,
+    /// Largest body of a lobby seat's options, in bytes (design value).
+    pub lobby_options_max_bytes: usize,
+    /// Worlds whose option declarations the server keeps in memory, by world file and
+    /// generator version; past it the oldest read goes first (design value).
+    pub lobby_options_cache_max: usize,
+    /// Times a lobby change reads the lobby again when another change landed in between
+    /// (design value: each retry follows a change that succeeded).
+    pub lobby_write_tries: usize,
     /// Times a package publish reads the name's versions and checks its ids against them
     /// when another version was published in between (design value: each retry follows a
     /// publish that succeeded, so more than a few in a row means a flood).
@@ -418,6 +431,11 @@ impl Limits {
         catalogue_note_max_bytes: 4000,
         catalogue_check_seeds: 20,
         catalogue_check_concurrency: 1,
+        lobby_seats_max: 30,
+        lobby_name_max_chars: 16,
+        lobby_options_max_bytes: 64 * 1024,
+        lobby_options_cache_max: 256,
+        lobby_write_tries: 8,
         package_publish_tries: 3,
         manifest_check_concurrency: 2,
         fill_memory_bytes: 1024 * 1024 * 1024,
@@ -481,6 +499,12 @@ impl Limits {
         }
         if self.catalogue_check_seeds == 0 {
             return Err("catalogue_check_seeds must be at least 1");
+        }
+        if self.lobby_seats_max == 0 || self.lobby_name_max_chars == 0 {
+            return Err("lobby_seats_max and lobby_name_max_chars must be at least 1");
+        }
+        if self.lobby_write_tries == 0 {
+            return Err("lobby_write_tries must be at least 1");
         }
         if self.fill_worker_jobs == 0 {
             return Err("fill_worker_jobs must be at least 1");

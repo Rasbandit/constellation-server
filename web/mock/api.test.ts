@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CreateRoomRequest, Room, RoomSummary } from '../src/api/types';
 import { handle } from './plugin';
 import { DEMO_ADMIN_KEY, GENERATE_MS } from './store';
+import { SEEDED_LOBBY } from './lobbies';
+import type { Lobby, SeatOptions } from '../src/api/lobby';
 
 let server: Server;
 let base = '';
@@ -139,5 +141,73 @@ describe('stub catalogue', () => {
     expect(first.next).toBe(first.items[0].name);
     const all = await (await json('GET', '/api/games')).json();
     expect(all.items.map((g: { name: string }) => g.name)).toContain('Starfall Keep');
+  });
+});
+
+describe('stub lobbies', () => {
+  const lobbyCall = async (method: string, path: string, body?: unknown) => {
+    const res = await json(method, path, body);
+    return { status: res.status, body: await res.json() };
+  };
+
+  it('seeds a lobby you host with two other players and a free seat', async () => {
+    const { status, body } = await lobbyCall('GET', `/api/lobbies/${SEEDED_LOBBY}`);
+    expect(status).toBe(200);
+    const l = body as Lobby;
+    expect(l).toMatchObject({ host: 'you', you_host: true, state: 'open', world: null });
+    expect(l.seats.map((s) => s.player)).toEqual(['kestrel', 'juniper', null]);
+    expect((await lobbyCall('GET', '/api/lobbies/nope')).status).toBe(404);
+  });
+
+  it('runs a lobby from creation to a generated room', async () => {
+    const made = await lobbyCall('POST', '/api/lobbies', { seats: [{ fixed: null }, { fixed: 'Tidewater Farm' }], rules: { games: ['Starfall Keep'], uploads: false } });
+    expect(made.status).toBe(201);
+    let l = made.body as Lobby;
+    expect(l.id).toMatch(/^[0-9a-f]{32}$/);
+    expect(l.seats[1]).toMatchObject({ fixed: 'Tidewater Farm', game: { catalogue: 'Tidewater Farm', version: '0.1.0' } });
+    const at = `/api/lobbies/${l.id}`;
+
+    expect((await lobbyCall('POST', `${at}/generate`)).status).toBe(409);
+    expect((await lobbyCall('GET', `${at}/seats/1/options`)).status).toBe(409);
+    l = (await lobbyCall('POST', `${at}/seats/1/claim`)).body;
+    expect(l.seats[0]).toMatchObject({ player: 'you', you: true, name: 'you' });
+    expect((await lobbyCall('POST', `${at}/seats/2/claim`)).status).toBe(409);
+
+    expect((await lobbyCall('PUT', `${at}/seats/1/game`, { catalogue: 'Tidewater Farm' })).status).toBe(403);
+    expect((await lobbyCall('PUT', `${at}/seats/1/game`, { upload: 'x' })).status).toBe(403);
+    l = (await lobbyCall('PUT', `${at}/seats/1/game`, { catalogue: 'Starfall Keep' })).body;
+    expect(l.seats[0]).toMatchObject({ game: { catalogue: 'Starfall Keep', version: '1.2.0' }, game_name: 'Starfall Keep' });
+
+    const opts = (await lobbyCall('GET', `${at}/seats/1/options`)).body as SeatOptions;
+    expect(new Set(opts.options.map((o) => o.kind))).toEqual(
+      new Set(['toggle', 'choice', 'text_choice', 'range', 'named_range', 'set', 'list', 'dict', 'text', 'other']),
+    );
+    expect((await lobbyCall('PUT', `${at}/seats/1/options`, { name: 'Kes', options: { star_count: 99 } })).status).toBe(400);
+    expect((await lobbyCall('PUT', `${at}/seats/1/options`, { name: 'Kes', options: { nope: 1 } })).status).toBe(400);
+    l = (await lobbyCall('PUT', `${at}/seats/1/options`, { name: 'Kes', options: { goal: 'both', death_link: false } })).body;
+    expect(l.seats[0]).toMatchObject({ name: 'Kes', options: { goal: 'both' } });
+
+    l = (await lobbyCall('POST', `${at}/seats/1/ready`)).body;
+    expect(l.seats[0].ready).toBe(true);
+    expect((await lobbyCall('PUT', `${at}/seats/1/options`, { name: 'Kes', options: {} })).status).toBe(409);
+    l = (await lobbyCall('POST', `${at}/seats/1/unready`)).body;
+    expect(l.seats[0].ready).toBe(false);
+    l = (await lobbyCall('POST', `${at}/seats/1/leave`)).body;
+    expect(l.seats[0]).toMatchObject({ player: null, game: null, options: {} });
+  });
+
+  it('generates a room the world route reports on', async () => {
+    const at = `/api/lobbies/${SEEDED_LOBBY}`;
+    await lobbyCall('POST', `${at}/seats/3/claim`);
+    await lobbyCall('PUT', `${at}/seats/3/game`, { catalogue: 'Tidewater Farm' });
+    await lobbyCall('POST', `${at}/seats/3/ready`);
+    const g = await lobbyCall('POST', `${at}/generate`);
+    expect(g.status).toBe(200);
+    const l = g.body as Lobby;
+    expect(l.state).toBe('started');
+    const w = await lobbyCall('GET', `/api/worlds/${l.world}`);
+    expect(w.body).toMatchObject({ id: l.world, status: 'running' });
+    expect((await lobbyCall('GET', `/api/rooms/${l.world}`)).body.slotList.map((s: { name: string }) => s.name)).toEqual(['Kestrel', 'Juniper', 'you']);
+    expect((await lobbyCall('POST', `${at}/seats/3/unready`)).status).toBe(409);
   });
 });
