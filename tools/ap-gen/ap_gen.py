@@ -10,16 +10,19 @@ sandbox writes ever reaches the host.
     ap_gen.py generate --ap <checkout> --apworlds <dir> --yamls <dir> --out <dir>
     ap_gen.py scan-apworld <path> --max-unpacked <bytes> --max-entries <n>
     ap_gen.py check --ap <checkout> --apworlds <dir> --module <name> --seed <n> --out <dir>
+    ap_gen.py options --ap <checkout> --apworlds <dir> --module <name>
 
 `inspect-*` and `scan-apworld` read data only and never import or run a world's code.
-`generate` and `check` run uploaded world code, which is why the server sandboxes them.
+`generate`, `check` and `options` run uploaded world code, which is why the server sandboxes
+them.
 
 `scan-apworld` is the catalogue's code scan (issue 189): it reads each Python file of an
 apworld as a syntax tree and lists code a person should look at (network, other programs,
 changing files, code built or decoded at run time, native code). It catches common patterns
 only; the sandbox is what contains a world. `check` generates one test seed of a catalogue
 version: it writes its own player file (the world's game, default options) and prints only
-the report.
+the report. `options` loads a world the way `check` does and prints the options its world class
+declares, for a lobby's options form (issue 262): `{"game": ..., "options": [...]}`.
 
 How generation follows Archipelago 0.6.8 (files in its checkout, read, not copied):
 - `worlds/__init__.py` loads `.apworld` files from `user_path("custom_worlds")` when
@@ -42,6 +45,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import inspect
 import json
 import os
 import re
@@ -164,6 +168,24 @@ def use_default_settings() -> None:
     settings.get_settings._cache = settings.Settings(None)
 
 
+def _ready_checkout() -> None:
+    """Make the checkout importable read-only, from inside it (the caller has changed into it,
+    put it on sys.path and sent stdout to stderr)."""
+    import logging
+
+    import Utils
+
+    Utils.user_path.cached_path = Utils.local_path()
+    use_default_settings()
+
+    logging.basicConfig(stream=sys.stderr, level=logging.INFO)
+    import ModuleUpdate
+
+    # Archipelago's dependency check pip-installs what is missing; the sandbox has no
+    # network and the venv is prepared beforehand (as in tools/ap-client-check).
+    ModuleUpdate.update_ran = True
+
+
 def _generate_zip(
     ap: Path,
     apworlds: Path,
@@ -182,19 +204,7 @@ def _generate_zip(
     # Archipelago logs and prints to stdout; ours carries only the JSON result (main() writes
     # it to the original stdout, which _quiet_stdout keeps aside).
     with contextlib.redirect_stdout(sys.stderr):
-        import logging
-
-        import Utils
-
-        Utils.user_path.cached_path = Utils.local_path()
-        use_default_settings()
-
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO)
-        import ModuleUpdate
-
-        # Archipelago's dependency check pip-installs what is missing; the sandbox has no
-        # network and the venv is prepared beforehand (as in tools/ap-client-check).
-        ModuleUpdate.update_ran = True
+        _ready_checkout()
         if before is not None:
             before()
         import Generate
@@ -266,6 +276,121 @@ def check(ap: Path, apworlds: Path, module: str, seed: int, out: Path) -> dict[s
 
     report, _ = _converted(_generate_zip(ap, apworlds, players, out / "gen", seed, write_player), start)
     return {"report": report}
+
+
+# An option's kind for the lobby's form, by the name of the first option class in its
+# method resolution order that is listed here: subclasses come before their bases, so a
+# TextChoice is never read as a Choice nor a NamedRange as a Range. Anything else is `other`.
+OPTION_KINDS = (
+    ("Toggle", "toggle"),  # DefaultOnToggle too
+    ("TextChoice", "text_choice"),
+    ("Choice", "choice"),
+    ("NamedRange", "named_range"),
+    ("Range", "range"),
+    ("OptionSet", "set"),  # ItemSet and LocationSet too
+    ("OptionList", "list"),
+    ("OptionDict", "dict"),  # OptionCounter, ItemDict and StartInventory too
+    ("FreeText", "text"),
+)
+# The option visibility flags (Options.Visibility): shown on a simple or a full options screen.
+SIMPLE_UI, COMPLEX_UI = 0b0010, 0b0100
+
+
+def option_kind(cls: type) -> str:
+    """The kind of option class `cls` (see OPTION_KINDS)."""
+    names = [c.__name__ for c in cls.__mro__]
+    for name in names:
+        for base, kind in OPTION_KINDS:
+            if name == base:
+                return kind
+    return "other"
+
+
+def _json_value(v: Any) -> Any:
+    """`v` as JSON can hold it, or None when it cannot."""
+    try:
+        return json.loads(json.dumps(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def _choice_name(cls: type, v: Any) -> Any:
+    """A choice's value by its name, when it has one."""
+    lookup = getattr(cls, "name_lookup", {}) or {}
+    return lookup.get(v, v) if isinstance(v, int) else v
+
+
+def _valid(cls: type) -> list[str] | None:
+    keys = getattr(cls, "valid_keys", None) or ()
+    keys = sorted(str(k) for k in keys)
+    return keys or None
+
+
+def option_declaration(key: str, cls: type) -> dict[str, Any] | None:
+    """What a lobby's form shows of option `key` of class `cls`; None when the world shows it
+    on no options screen."""
+    vis = int(getattr(cls, "visibility", SIMPLE_UI | COMPLEX_UI))
+    if not vis & (SIMPLE_UI | COMPLEX_UI):
+        return None
+    kind = option_kind(cls)
+    default = getattr(cls, "default", None)
+    d: dict[str, Any] = {
+        "key": key,
+        "label": str(getattr(cls, "display_name", None) or key),
+        "help": inspect.cleandoc(cls.__doc__ or ""),
+        "simple": bool(vis & SIMPLE_UI),
+        "kind": kind,
+    }
+    if kind == "toggle":
+        default = bool(default)
+    elif kind in ("choice", "text_choice"):
+        # Each value's own name: `options` also holds the aliases.
+        lookup = getattr(cls, "name_lookup", None) or {}
+        names = [lookup[v] for v in sorted(lookup)] if lookup else list(getattr(cls, "options", {}))
+        d["choices"] = names
+        default = _choice_name(cls, default)
+    elif kind in ("range", "named_range"):
+        d["min"], d["max"] = getattr(cls, "range_start", 0), getattr(cls, "range_end", 1)
+        if kind == "named_range":
+            d["names"] = dict(getattr(cls, "special_range_names", {}) or {})
+    elif kind == "set":
+        d["valid"] = _valid(cls)
+        default = sorted(str(v) for v in (default or ()))
+    elif kind == "list":
+        d["valid"] = _valid(cls)
+        default = list(default or ())
+    elif kind == "dict":
+        d["valid"] = _valid(cls)
+        default = dict(default or {})
+    elif kind == "text":
+        default = "" if default is None else str(default)
+    d["default"] = _json_value(default)
+    return d
+
+
+def option_declarations(hints: dict[str, type]) -> list[dict[str, Any]]:
+    """The declarations of a world's options (`options_dataclass.type_hints`), in order."""
+    out = []
+    for key, cls in hints.items():
+        d = option_declaration(key, cls)
+        if d is not None:
+            out.append(d)
+    return out
+
+
+def world_options(ap: Path, apworlds: Path, module: str) -> dict[str, Any]:
+    """The game and option declarations of the world in `worlds.<module>`."""
+    if not (ap / "custom_worlds").exists() or not os.path.samefile(apworlds, ap / "custom_worlds"):
+        raise Refused("--apworlds must be the checkout's custom_worlds folder (the sandbox mounts it)")
+    os.chdir(ap)
+    sys.path.insert(0, str(ap))
+    with contextlib.redirect_stdout(sys.stderr):
+        _ready_checkout()
+        game = game_of_module(module)
+        from worlds.AutoWorld import AutoWorldRegister
+
+        world = AutoWorldRegister.world_types[game]
+        return {"game": game, "options": option_declarations(world.options_dataclass.type_hints)}
 
 
 # The code scan's reasons, in the words shown to the reviewer.
@@ -443,8 +568,12 @@ def main(argv: list[str]) -> int:
         c.add_argument(flag, type=Path, required=True)
     c.add_argument("--module", required=True)
     c.add_argument("--seed", type=int, required=True)
+    o = sub.add_parser("options")
+    for flag in ("--ap", "--apworlds"):
+        o.add_argument(flag, type=Path, required=True)
+    o.add_argument("--module", required=True)
     a = p.parse_args(argv)
-    runs_code = a.cmd in ("generate", "check")
+    runs_code = a.cmd in ("generate", "check", "options")
     result_out = _quiet_stdout() if runs_code else sys.stdout
     try:
         if a.cmd == "inspect-apworld":
@@ -457,6 +586,10 @@ def main(argv: list[str]) -> int:
             if not MODULE_NAME.match(a.module):
                 raise Refused(f"{a.module!r} is not a Python module name")
             result = check(a.ap, a.apworlds, a.module, a.seed, a.out)
+        elif a.cmd == "options":
+            if not MODULE_NAME.match(a.module):
+                raise Refused(f"{a.module!r} is not a Python module name")
+            result = world_options(a.ap, a.apworlds, a.module)
         else:
             result = generate(a.ap, a.apworlds, a.yamls, a.out)
     except (Refused, OSError) as e:

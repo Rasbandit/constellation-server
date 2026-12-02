@@ -54,6 +54,8 @@ pub struct MemLogStore {
     /// Published world packages: name to owner, and every version in publish order.
     package_names: Mutex<BTreeMap<String, String>>,
     package_versions: Mutex<Vec<crate::PackageVersion>>,
+    /// Lobbies by id.
+    lobbies: Mutex<BTreeMap<String, crate::StoredLobby>>,
     /// How many of the next `job_put`s fail, as a store that is down for a while does.
     job_put_failures: Mutex<usize>,
 }
@@ -693,6 +695,45 @@ impl crate::PackageStore for MemLogStore {
     ) -> impl Future<Output = Result<Vec<crate::PackageVersion>, StoreError>> + Send {
         let versions = self.package_versions.lock().unwrap_or_else(PoisonError::into_inner);
         ready(Ok(versions.iter().filter(|v| v.name == name).cloned().collect()))
+    }
+}
+
+impl crate::LobbyStore for MemLogStore {
+    fn lobby_create(
+        &self,
+        id: &str,
+        doc: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let mut m = self.lobbies.lock().unwrap_or_else(PoisonError::into_inner);
+        let vacant = !m.contains_key(id);
+        if vacant {
+            m.insert(id.to_owned(), crate::StoredLobby { rev: 0, doc: doc.to_owned() });
+        }
+        ready(Ok(vacant))
+    }
+
+    fn lobby_get(
+        &self,
+        id: &str,
+    ) -> impl Future<Output = Result<Option<crate::StoredLobby>, StoreError>> + Send {
+        ready(Ok(get(&self.lobbies, &id.to_owned())))
+    }
+
+    fn lobby_put(
+        &self,
+        id: &str,
+        rev: u64,
+        doc: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let mut m = self.lobbies.lock().unwrap_or_else(PoisonError::into_inner);
+        let put = match m.get_mut(id) {
+            Some(l) if l.rev == rev => {
+                *l = crate::StoredLobby { rev: rev.saturating_add(1), doc: doc.to_owned() };
+                true
+            }
+            _ => false,
+        };
+        ready(Ok(put))
     }
 }
 

@@ -14,7 +14,7 @@ bun --bun run test   # vitest: readiness rules and the stub API
 bun --bun run build  # type-check and bundle
 ```
 
-The seeded rooms use the admin key `demo-admin`. The stub hands every room's admin key to the home page so you can open each admin view.
+The seeded rooms use the admin key `demo-admin`. The stub hands every room's admin key to the home page so you can open each admin view. The seeded lobby is `/lobby/5eed10bb7c0f4a2e9d3c6b1a8f7e6d5c`: you host it, two demo players sit in it and seat 3 is free.
 
 ## Pages
 
@@ -22,6 +22,8 @@ The seeded rooms use the admin key `demo-admin`. The stub hands every room's adm
 |---|---|---|
 | `/` | everyone | Create or join a room; active and closed rooms with who is online and who is done |
 | `/create` | host | Room name and rules, player YAMLs (or a player with game defaults), APWorlds. A checklist shows what blocks generation: missing APWorlds per game, duplicate world versions, unreadable YAMLs, empty, padded, overlong or duplicate connection names. Connection names are editable inline. |
+| `/lobby/new` | host | Start a lobby: how many seats, each one open (the player picks) or fixed to a catalogue game, and what open seats may pick (any catalogue game or a list, and whether players may upload their own `.apworld`). |
+| `/lobby/:id` | players | The lobby link. Players claim a seat, pick their game (catalogue search or an upload), set the connection name and the game's options (simple ones first, the rest under "More options"), and say they are ready. The host generates once every seat is held, has a game and is ready; the page then waits for the room and links to it. Read again every 3 s while open. |
 | `/rooms/:id` | players | Connect details (server, player name, password) with copy buttons; "I am" picks your player (kept in this browser) and personalises the page: your progress, items sent to you highlighted, hints split into "you are looking for" and "in your world for others", and hint status you can set. Live feed with filters; chat. |
 | `/rooms/:id/admin` | host | Room stats, pause, resume, close (with confirmation). Per player: send item (autocomplete from the game's item list), give a free hint, rename, set player password, release, collect, disconnect (each destructive action asks twice). Editable rules with a save bar, broadcast, and a log of every host action. |
 
@@ -45,6 +47,14 @@ Types are in `src/api/types.ts`. Names follow CWP v1 (`crates/proto/schema/cwp-v
 | PUT | `/api/apworlds?name=<file>` | raw `.apworld` | 201 (200 if already stored) `{id, name, bytes, module, game, world_version, ...}` |
 | PUT | `/api/yamls?name=<file>` | raw `.yaml` | 201 (200 if already stored) `{id, name, bytes, players: [{name, game}]}` |
 | PUT | `/api/manifests?name=<file>` | raw `.json` manifest | 201 (200 if already stored) `{id, name, bytes, game, version, items, locations}` |
+| POST | `/api/lobbies` | `{ seats: [{ fixed }], rules: { games, uploads } }` | 201, the lobby view (`src/api/lobby.ts`) |
+| GET | `/api/lobbies/:id` | | the lobby view |
+| POST | `/api/lobbies/:id/seats/:n/claim`, `/leave`, `/ready`, `/unready` | | the lobby view |
+| PUT | `/api/lobbies/:id/seats/:n/game` | `{ catalogue }` or `{ upload }` | the lobby view |
+| GET | `/api/lobbies/:id/seats/:n/options` | | `{ game, options: [declaration] }` |
+| PUT | `/api/lobbies/:id/seats/:n/options` | `{ name, options }` | the lobby view |
+| POST | `/api/lobbies/:id/generate` | | the lobby view, `state: "started"` and `world` set |
+| GET | `/api/worlds/:id` | | the world job's status (stub: only for rooms a lobby made) |
 | GET | `/api/rooms` | | `RoomSummary[]` |
 | POST | `/api/rooms/check` | `CreateRoomRequest` | readiness checks |
 | POST | `/api/rooms` | `CreateRoomRequest` | 201 `Room` with `adminKey`, or 422 with the failing checks |
