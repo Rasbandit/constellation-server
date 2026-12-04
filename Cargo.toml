@@ -26,7 +26,7 @@ tokio = { version = "1", default-features = false }
 tracing = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 # D-97: yawc pinned to a master commit past 0.5.0 (multi-offer and split-header fixes); no TLS.
-# D-98: sqlx 0.9.0 with workarounds for issue 2805 (see crates/log/src/pg.rs), no ORM.
+# D-98: sqlx 0.9.1 with workarounds for issue 2805 (see crates/log/src/pg.rs), no ORM.
 # `macros` only for `migrate!`; no `query!` macros (they need a database at compile time).
 sqlx = { version = "=0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "migrate", "macros"] }
 yawc = { git = "https://github.com/infinitefield/yawc", rev = "91ed74f47622ca3b18ebba8b75b66ded56c7fdfd", default-features = false, features = ["axum"] }

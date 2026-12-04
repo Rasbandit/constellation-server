@@ -2,7 +2,7 @@
 //! with `.gz` and `.br` siblings made at build time (`web/scripts/precompress.mjs`). WebSocket
 //! upgrades never get here: the router sends them to the room first.
 //!
-//! Rules: a file that exists is served (tower-http `ServeDir`: content type, `Last-Modified`,
+//! Rules: a file that exists is served (tower-http `ServeDir`: content type, `Last-Modified`, `ETag`,
 //! ranges, the precompressed sibling the client accepts). A path that is not a file falls back to
 //! `index.html` only for a GET or HEAD that accepts HTML and whose last segment has no extension
 //! and is not under `/assets/`; anything else is a 404, so a broken asset link is never HTML.
@@ -11,7 +11,6 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
 
@@ -60,7 +59,12 @@ impl WebDir {
             return StatusCode::NOT_FOUND.into_response();
         };
         let mut req = Request::builder().method(method).uri(target);
-        for name in [header::ACCEPT_ENCODING, header::IF_MODIFIED_SINCE, header::RANGE] {
+        for name in [
+            header::ACCEPT_ENCODING,
+            header::IF_MODIFIED_SINCE,
+            header::IF_NONE_MATCH,
+            header::RANGE,
+        ] {
             if let Some(v) = h.get(&name) {
                 req = req.header(name, v);
             }
@@ -69,7 +73,7 @@ impl WebDir {
             return StatusCode::BAD_REQUEST.into_response();
         };
         let Ok(res) = self.files.clone().oneshot(req).await;
-        finish(res.map(Body::new), target, h)
+        finish(res.map(Body::new), target)
     }
 
     /// The segments name a regular file inside the folder. They are not percent-decoded, so
@@ -106,9 +110,8 @@ fn falls_back(method: &Method, path: &str, parts: &[&str], h: &HeaderMap) -> boo
         && parts.first().is_none_or(|first| *first != "assets")
 }
 
-/// The headers every UI answer carries, and a weak `ETag` (size and mtime, per encoding) with
-/// its `If-None-Match` check, which `ServeDir` does not do.
-fn finish(mut res: Response, target: &str, req: &HeaderMap) -> Response {
+/// The headers every UI answer carries. The `ETag` and its `If-None-Match` check are `ServeDir`'s.
+fn finish(mut res: Response, target: &str) -> Response {
     let hashed = target.starts_with("/assets/");
     let head = res.headers_mut();
     for (name, value) in [
@@ -121,37 +124,5 @@ fn finish(mut res: Response, target: &str, req: &HeaderMap) -> Response {
     ] {
         head.insert(name, HeaderValue::from_static(value));
     }
-    if res.status() != StatusCode::OK {
-        return res;
-    }
-    let tag = etag(res.headers());
-    if let Some(tag) = tag.and_then(|t| HeaderValue::from_str(&t).ok()) {
-        let same = req.get(header::IF_NONE_MATCH).is_some_and(|m| matches_tag(m, &tag));
-        res.headers_mut().insert(header::ETAG, tag);
-        if same {
-            *res.body_mut() = Body::empty();
-            *res.status_mut() = StatusCode::NOT_MODIFIED;
-            res.headers_mut().remove(header::CONTENT_LENGTH);
-        }
-    }
     res
-}
-
-fn etag(h: &HeaderMap) -> Option<String> {
-    let len = h.get(header::CONTENT_LENGTH)?.to_str().ok()?;
-    let modified = httpdate::parse_http_date(h.get(header::LAST_MODIFIED)?.to_str().ok()?).ok()?;
-    let secs = modified.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
-    let enc = h.get(header::CONTENT_ENCODING).and_then(|e| e.to_str().ok()).unwrap_or("id");
-    Some(format!("W/\"{len}-{secs:x}-{enc}\""))
-}
-
-/// `If-None-Match` holds `*` or a list of tags; a weak tag matches its strong form.
-fn matches_tag(header: &HeaderValue, tag: &HeaderValue) -> bool {
-    let strong = |t: &[u8]| t.strip_prefix(b"W/").unwrap_or(t).to_vec();
-    let ours = strong(tag.as_bytes());
-    header
-        .as_bytes()
-        .split(|b| *b == b',')
-        .map(<[u8]>::trim_ascii)
-        .any(|t| t == b"*" || strong(t) == ours)
 }
