@@ -181,7 +181,7 @@ jobs:
               jq -r --arg q "$q" 'def r(n): if . == null then "n/a" else (. * n | round) / n end; "| \($q) | \(.players) | \(.seeds) | \(.failed) | \(.spheres_mean | r(100)) | \(.progression_share_sphere_0 | r(1000)) | \(.progression_share_first_two_spheres | r(1000)) | \(.progression_relative_depth_mean | r(1000)) | \(.required_spheres_mean | r(100)) (\(.required_spheres_seeds)) | \(.stuck_share_mean | r(1000)) | \(.swaps_per_seed | r(100)) | \(.against_uniform.chi2 | r(1)) (\(.against_uniform.dof), \(.against_uniform.p_value | r(10000))) | \(.against_uniform.max_deviation.value | r(1000)) | \(.fill_ms_median | r(100)) |"' "$q"
             done
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bench-room
           if-no-files-found: ignore
@@ -307,7 +307,7 @@ jobs:
             echo "::error::base and head place differently; add the label changes-placements if that is meant"
             exit 1
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bench-ab
           path: |
@@ -376,7 +376,7 @@ jobs:
               | ($r[] | select((.entrances or .guards | not) and .players == $on.players and .world == $on.world and .timeless == $on.timeless)) as $off
               | "| \(if $on.entrances then "entrances" else "guards" end) | \($on.world) | \($on.players) | \($off.fill_ms) | \($on.fill_ms) | \($on.shuffle.shuffle_ms) | \($on.shuffle.per_world_ms) | \($on.shuffle.restarts) | \($off.room_bytes_per_player) | \($on.room_bytes_per_player) | \($on.world_bytes) | \($off.peak_rss_bytes) | \($on.peak_rss_bytes) |"' bench-shuffle.jsonl
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bench-shuffle
           path: |
