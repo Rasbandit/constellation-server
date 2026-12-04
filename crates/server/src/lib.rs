@@ -1428,7 +1428,7 @@ mod tests {
             "referrer-policy: no-referrer",
             "x-frame-options: deny",
             "frame-ancestors 'none'",
-            "etag: w/",
+            "etag: ",
             "last-modified:",
         ] {
             assert!(index.to_lowercase().contains(h), "{h}: {index}");
@@ -1503,6 +1503,19 @@ mod tests {
             plain.contains("console.log(1)") && !plain.to_lowercase().contains("content-encoding"),
             "{plain}"
         );
+        // One file has one ETag, whichever way it is asked for.
+        let tag_of = |r: &str| r.lines().find_map(|l| l.strip_prefix("etag: ")).map(str::to_owned);
+        let ae = "Accept-Encoding: gzip, br\r\n";
+        let since = br.lines().find_map(|l| l.strip_prefix("last-modified: ")).unwrap();
+        for (extra, status) in [
+            (format!("If-Modified-Since: {since}\r\n"), "304"),
+            ("Range: bytes=0-1\r\n".into(), "206"),
+        ] {
+            let r = raw(addr, js, &format!("{ae}{extra}")).await;
+            assert!(r.starts_with(&format!("HTTP/1.1 {status}")), "{r}");
+            assert_eq!(tag_of(&r), tag_of(&br), "{r}");
+        }
+        assert_ne!(tag_of(&br), tag_of(&gz), "each encoding has its own");
         // A matching ETag is a 304 with no body.
         let etag = br.lines().find_map(|l| l.strip_prefix("etag: ")).unwrap().to_owned();
         let again =
