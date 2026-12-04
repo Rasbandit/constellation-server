@@ -116,14 +116,14 @@ fn random_id() -> Result<[u8; 32], String> {
 
 /// argon2id with the crate's defaults (the OWASP minimum), a fresh salt, as a PHC string.
 fn hash_password(password: &str) -> Result<String, String> {
-    use argon2::password_hash::{PasswordHasher, SaltString};
-    let salt = SaltString::encode_b64(&random_id()?[..16]).map_err(|e| e.to_string())?;
-    let hash = argon2::Argon2::default().hash_password(password.as_bytes(), &salt);
+    use argon2::password_hash::PasswordHasher;
+    let salt = &random_id()?[..16];
+    let hash = argon2::Argon2::default().hash_password_with_salt(password.as_bytes(), salt);
     hash.map(|h| h.to_string()).map_err(|e| e.to_string())
 }
 
 fn verify_password(hash: &str, password: &str) -> bool {
-    use argon2::password_hash::{PasswordHash, PasswordVerifier};
+    use argon2::password_hash::{PasswordVerifier, phc::PasswordHash};
     PasswordHash::new(hash)
         .is_ok_and(|h| argon2::Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
 }
@@ -575,6 +575,15 @@ mod tests {
         assert_eq!(unknown.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(wrong.headers().len(), unknown.headers().len());
         assert!(!wrong.headers().contains_key(header::SET_COOKIE));
+    }
+
+    /// Accounts are stored for good: a dependency bump must not lock them out. The hash was made
+    /// by argon2 0.5.3.
+    #[test]
+    fn a_hash_stored_by_an_older_argon2_still_verifies() {
+        let stored = "$argon2id$v=19$m=19456,t=2,p=1$Zml4ZWQtdGVzdC1zYWx0IQ$grC/R+QOAIDVoB0YWOJXH4Qdabn03DyHXjOKF68Dym8";
+        assert!(verify_password(stored, "a password from argon2 0.5"));
+        assert!(!verify_password(stored, "a password from argon2 0.6"));
     }
 
     #[test]
