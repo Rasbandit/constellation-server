@@ -3,9 +3,9 @@
 
 use log::{
     AccountStore, BlobKey, BlobStore, CatalogueStore, Game, GameVersion, JobState, JobStore,
-    ManifestRecord, ManifestStore, MemLogStore, NewVersion, OwnedRoom, OwnerRemoved, PackagePut,
-    PackageStore, PackageVersion, PgLogStore, StoreError, UploadKind, UploadRecord, UploadStore,
-    VersionAdded, VersionState,
+    LobbyStore, ManifestRecord, ManifestStore, MemLogStore, NewVersion, OwnedRoom, OwnerRemoved,
+    PackagePut, PackageStore, PackageVersion, PgLogStore, StoreError, StoredLobby, UploadKind,
+    UploadRecord, UploadStore, VersionAdded, VersionState,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +31,23 @@ impl Db {
     /// Postgres: what is stored here outlives the process.
     pub(crate) const fn is_durable(&self) -> bool {
         matches!(self, Self::Pg(_))
+    }
+
+    pub(crate) async fn lobby_create(&self, id: &str, doc: &str) -> Result<bool, StoreError> {
+        on!(self, s => s.lobby_create(id, doc).await)
+    }
+
+    pub(crate) async fn lobby_get(&self, id: &str) -> Result<Option<StoredLobby>, StoreError> {
+        on!(self, s => s.lobby_get(id).await)
+    }
+
+    pub(crate) async fn lobby_put(
+        &self,
+        id: &str,
+        rev: u64,
+        doc: &str,
+    ) -> Result<bool, StoreError> {
+        on!(self, s => s.lobby_put(id, rev, doc).await)
     }
 
     pub(crate) async fn upload_put(&self, r: &UploadRecord, b: &[u8]) -> Result<(), StoreError> {

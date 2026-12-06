@@ -4,6 +4,7 @@ import type { CreateRoomRequest, HintStatus, RoomState } from '../src/api/types'
 import { checkReadiness } from '../src/lib/readiness';
 import { catalogFor, knownGames } from './catalog';
 import { catalogue } from './games';
+import { lobbyStub } from './lobbies';
 import { NotFound, Refused, store, subscribe, Unprocessable } from './store';
 
 // Stub of the web API. Every handler takes the happy path over seeded data in `store.ts`.
@@ -87,6 +88,26 @@ route('PUT', '/api/yamls', async (ctx) => {
   ctx.res.statusCode = 201;
   return store.addYaml(name, await ctx.body());
 });
+
+// ---- Lobbies (same paths and shapes as the server's /api/lobbies, issue #262) -----------------
+
+const seatN = (ctx: Ctx) => Number(ctx.params.n);
+route('POST', '/api/lobbies', async (ctx) => {
+  const out = lobbyStub.create(await ctx.json());
+  ctx.res.statusCode = 201;
+  return out;
+});
+route('GET', '/api/lobbies/:id', (ctx) => lobbyStub.get(ctx.params.id));
+route('POST', '/api/lobbies/:id/seats/:n/claim', (ctx) => lobbyStub.claim(ctx.params.id, seatN(ctx)));
+route('POST', '/api/lobbies/:id/seats/:n/leave', (ctx) => lobbyStub.leave(ctx.params.id, seatN(ctx)));
+route('PUT', '/api/lobbies/:id/seats/:n/game', async (ctx) => lobbyStub.setGame(ctx.params.id, seatN(ctx), await ctx.json()));
+route('GET', '/api/lobbies/:id/seats/:n/options', (ctx) => lobbyStub.options(ctx.params.id, seatN(ctx)));
+route('PUT', '/api/lobbies/:id/seats/:n/options', async (ctx) => lobbyStub.saveOptions(ctx.params.id, seatN(ctx), await ctx.json()));
+route('POST', '/api/lobbies/:id/seats/:n/ready', (ctx) => lobbyStub.ready(ctx.params.id, seatN(ctx)));
+route('POST', '/api/lobbies/:id/seats/:n/unready', (ctx) => lobbyStub.unready(ctx.params.id, seatN(ctx)));
+route('POST', '/api/lobbies/:id/generate', (ctx) => lobbyStub.generate(ctx.params.id));
+// The stub has no world jobs of its own: this answers for the rooms lobbies make.
+route('GET', '/api/worlds/:id', (ctx) => lobbyStub.world(decodeURIComponent(ctx.params.id)));
 
 // ---- Rooms ---------------------------------------------------------------------------------
 

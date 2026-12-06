@@ -985,6 +985,50 @@ pub trait PackageStore: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Vec<PackageVersion>, StoreError>> + Send;
 }
 
+/// A stored lobby (issue 262): its document as the server wrote it, and its revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredLobby {
+    /// The revision: 0 when made, one more after each write.
+    pub rev: u64,
+    /// The lobby, as JSON text; the store never reads inside it.
+    pub doc: String,
+}
+
+/// Lobbies: one document each, written whole and only over the revision the writer read, so
+/// two writes over one read leave one and the other reads again.
+pub trait LobbyStore: Send + Sync + 'static {
+    /// Store a new lobby `id` at revision 0; false when that id is taken.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn lobby_create(
+        &self,
+        id: &str,
+        doc: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+
+    /// Lobby `id`, if stored.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn lobby_get(
+        &self,
+        id: &str,
+    ) -> impl Future<Output = Result<Option<StoredLobby>, StoreError>> + Send;
+
+    /// Replace lobby `id` with `doc` when its revision is still `rev`, which then goes up by
+    /// one; false (nothing written) when it is not, or there is no such lobby.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn lobby_put(
+        &self,
+        id: &str,
+        rev: u64,
+        doc: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+}
+
 /// The SHA-256 of `bytes`: the key [`BlobStore::put`] takes. The same function as the seed
 /// format's package keys, so a package file's key and its blob key are one.
 pub use rando_content_key::key_of as blob_key;
