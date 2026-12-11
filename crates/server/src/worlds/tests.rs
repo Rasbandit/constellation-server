@@ -1929,6 +1929,8 @@ async fn a_new_game_is_listed_only_once_an_admin_approves_it() {
     let r = call(&app, "POST", "/api/games", &ann, r#"{"name":"ww"}"#).await;
     let made = json_of(r).await;
     assert_eq!((&made["approved"], &made["similar_to"]), (&json!(false), &Value::Null));
+    assert_eq!(made["you_review"], json!(false), "an owner does not review");
+    assert_eq!(json_of_call(&app, "/api/games/ww", &root).await["you_review"], json!(true));
     let names = |page: Value| -> Vec<String> {
         page["items"]
             .as_array()

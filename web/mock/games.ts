@@ -3,8 +3,9 @@ import { NotFound } from './store';
 
 // Stub of the game catalogue (`/api/games`, crates/server/src/catalogue.rs). Same paths and
 // shapes; it takes the happy path: everyone is the stub user `you`, and a new version goes live
-// at once (the server checks it first, which can take minutes). One seeded game shows every
-// state a version can be in.
+// at once (the server checks it first, which can take minutes), and `you` is also an admin, so
+// the review controls show. One seeded game shows every state a version can be in; another
+// waits for review with a look-alike name. A new game waits for review too.
 
 /** The stub's signed-in account. */
 export const STUB_USER = 'you';
@@ -41,7 +42,7 @@ const v = (version: string, state: GameVersion['state'], extra: Partial<GameVers
 
 function seed() {
   games.set(key('Starfall Keep'), {
-    game: { name: 'Starfall Keep', description: 'A tower climb with a shuffled keyring.', created_by: 'kestrel' },
+    game: { name: 'Starfall Keep', description: 'A tower climb with a shuffled keyring.', created_by: 'kestrel', approved: true, similar_to: null },
     owners: ['kestrel'],
     versions: [
       v('1.3.0', 'checking', { note: 'New floor.' }),
@@ -56,7 +57,7 @@ function seed() {
     ],
   });
   games.set(key('Tidewater Farm'), {
-    game: { name: 'Tidewater Farm', description: 'Crops, tides and a lighthouse.', created_by: STUB_USER },
+    game: { name: 'Tidewater Farm', description: 'Crops, tides and a lighthouse.', created_by: STUB_USER, approved: true, similar_to: null },
     owners: [STUB_USER],
     versions: [
       v('0.2.0', 'failed', {
@@ -69,6 +70,11 @@ function seed() {
       v('0.1.0', 'live', { note: 'First release.' }),
     ],
   });
+  games.set(key('Starfal Keep'), {
+    game: { name: 'Starfal Keep', description: 'The real tower climb, honest.', created_by: 'magpie', approved: false, similar_to: 'Starfall Keep' },
+    owners: ['magpie'],
+    versions: [v('1.0.0', 'live')],
+  });
 }
 seed();
 
@@ -79,7 +85,7 @@ function get(name: string): Stored {
 }
 
 function page(s: Stored): GamePage {
-  return { ...s.game, owner: s.owners.includes(STUB_USER), owners: [...s.owners].sort(), versions: s.versions };
+  return { ...s.game, owner: s.owners.includes(STUB_USER), you_review: true, owners: [...s.owners].sort(), versions: s.versions };
 }
 
 function owned(name: string): Stored {
@@ -100,7 +106,7 @@ export const catalogue = {
     const n = name.trim();
     if (n === '' || n.includes('/')) throw new Bad('name must be 1 to 100 bytes, without /');
     if (games.has(key(n))) throw new Conflict('a game of that name exists');
-    const s: Stored = { game: { name: n, description: description.trim(), created_by: STUB_USER }, owners: [STUB_USER], versions: [] };
+    const s: Stored = { game: { name: n, description: description.trim(), created_by: STUB_USER, approved: false, similar_to: null }, owners: [STUB_USER], versions: [] };
     games.set(key(n), s);
     return page(s);
   },
@@ -117,6 +123,15 @@ export const catalogue = {
     const found = s.versions.find((x) => x.version === version);
     if (!found) throw new NotFound('no such version');
     found.state = 'withdrawn';
+    return page(s);
+  },
+  /** The stub user is an admin, so it may approve any game's live version. */
+  approve(name: string, version: string): GamePage {
+    const s = get(name);
+    const found = s.versions.find((x) => x.version === version);
+    if (!found) throw new NotFound('no such version');
+    if (found.state !== 'live') throw new Conflict(`version ${version} is ${found.state}; only a live one is approved`);
+    s.game.approved = true;
     return page(s);
   },
   addOwner(name: string, who: string): GamePage {

@@ -52,6 +52,7 @@ export function GameRows({ games, loading, query }: { games: Game[]; loading: bo
             <Link to={`/games/${encodeURIComponent(g.name)}`} className="room-row-title">
               {g.name}
             </Link>
+            {!g.approved && <> <span className="pill version-checking">Waiting for approval</span></>}
             {g.description && <p className="muted small">{g.description}</p>}
           </div>
           <span className="muted small">by {g.created_by}</span>
@@ -80,7 +81,10 @@ function NewGame() {
   };
   return (
     <Card title="Add a game">
-      <p className="muted small">You become its owner. Then upload its first version on its page.</p>
+      <p className="muted small">
+        You become its owner. Then upload its first version on its page. Once a version passes its checks, an admin approves the game
+        before anyone else can see it.
+      </p>
       <form onSubmit={submit}>
         <label className="field">
           Name <input value={name} onChange={(e) => setName(e.target.value)} required maxLength={100} />

@@ -30,13 +30,17 @@ const version = (v: string, state: VersionState, extra: Partial<GameVersion> = {
   ...extra,
 });
 
-const page = (versions: GameVersion[], owner = false): GamePage => ({
+const page = (versions: GameVersion[], owner = false, extra: Partial<GamePage> = {}): GamePage => ({
   name: 'Wind Waker',
   description: 'Sail.',
   created_by: 'ann',
+  approved: true,
+  similar_to: null,
+  you_review: false,
   owner,
   owners: ['ann'],
   versions,
+  ...extra,
 });
 
 const html = (node: JSX.Element) => renderToString(<MemoryRouter>{node}</MemoryRouter>);
@@ -61,7 +65,7 @@ describe('catalogue data', () => {
   });
 
   it('searches by name ignoring case', () => {
-    const games = ['Wind Waker', 'Ocarina', 'Windfall'].map((name) => ({ name, description: '', created_by: 'x' }));
+    const games = ['Wind Waker', 'Ocarina', 'Windfall'].map((name) => ({ name, description: '', created_by: 'x', approved: true, similar_to: null }));
     expect(searchGames(games, ' wind ').map((g) => g.name)).toEqual(['Wind Waker', 'Windfall']);
     expect(searchGames(games, '')).toHaveLength(3);
   });
@@ -161,9 +165,33 @@ describe('the game pages', () => {
     expect(html(<GameView page={page([], false)} onChange={() => undefined} />)).not.toContain('Upload a new version');
   });
 
+  it('tells owners an unapproved game waits for an admin, and gives admins the approve button', () => {
+    const versions = [version('2', 'live'), version('1', 'failed')];
+    const waiting = page(versions, true, { approved: false });
+    const owner = html(<GameView page={waiting} onChange={() => undefined} />);
+    expect(owner).toContain('Waiting for an admin to approve it');
+    expect(owner).not.toContain('Approve and list');
+    const admin = html(<GameView page={{ ...waiting, owner: false, you_review: true, similar_to: 'Wind Wakr' }} onChange={() => undefined} />);
+    expect(admin.match(/>Approve and list</g)).toHaveLength(1);
+    expect(admin).toContain('looks like');
+    expect(admin).toContain('href="/games/Wind%20Wakr"');
+    const approved = html(<GameView page={page(versions, false, { you_review: true })} onChange={() => undefined} />);
+    expect(approved).not.toContain('Waiting for an admin');
+    expect(approved).not.toContain('Approve and list');
+  });
+
+  it('asks the server to approve a version', async () => {
+    const calls = server({});
+    await api.catalogue.approve('Wind Waker', '1.0');
+    expect(calls).toEqual([{ method: 'POST', path: '/api/games/Wind%20Waker/versions/1.0/approve', body: undefined }]);
+  });
+
   it('lists games with links, and says when a search finds none', () => {
-    const games = [{ name: 'Wind Waker', description: 'Sail.', created_by: 'ann' }];
-    expect(html(<GameRows games={games} loading={false} query="" />)).toContain('href="/games/Wind%20Waker"');
+    const games = [{ name: 'Wind Waker', description: 'Sail.', created_by: 'ann', approved: true, similar_to: null }];
+    const listed = html(<GameRows games={games} loading={false} query="" />);
+    expect(listed).toContain('href="/games/Wind%20Waker"');
+    expect(listed).not.toContain('Waiting for approval');
+    expect(html(<GameRows games={[{ ...games[0], approved: false }]} loading={false} query="" />)).toContain('Waiting for approval');
     expect(html(<GameRows games={[]} loading={false} query="zelda" />)).toContain('No game matches');
     expect(html(<GameRows games={[]} loading={false} query="" />)).toContain('No games yet');
   });
