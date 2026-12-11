@@ -183,6 +183,26 @@ impl Db {
         on!(self, s => s.session_put(token_hash, name, ttl).await)
     }
 
+    pub(crate) async fn user_is_admin(&self, name: &str) -> Result<bool, StoreError> {
+        on!(self, s => s.user_is_admin(name).await)
+    }
+
+    pub(crate) async fn user_set_admin(&self, name: &str, admin: bool) -> Result<bool, StoreError> {
+        on!(self, s => s.user_set_admin(name, admin).await)
+    }
+
+    pub(crate) async fn user_demote_admin(
+        &self,
+        name: &str,
+        spare: bool,
+    ) -> Result<log::AdminDemoted, StoreError> {
+        on!(self, s => s.user_demote_admin(name, spare).await)
+    }
+
+    pub(crate) async fn admin_names(&self) -> Result<Vec<String>, StoreError> {
+        on!(self, s => s.admin_names().await)
+    }
+
     pub(crate) async fn session_user(
         &self,
         token_hash: &[u8; 32],

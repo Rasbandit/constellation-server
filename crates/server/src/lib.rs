@@ -20,6 +20,7 @@ mod manifests;
 mod room_admins;
 mod room_view;
 mod sandbox;
+mod site_admins;
 mod store;
 mod web;
 mod worlds;
