@@ -207,13 +207,15 @@ pub(crate) async fn visible_game(
 }
 
 /// What a game route answers: the game, its owners, its versions (newest upload first) and
-/// whether the caller owns it.
+/// whether the caller owns it (`owner`) and may approve it (`you_review`).
 async fn page(w: &Worlds, who: &Identity, game: &Game, status: StatusCode) -> Reply {
     let db = w.db();
     let owners = db.game_owners(&game.name).await.map_err(|e| failed(&e))?;
     let versions = db.versions(&game.name).await.map_err(|e| failed(&e))?;
     let mut body = game_json(game, w.is_admin(who));
     body["owner"] = json!(owners.contains(&who.name));
+    // Whether the caller may approve it: the web app shows the review controls then.
+    body["you_review"] = json!(w.is_admin(who));
     body["owners"] = json!(owners);
     body["versions"] = versions.iter().map(version_json).collect();
     Ok(json_reply(status, &body))

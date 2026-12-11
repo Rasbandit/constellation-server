@@ -34,12 +34,21 @@ export interface Game {
   name: string;
   description: string;
   created_by: string;
+  /**
+   * Whether an admin has approved it (#192). Until then only its owners and the admins see it,
+   * and only they can make a room of it.
+   */
+  approved: boolean;
+  /** An existing game whose name this one looks like; sent to admins only, else null. */
+  similar_to: string | null;
 }
 
 /** `GET /api/games/:game`: the game, its owners and versions (newest upload first). */
 export interface GamePage extends Game {
   /** Whether the caller owns it. */
   owner: boolean;
+  /** Whether the caller is an admin, who may approve it. */
+  you_review: boolean;
   owners: string[];
   versions: GameVersion[];
 }
