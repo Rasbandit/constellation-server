@@ -40,6 +40,7 @@ Types are in `src/api/types.ts`. Names follow CWP v1 (`crates/proto/schema/cwp-v
 | GET | `/api/games/:game` | | game page: owners, versions with state, error and scan |
 | POST | `/api/games/:game/versions` | `{ version, note, apworld }` | 201, the game page (stub: live at once) |
 | POST | `/api/games/:game/versions/:version/withdraw` | | the game page |
+| POST | `/api/games/:game/versions/:version/approve` | | the game page; server admins only, a live version (stub: `you` is an admin) |
 | PUT / DELETE | `/api/games/:game/owners/:name` | | the game page |
 | GET | `/api/apworlds` | | stored `.apworld` records |
 | PUT | `/api/apworlds?name=<file>` | raw `.apworld` | 201 (200 if already stored) `{id, name, bytes, module, game, world_version, ...}` |

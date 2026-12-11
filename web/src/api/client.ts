@@ -179,6 +179,8 @@ export const api = {
     addVersion: (game: string, v: { version: string; note: string; apworld: string }) =>
       call<GamePage>('POST', `/api/games/${enc(game)}/versions`, { body: v }),
     withdraw: (game: string, version: string) => call<GamePage>('POST', `/api/games/${enc(game)}/versions/${enc(version)}/withdraw`),
+    /** An admin approves a live version, which lists its game for everyone. */
+    approve: (game: string, version: string) => call<GamePage>('POST', `/api/games/${enc(game)}/versions/${enc(version)}/approve`),
     addOwner: (game: string, name: string) => call<GamePage>('PUT', `/api/games/${enc(game)}/owners/${enc(name)}`),
     removeOwner: (game: string, name: string) => call<GamePage>('DELETE', `/api/games/${enc(game)}/owners/${enc(name)}`),
   },

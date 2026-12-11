@@ -132,6 +132,8 @@ pub(crate) struct Worlds {
     generator: Option<String>,
     /// The catalogue's version checks running in this process.
     catalogue_checks: crate::checks::Checks,
+    /// The server's admins, by account name (`CONSTELLATION_ADMINS`): they review new games.
+    admins: std::collections::BTreeSet<String>,
     /// Tests generate a world here instead of in the sandbox: what `ap_gen.py generate` would
     /// print for the world folder.
     #[cfg(test)]
@@ -248,6 +250,7 @@ pub(crate) fn open(
         proxy_header: None,
         generator,
         catalogue_checks: crate::checks::Checks::new(&limits),
+        admins: std::collections::BTreeSet::new(),
         #[cfg(test)]
         fake_generation: None,
     })
@@ -292,6 +295,31 @@ impl Worlds {
         &self.limits
     }
 
+    /// Make these accounts (lowercase names) the server's admins.
+    pub(crate) fn set_admins(&mut self, admins: impl IntoIterator<Item = String>) {
+        self.admins = admins.into_iter().collect();
+    }
+
+    /// Warn of each admin name no account has yet: whoever signs up with it becomes an admin.
+    async fn warn_of_unclaimed_admins(&self) {
+        for name in &self.admins {
+            match self.store.user_hash(name).await {
+                Ok(Some(_)) => {}
+                Ok(None) => tracing::warn!(
+                    admin = name,
+                    "CONSTELLATION_ADMINS names an account that does not exist: whoever signs \
+                     up with that name becomes an admin; make it now or close sign-up"
+                ),
+                Err(e) => tracing::warn!(admin = name, error = ?e, "admin account not checked"),
+            }
+        }
+    }
+
+    /// Whether `who` is one of the server's admins.
+    pub(crate) fn is_admin(&self, who: &Identity) -> bool {
+        self.admins.contains(&who.name)
+    }
+
     /// The generator version catalogue checks run with.
     pub(crate) fn generator(&self) -> Option<&str> {
         self.generator.as_deref()
@@ -325,6 +353,7 @@ impl Worlds {
         self.importer = Some(importer);
         self.accounts = Some(Arc::new(PasswordAuth::new(db, self.limits, proxy_header.clone())));
         self.proxy_header = proxy_header;
+        self.warn_of_unclaimed_admins().await;
         let state = Arc::new(self);
         tokio::spawn(sweep(Arc::downgrade(&state)));
         tokio::spawn(crate::checks::resume(Arc::clone(&state)));
@@ -423,7 +452,7 @@ async fn create_world(State(w): State<Arc<Worlds>>, who: Identity, body: Bytes) 
     if req.get("manifest").is_some() || req.get("package").is_some() {
         create_data_only_world(&w, &req, owner, slot).await
     } else {
-        create_legacy_world(&w, &req, owner, slot).await
+        create_legacy_world(&w, &req, &who, slot).await
     }
 }
 

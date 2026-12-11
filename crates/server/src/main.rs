@@ -54,7 +54,14 @@ async fn serve() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match server::run(args, limits, secrets, generation).await {
+    let admins = match config::load_admins() {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::error!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    match server::run(args, limits, secrets, generation, admins).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!("{e}");
