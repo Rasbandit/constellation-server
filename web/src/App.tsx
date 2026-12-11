@@ -1,6 +1,7 @@
 import { NavLink, Route, Routes } from 'react-router-dom';
 import { liveRooms } from './api/client';
 import { AdminRoom } from './pages/AdminRoom';
+import { Admins } from './pages/Admins';
 import { CodeRedirect } from './pages/CodeRedirect';
 import { CreateRoom } from './pages/CreateRoom';
 import { GamePage } from './pages/GamePage';
@@ -9,10 +10,13 @@ import { Home } from './pages/Home';
 import { NotFound } from './pages/NotFound';
 import { PlayRoom } from './pages/PlayRoom';
 import { RequireSession, UserMenu } from './components/Account';
+import { useAccount } from './api/account';
 import { AuthPage } from './pages/AuthPage';
 import { VersionTag } from './components/ui';
 
 export function App() {
+  // The demo stub has no sign-in and its user is an admin.
+  const admin = useAccount().admin || !liveRooms;
   return (
     <div className="shell">
       <header className="topbar">
@@ -28,6 +32,7 @@ export function App() {
           </NavLink>
           <NavLink to="/create">Create room</NavLink>
           <NavLink to="/games">Games</NavLink>
+          {admin && <NavLink to="/admins">Admins</NavLink>}
           {/* Temporary shortcut to a seeded room's admin page while there is no host sign-in. */}
           {!liveRooms && (
             <NavLink to="/rooms/friday-7k2q/admin?key=demo-admin" className="nav-temp">
@@ -51,6 +56,7 @@ export function App() {
           <Route path="/create" element={<RequireSession><CreateRoom /></RequireSession>} />
           <Route path="/games" element={<RequireSession><Games /></RequireSession>} />
           <Route path="/games/:name" element={<RequireSession><GamePage /></RequireSession>} />
+          <Route path="/admins" element={<RequireSession><Admins /></RequireSession>} />
           <Route path="/c/:code" element={<CodeRedirect />} />
           <Route path="/rooms/:id" element={<RequireSession><PlayRoom /></RequireSession>} />
           <Route path="/rooms/:id/admin" element={<RequireSession><AdminRoom /></RequireSession>} />

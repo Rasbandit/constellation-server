@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { RequireSession, signOutAndLeave, UserMenu } from '../components/Account';
 import { AuthPage } from '../pages/AuthPage';
 import { api, HttpError, ownedRoomToSummary } from './client';
-import { accountName, loadAccount, loadSignupOpen, logIn, logOut, markSignedOut, sessionGate, signUp } from './account';
+import { accountAdmin, accountName, loadAccount, loadSignupOpen, logIn, logOut, markSignedOut, sessionGate, signUp } from './account';
 
 type Call = { method: string; path: string; body?: unknown };
 
@@ -31,6 +31,21 @@ describe('accounts', () => {
     server({ status: 401 });
     await loadAccount();
     expect(accountName()).toBeNull();
+  });
+
+  it('learns from /api/me and login whether the account is an admin, and forgets it on sign-out', async () => {
+    server({ status: 200, body: { name: 'ann', admin: true } });
+    await loadAccount();
+    expect(accountAdmin()).toBe(true);
+    server({ status: 200, body: { name: 'bo' } });
+    await loadAccount();
+    expect(accountAdmin()).toBe(false);
+    server({ status: 200, body: { name: 'ann', admin: true } });
+    await logIn('ann', 'a long enough password');
+    expect(accountAdmin()).toBe(true);
+    server({ status: 204 });
+    await logOut();
+    expect(accountAdmin()).toBe(false);
   });
 
   it('asks /api/me with plain fetch, so a 401 there is not a lost session', async () => {

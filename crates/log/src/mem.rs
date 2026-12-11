@@ -40,6 +40,8 @@ pub struct MemLogStore {
     uploads: Mutex<BTreeMap<(crate::UploadKind, BlobKey), Upload>>,
     jobs: Mutex<BTreeMap<String, Job>>,
     users: Mutex<BTreeMap<String, String>>,
+    /// The accounts with the admin role (#270).
+    site_admins: Mutex<std::collections::BTreeSet<String>>,
     /// Login (by token hash) to its account and its end.
     sessions: Mutex<BTreeMap<[u8; 32], (String, std::time::Instant)>>,
     /// Hosted rooms: the record and when it was made.
@@ -552,6 +554,33 @@ impl crate::AccountStore for MemLogStore {
         ready(Ok(self.users.lock().unwrap_or_else(PoisonError::into_inner).get(name).cloned()))
     }
 
+    fn user_is_admin(&self, name: &str) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        ready(Ok(self.site_admins.lock().unwrap_or_else(PoisonError::into_inner).contains(name)))
+    }
+
+    fn user_set_admin(
+        &self,
+        name: &str,
+        admin: bool,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let users = self.users.lock().unwrap_or_else(PoisonError::into_inner);
+        if !users.contains_key(name) {
+            return ready(Ok(false));
+        }
+        let mut admins = self.site_admins.lock().unwrap_or_else(PoisonError::into_inner);
+        if admin {
+            admins.insert(name.to_owned());
+        } else {
+            admins.remove(name);
+        }
+        ready(Ok(true))
+    }
+
+    fn admin_names(&self) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send {
+        let admins = self.site_admins.lock().unwrap_or_else(PoisonError::into_inner);
+        ready(Ok(admins.iter().cloned().collect()))
+    }
+
     fn session_put(
         &self,
         token_hash: &[u8; 32],
@@ -656,6 +685,7 @@ impl crate::AccountStore for MemLogStore {
 
     fn user_delete(&self, name: &str) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.users.lock().unwrap_or_else(PoisonError::into_inner).remove(name);
+        self.site_admins.lock().unwrap_or_else(PoisonError::into_inner).remove(name);
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, (u, _)| u != name);
         self.admins.lock().unwrap_or_else(PoisonError::into_inner).retain(|(_, u), _| u != name);
         let mut owners = self.game_owners.lock().unwrap_or_else(PoisonError::into_inner);

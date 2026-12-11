@@ -533,6 +533,29 @@ pub trait AccountStore: Send + Sync + 'static {
         name: &str,
     ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send;
 
+    /// Whether account `name` has the admin role (#270). A new account is a user, not an admin.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn user_is_admin(&self, name: &str) -> impl Future<Output = Result<bool, StoreError>> + Send;
+
+    /// Give account `name` the admin role, or take it away; false when there is no such
+    /// account.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn user_set_admin(
+        &self,
+        name: &str,
+        admin: bool,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+
+    /// Every account with the admin role, by name.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn admin_names(&self) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send;
+
     /// Start a login for `name`, found by `token_hash`, dead after `ttl`.
     ///
     /// # Errors

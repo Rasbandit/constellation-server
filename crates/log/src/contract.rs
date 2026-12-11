@@ -861,6 +861,26 @@ async fn accounts_are_unique_and_a_login_ends_when_it_expires_or_is_deleted<S: S
     assert_eq!(s.session_user(&[9; 32]).await.unwrap(), None);
 }
 
+/// A new account is not an admin; the role is given and taken by name, only to an account
+/// that exists, and ends with the account.
+async fn an_account_is_an_admin_only_once_given_the_role<S: Store>(s: Arc<S>) {
+    let name = format!("ada-{}", s.bump(RoomId(1)).await.0);
+    assert!(s.user_create(&name, "hash").await.unwrap());
+    assert!(!s.user_is_admin(&name).await.unwrap(), "a new account is a user");
+    assert!(!s.admin_names().await.unwrap().contains(&name));
+    assert!(s.user_set_admin(&name, true).await.unwrap());
+    assert!(s.user_set_admin(&name, true).await.unwrap(), "again is fine");
+    assert!(s.user_is_admin(&name).await.unwrap());
+    assert!(s.admin_names().await.unwrap().contains(&name));
+    assert!(s.user_set_admin(&name, false).await.unwrap());
+    assert!(!s.user_is_admin(&name).await.unwrap());
+    assert!(!s.user_set_admin("nobody-here", true).await.unwrap(), "no such account");
+    assert!(!s.user_is_admin("nobody-here").await.unwrap());
+    assert!(s.user_set_admin(&name, true).await.unwrap());
+    s.user_delete(&name).await.unwrap();
+    assert!(!s.admin_names().await.unwrap().contains(&name), "gone with its account");
+}
+
 /// Rooms 11, 12 and 13 must be listed already (Postgres reads them from the directory).
 async fn a_host_lists_only_its_own_rooms_and_the_admin_view_lists_all<S: Store>(s: &S) {
     let room = |n: u8| crate::OwnedRoom {
@@ -961,6 +981,7 @@ macro_rules! contract {
                 jobs_are_read_back_and_only_stale_unfinished_ones_fail,
                 a_job_put_if_absent_never_replaces_a_stored_status,
                 accounts_are_unique_and_a_login_ends_when_it_expires_or_is_deleted,
+                an_account_is_an_admin_only_once_given_the_role,
                 catalogue_games_are_unique_ignoring_case_and_listed_bytewise,
                 catalogue_games_are_listed_once_approved,
                 catalogue_owners_are_granted_once_and_end_with_their_account,

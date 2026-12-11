@@ -1479,6 +1479,53 @@ impl crate::AccountStore for PgLogStore {
         .await
     }
 
+    async fn user_is_admin(&self, name: &str) -> Result<bool, StoreError> {
+        let name = name.to_owned();
+        self.isolated(move |c| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM users WHERE name = $1 AND role = 'admin')",
+                )
+                .bind(&name)
+                .fetch_one(&mut *c)
+                .await
+                .map_err(|e| db::<StoreError>(&e))
+            })
+        })
+        .await
+    }
+
+    async fn user_set_admin(&self, name: &str, admin: bool) -> Result<bool, StoreError> {
+        let name = name.to_owned();
+        self.isolated(move |c| {
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE users SET role = CASE WHEN $2 THEN 'admin' ELSE 'user' END \
+                     WHERE name = $1",
+                )
+                .bind(&name)
+                .bind(admin)
+                .execute(&mut *c)
+                .await
+                .map(|r| r.rows_affected() == 1)
+                .map_err(|e| db::<StoreError>(&e))
+            })
+        })
+        .await
+    }
+
+    async fn admin_names(&self) -> Result<Vec<String>, StoreError> {
+        self.isolated(move |c| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT name FROM users WHERE role = 'admin' ORDER BY name")
+                    .fetch_all(&mut *c)
+                    .await
+                    .map_err(|e| db::<StoreError>(&e))
+            })
+        })
+        .await
+    }
+
     async fn session_put(
         &self,
         token_hash: &[u8; 32],

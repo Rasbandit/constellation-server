@@ -1311,6 +1311,8 @@ enum Class {
     CatchAll,
     /// The game catalogue: every account reads it, only a game's owners change it.
     Catalogue,
+    /// The server's admins only (#270): 403 for anyone else.
+    Admin,
 }
 
 /// Every `/api` route of the router and what it may show another account. A route the
@@ -1340,6 +1342,8 @@ const ROUTES: &[(&str, &[&str], Class)] = &[
     ("/api/games/{game}/versions", &["POST"], Class::Catalogue),
     ("/api/games/{game}/versions/{version}/withdraw", &["POST"], Class::Catalogue),
     ("/api/games/{game}/versions/{version}/approve", &["POST"], Class::Catalogue),
+    ("/api/admins", &["GET"], Class::Admin),
+    ("/api/admins/{name}", &["PUT", "DELETE"], Class::Admin),
     ("/api", &["ANY"], Class::CatchAll),
     ("/api/", &["ANY"], Class::CatchAll),
     ("/api/{*rest}", &["ANY"], Class::CatchAll),
@@ -1533,6 +1537,7 @@ async fn another_account_walking_every_route_never_reaches_the_first_ones_data()
                     Class::Catalogue if method != "GET" => {
                         assert!(!status.is_success(), "{what}");
                     }
+                    Class::Admin => assert_eq!(status, StatusCode::FORBIDDEN, "{what}"),
                     Class::Catalogue | Class::Global | Class::Public => {}
                 }
                 assert!(!body.contains("pw:ann"), "A's account id leaked: {what}");
@@ -1908,6 +1913,66 @@ async fn ann_game(w: &Worlds, app: &Router, ann: &str) -> Value {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     json_of_call(app, "/api/games/annsgame", ann).await
+}
+
+/// Admins manage admins by account name (#270): a new account is a user, the server's names
+/// cannot be removed on the site, and the last admin stays; anyone else gets 403.
+#[tokio::test]
+async fn admins_are_managed_by_admins_on_the_site() {
+    let limits = Limits { signup_burst: 10, ..Limits::DESIGN };
+    let mut w = worlds(&temp("site-admins"), limits);
+    w.set_admins(["root".to_owned()]);
+    // `router` hands the names to the accounts; the unit tests made theirs before.
+    let names = w.server_admins().clone();
+    let auth = PasswordAuth::new(w.store.clone(), limits, None).with_server_admins(names);
+    w.accounts = Some(Arc::new(auth));
+    let w = Arc::new(w);
+    let app = routes(Arc::clone(&w));
+    let [ann, bob, root] =
+        [signed_up(&app, "ann").await, signed_up(&app, "bob").await, signed_up(&app, "root").await];
+    let admin_of = |who: &str| {
+        let (app, who) = (app.clone(), who.to_owned());
+        async move { json_of_call(&app, "/api/me", &who).await["admin"].clone() }
+    };
+    assert_eq!(admin_of(&ann).await, json!(false), "a new account is a user");
+    assert_eq!(admin_of(&root).await, json!(true), "the server names root");
+    assert_eq!(call(&app, "GET", "/api/admins", &ann, "").await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        json_of_call(&app, "/api/admins", &root).await,
+        json!({"admins": [{"name": "root", "server": true}]})
+    );
+
+    let r = call(&app, "PUT", "/api/admins/Ann", &root, "").await;
+    assert_eq!(r.status(), StatusCode::OK, "by name, any case");
+    let both =
+        json!({"admins": [{"name": "ann", "server": false}, {"name": "root", "server": true}]});
+    assert_eq!(json_of(r).await, both);
+    assert_eq!(admin_of(&ann).await, json!(true));
+    let r = call(&app, "PUT", "/api/admins/nobody", &ann, "").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "only an account that exists");
+    assert_eq!(call(&app, "PUT", "/api/admins/bob", &ann, "").await.status(), StatusCode::OK);
+    assert_eq!(admin_of(&bob).await, json!(true), "an admin added by an admin");
+
+    let r = call(&app, "DELETE", "/api/admins/root", &bob, "").await;
+    assert_eq!(r.status(), StatusCode::CONFLICT, "the server sets root");
+    let r = call(&app, "DELETE", "/api/admins/carl", &bob, "").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "not an admin");
+    assert_eq!(call(&app, "DELETE", "/api/admins/bob", &ann, "").await.status(), StatusCode::OK);
+    assert_eq!(admin_of(&bob).await, json!(false));
+    assert_eq!(call(&app, "GET", "/api/admins", &bob, "").await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(json_of_call(&app, "/api/admins", &ann).await, both);
+
+    // With no admin named by the server, the last one stays.
+    let w =
+        Arc::new(worlds(&temp("site-admins-last"), Limits { signup_burst: 10, ..Limits::DESIGN }));
+    let app = routes(Arc::clone(&w));
+    let [ann, bob] = [signed_up(&app, "ann").await, signed_up(&app, "bob").await];
+    assert!(w.store.user_set_admin("ann", true).await.unwrap());
+    assert_eq!(call(&app, "PUT", "/api/admins/bob", &ann, "").await.status(), StatusCode::OK);
+    assert_eq!(call(&app, "DELETE", "/api/admins/ann", &ann, "").await.status(), StatusCode::OK);
+    let r = call(&app, "DELETE", "/api/admins/bob", &bob, "").await;
+    assert_eq!(r.status(), StatusCode::CONFLICT, "the last admin");
+    assert_eq!(json_of_call(&app, "/api/admins", &bob).await["admins"][0]["name"], json!("bob"));
 }
 
 /// A new game is hidden until an admin approves a live version of it: before, anyone but its
