@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, HttpError } from '../api/client';
-import { liveVersion, splitFlags, type GamePage as Page, type GameVersion, type ScanFlag, type VersionState } from '../api/catalogue';
+import { liveVersion, splitFlags, type GamePage as Page, type ReviewFlag, type GameVersion, type ScanFlag, type VersionState } from '../api/catalogue';
 import type { ApWorld } from '../api/types';
 import { Card, Dropzone, Empty, useToast } from '../components/ui';
 import { useLoad } from '../lib/live';
@@ -98,6 +98,7 @@ export function GameView({ page, onChange }: { page: Page; onChange: (p: Page) =
             <VersionHistory
               versions={page.versions}
               owner={page.owner}
+              details={page.owner || page.you_review}
               game={page.name}
               onChange={onChange}
               approve={page.you_review && !page.approved}
@@ -135,14 +136,31 @@ export function Review({ page }: { page: Page }) {
       ) : (
         <p className="small">{live ? 'An admin will look at it.' : 'An admin can approve it once a version passes its checks.'}</p>
       )}
-      {page.you_review && page.similar_to && (
-        <p className="small">
-          Its name looks like <Link to={`/games/${encodeURIComponent(page.similar_to)}`}>{page.similar_to}</Link>. Make sure it is not
-          pretending to be that game.
-        </p>
+      {page.you_review && page.review_flags.length > 0 && (
+        <ul className="small">
+          {page.review_flags.map((f, i) => (
+            <li key={i}>
+              <FlagText flag={f} />
+            </li>
+          ))}
+        </ul>
       )}
+      {page.you_review && <p className="small muted">Each version's code scan findings are listed under it below.</p>}
     </div>
   );
+}
+
+/** A review flag in words; a kind this page does not know yet is shown by its name. */
+function FlagText({ flag }: { flag: ReviewFlag }) {
+  if (flag.kind === 'similar_name' && typeof flag.game === 'string') {
+    return (
+      <>
+        Its name looks like <Link to={`/games/${encodeURIComponent(flag.game)}`}>{flag.game}</Link>. Make sure it is not pretending to be
+        that game.
+      </>
+    );
+  }
+  return <>{`Flagged for review: ${flag.kind}`}</>;
 }
 
 export function StatePill({ state }: { state: VersionState }) {
@@ -159,6 +177,7 @@ export function VersionHistory({
   game,
   onChange,
   approve = false,
+  details = owner,
 }: {
   versions: GameVersion[];
   owner: boolean;
@@ -166,6 +185,8 @@ export function VersionHistory({
   onChange?: (p: Page) => void;
   /** The caller is an admin and the game waits for review: live versions get an approve button. */
   approve?: boolean;
+  /** Show why a version failed and its code scan findings: owners and admins. Default: `owner`. */
+  details?: boolean;
 }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -227,9 +248,9 @@ export function VersionHistory({
             </div>
             <p className="muted small">{versionStateHelp[v.state]}</p>
             {v.note && <p className="note">{v.note}</p>}
-            {owner && v.error && <p className="error-text small">Why: {v.error}</p>}
-            {owner && blocking.length > 0 && <Flags title="Blocked by the code scan" flags={blocking} />}
-            {owner && warnings.length > 0 && <Flags title="Code scan warnings (did not block it)" flags={warnings} />}
+            {details && v.error && <p className="error-text small">Why: {v.error}</p>}
+            {details && blocking.length > 0 && <Flags title="Blocked by the code scan" flags={blocking} />}
+            {details && warnings.length > 0 && <Flags title="Code scan warnings (did not block it)" flags={warnings} />}
           </li>
         );
       })}

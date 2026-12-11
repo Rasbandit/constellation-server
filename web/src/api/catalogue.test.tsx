@@ -35,7 +35,7 @@ const page = (versions: GameVersion[], owner = false, extra: Partial<GamePage> =
   description: 'Sail.',
   created_by: 'ann',
   approved: true,
-  similar_to: null,
+  review_flags: [],
   you_review: false,
   owner,
   owners: ['ann'],
@@ -65,7 +65,7 @@ describe('catalogue data', () => {
   });
 
   it('searches by name ignoring case', () => {
-    const games = ['Wind Waker', 'Ocarina', 'Windfall'].map((name) => ({ name, description: '', created_by: 'x', approved: true, similar_to: null }));
+    const games = ['Wind Waker', 'Ocarina', 'Windfall'].map((name) => ({ name, description: '', created_by: 'x', approved: true, review_flags: [] }));
     expect(searchGames(games, ' wind ').map((g) => g.name)).toEqual(['Wind Waker', 'Windfall']);
     expect(searchGames(games, '')).toHaveLength(3);
   });
@@ -171,10 +171,17 @@ describe('the game pages', () => {
     const owner = html(<GameView page={waiting} onChange={() => undefined} />);
     expect(owner).toContain('Waiting for an admin to approve it');
     expect(owner).not.toContain('Approve and list');
-    const admin = html(<GameView page={{ ...waiting, owner: false, you_review: true, similar_to: 'Wind Wakr' }} onChange={() => undefined} />);
+    const versionsScanned = [version('2', 'live', { scan: [{ file: 'net.py', line: 4, reason: 'connects to the network', blocks: false }] })];
+    const flags = [{ kind: 'similar_name', game: 'Wind Wakr' }, { kind: 'new_account' }];
+    const admin = html(
+      <GameView page={page(versionsScanned, false, { approved: false, you_review: true, review_flags: flags })} onChange={() => undefined} />,
+    );
     expect(admin.match(/>Approve and list</g)).toHaveLength(1);
     expect(admin).toContain('looks like');
     expect(admin).toContain('href="/games/Wind%20Wakr"');
+    expect(admin).toContain('Flagged for review: new_account');
+    expect(admin).toContain('net.py:4');
+    expect(admin).not.toContain('>Withdraw<');
     const approved = html(<GameView page={page(versions, false, { you_review: true })} onChange={() => undefined} />);
     expect(approved).not.toContain('Waiting for an admin');
     expect(approved).not.toContain('Approve and list');
@@ -187,7 +194,7 @@ describe('the game pages', () => {
   });
 
   it('lists games with links, and says when a search finds none', () => {
-    const games = [{ name: 'Wind Waker', description: 'Sail.', created_by: 'ann', approved: true, similar_to: null }];
+    const games = [{ name: 'Wind Waker', description: 'Sail.', created_by: 'ann', approved: true, review_flags: [] }];
     const listed = html(<GameRows games={games} loading={false} query="" />);
     expect(listed).toContain('href="/games/Wind%20Waker"');
     expect(listed).not.toContain('Waiting for approval');

@@ -1928,7 +1928,7 @@ async fn a_new_game_is_listed_only_once_an_admin_approves_it() {
         [signed_up(&app, "ann").await, signed_up(&app, "bob").await, signed_up(&app, "root").await];
     let r = call(&app, "POST", "/api/games", &ann, r#"{"name":"ww"}"#).await;
     let made = json_of(r).await;
-    assert_eq!((&made["approved"], &made["similar_to"]), (&json!(false), &Value::Null));
+    assert_eq!((&made["approved"], &made["review_flags"]), (&json!(false), &json!([])));
     assert_eq!(made["you_review"], json!(false), "an owner does not review");
     assert_eq!(json_of_call(&app, "/api/games/ww", &root).await["you_review"], json!(true));
     let names = |page: Value| -> Vec<String> {
@@ -2001,17 +2001,18 @@ async fn a_new_game_is_listed_only_once_an_admin_approves_it() {
     let r = call(&app, "POST", "/api/games", &bob, r#"{"name":"WX"}"#).await;
     assert_eq!(r.status(), StatusCode::CREATED);
     let wx = json_of_call(&app, "/api/games/WX", &root).await;
-    assert_eq!(wx["similar_to"], json!(null), "too short to look alike");
+    assert_eq!(wx["review_flags"], json!([]), "too short to look alike");
     let r = call(&app, "POST", "/api/games", &ann, r#"{"name":"Wind Waker"}"#).await;
     assert_eq!(r.status(), StatusCode::CREATED);
     let r = call(&app, "POST", "/api/games", &bob, r#"{"name":"W1nd Wakker"}"#).await;
     // Only an admin is told: "Wind Waker" is not approved, so bob may not learn of it.
-    assert_eq!(json_of(r).await["similar_to"], json!(null), "not to its maker");
+    assert_eq!(json_of(r).await["review_flags"], json!([]), "not to its maker");
     let flagged = json_of_call(&app, "/api/games/W1nd%20Wakker", &root).await;
-    assert_eq!(flagged["similar_to"], json!("Wind Waker"), "to an admin");
+    let flag = json!([{"kind": "similar_name", "game": "Wind Waker"}]);
+    assert_eq!(flagged["review_flags"], flag, "to an admin");
     let listed = json_of_call(&app, "/api/games", &root).await;
     let item = listed["items"].as_array().unwrap().iter().find(|g| g["name"] == "W1nd Wakker");
-    assert_eq!(item.unwrap()["similar_to"], json!("Wind Waker"), "in an admin's list");
+    assert_eq!(item.unwrap()["review_flags"], flag, "in an admin's list");
 }
 
 /// The catalogue routes: make a game (its maker is its owner, a name taken ignoring case
