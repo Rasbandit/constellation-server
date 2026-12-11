@@ -3,7 +3,8 @@
 //!
 //! Roles are per room: the owner (`rooms.owner`, never removable) and room admins (rows of
 //! `room_admins`). Both may add any existing account as an admin; the owner may remove any
-//! admin and an admin only itself. There is no site-wide admin. A room the caller has no role
+//! admin and an admin only itself. The server's admins (`site_admins`) have no role on a room
+//! for being admins. A room the caller has no role
 //! on answers 404, never 403, so room keys do not leak.
 
 use crate::accounts::{Identity, clean_name, name_of};

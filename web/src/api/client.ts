@@ -131,6 +131,11 @@ export interface OwnedRoom {
   role: 'owner' | 'admin';
 }
 
+/** `GET /api/admins`: the server's admins; `server`: named in its settings, not removable here. */
+export interface SiteAdmins {
+  admins: { name: string; server: boolean }[];
+}
+
 /** `GET /api/rooms/:key/admins`: who may manage a room, and the caller's own role on it. */
 export interface RoomAdmins {
   owner: string | null;
@@ -196,6 +201,12 @@ export const api = {
   /** Live: the rooms the signed-in account owns or administers. */
   rooms: (): Promise<RoomSummary[]> =>
     adminApi ? call<OwnedRoom[]>('GET', '/api/rooms').then((rs) => rs.map((r) => ownedRoomToSummary(r))) : call<RoomSummary[]>('GET', '/api/rooms'),
+  /** The server's admins (#270): admins only, 403 for anyone else. */
+  siteAdmins: {
+    list: () => call<SiteAdmins>('GET', '/api/admins'),
+    add: (name: string) => call<SiteAdmins>('PUT', `/api/admins/${enc(name)}`),
+    remove: (name: string) => call<SiteAdmins>('DELETE', `/api/admins/${enc(name)}`),
+  },
   /** The admins of a room by its key; 404 for anyone with no role on it. Removing yourself answers nothing (204). */
   roomAdmins: (key: string) => ({
     list: () => call<RoomAdmins>('GET', `/api/rooms/${enc(key)}/admins`),

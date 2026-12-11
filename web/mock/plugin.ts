@@ -3,6 +3,7 @@ import type { Plugin } from 'vite';
 import type { CreateRoomRequest, HintStatus, RoomState } from '../src/api/types';
 import { checkReadiness } from '../src/lib/readiness';
 import { catalogFor, knownGames } from './catalog';
+import { siteAdmins } from './admins';
 import { catalogue } from './games';
 import { NotFound, Refused, store, subscribe, Unprocessable } from './store';
 
@@ -70,6 +71,9 @@ route('POST', '/api/games/:game/versions/:version/withdraw', (ctx) =>
 route('POST', '/api/games/:game/versions/:version/approve', (ctx) =>
   catalogue.approve(gameParam(ctx), decodeURIComponent(ctx.params.version)),
 );
+route('GET', '/api/admins', () => siteAdmins.list());
+route('PUT', '/api/admins/:name', (ctx) => siteAdmins.add(decodeURIComponent(ctx.params.name)));
+route('DELETE', '/api/admins/:name', (ctx) => siteAdmins.remove(decodeURIComponent(ctx.params.name)));
 route('PUT', '/api/games/:game/owners/:name', (ctx) => catalogue.addOwner(gameParam(ctx), decodeURIComponent(ctx.params.name)));
 route('DELETE', '/api/games/:game/owners/:name', (ctx) => catalogue.removeOwner(gameParam(ctx), decodeURIComponent(ctx.params.name)));
 

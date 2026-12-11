@@ -181,6 +181,8 @@ pub(crate) struct PasswordAuth {
     /// Passwords being hashed or checked right now (`password_hash_parallel`): each takes
     /// ~19 MiB and a core, and the per-address counts only bite after the work is done.
     hashing: Arc<tokio::sync::Semaphore>,
+    /// The admins `CONSTELLATION_ADMINS` names, for `admin` in `GET /api/me` (#270).
+    server_admins: std::collections::BTreeSet<String>,
 }
 
 impl PasswordAuth {
@@ -191,6 +193,7 @@ impl PasswordAuth {
             limits,
             proxy_header,
             hashing: Arc::new(tokio::sync::Semaphore::new(limits.password_hash_parallel)),
+            server_admins: std::collections::BTreeSet::new(),
             login_fails: edge_compat::RateTable::new(
                 limits.login_fail_burst,
                 limits.login_fail_refill_milli_per_sec,
@@ -208,6 +211,18 @@ impl PasswordAuth {
         let key = session_key(cookie_value(headers)?);
         let name = self.db.session_user(&key).await.ok()??;
         Some(Identity { subject: subject_of(&name), name })
+    }
+
+    /// These names are admins whatever their role (`CONSTELLATION_ADMINS`).
+    pub(crate) fn with_server_admins(mut self, names: std::collections::BTreeSet<String>) -> Self {
+        self.server_admins = names;
+        self
+    }
+
+    /// Whether account `name` is an admin, as `Worlds::is_admin` decides it: named by the
+    /// server, or with the admin role. A store that cannot answer says no.
+    async fn admin(&self, name: &str) -> bool {
+        self.server_admins.contains(name) || self.db.user_is_admin(name).await.unwrap_or(false)
     }
 
     /// Start a login for `name`: the cookie to set.
@@ -269,13 +284,15 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// The account's name as the page shows it (never the subject's provider prefix, never a hash).
-fn me_body(name: &str) -> String {
-    serde_json::json!({ "name": name }).to_string()
+/// Who is signed in: the name, and whether that account is an admin (the web app shows the
+/// admin pages then).
+fn me_body(name: &str, admin: bool) -> String {
+    serde_json::json!({ "name": name, "admin": admin }).to_string()
 }
 
-fn json_with_cookie(status: StatusCode, name: &str, cookie: HeaderValue) -> Response {
-    let mut res =
-        (status, [(header::CONTENT_TYPE, "application/json")], me_body(name)).into_response();
+fn json_with_cookie(status: StatusCode, name: &str, admin: bool, cookie: HeaderValue) -> Response {
+    let body = me_body(name, admin);
+    let mut res = (status, [(header::CONTENT_TYPE, "application/json")], body).into_response();
     res.headers_mut().insert(header::SET_COOKIE, cookie);
     res
 }
@@ -318,7 +335,11 @@ async fn signup(State(a): State<Arc<PasswordAuth>>, req: Request) -> Response {
         Err(e) => return failed(format!("{e:?}")),
     }
     match a.start_session(&name, secure).await {
-        Ok(cookie) => json_with_cookie(StatusCode::CREATED, &name, cookie),
+        // A new account is a user; only a name the server sets is an admin at once.
+        Ok(cookie) => {
+            let admin = a.server_admins.contains(&name);
+            json_with_cookie(StatusCode::CREATED, &name, admin, cookie)
+        }
         Err(e) => failed(e),
     }
 }
@@ -356,7 +377,7 @@ async fn login(State(a): State<Arc<PasswordAuth>>, req: Request) -> Response {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match a.start_session(&name, secure).await {
-        Ok(cookie) => json_with_cookie(StatusCode::OK, &name, cookie),
+        Ok(cookie) => json_with_cookie(StatusCode::OK, &name, a.admin(&name).await, cookie),
         Err(e) => failed(e),
     }
 }
@@ -373,10 +394,14 @@ async fn logout(State(a): State<Arc<PasswordAuth>>, req: Request) -> Response {
     res
 }
 
-/// `GET /api/me`: the signed-in account's name, or 401. Open: it is how a page asks.
+/// `GET /api/me`: the signed-in account's name and whether it is an admin, or 401. Open: it is
+/// how a page asks.
 async fn me(State(a): State<Arc<PasswordAuth>>, req: Request) -> Response {
     match a.identity(req.headers()).await {
-        Some(i) => ([(header::CONTENT_TYPE, "application/json")], me_body(&i.name)).into_response(),
+        Some(i) => {
+            let body = me_body(&i.name, a.admin(&i.name).await);
+            ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+        }
         None => StatusCode::UNAUTHORIZED.into_response(),
     }
 }
