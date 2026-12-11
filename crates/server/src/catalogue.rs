@@ -194,7 +194,7 @@ async fn owned_by(
     let game = db.game_get(name).await.map_err(|e| failed(&e))?.ok_or_else(no_game)?;
     let owners = db.game_owners(name).await.map_err(|e| failed(&e))?;
     let owner = owners.contains(&who.name);
-    if game.approved_by.is_none() && !owner && !w.is_admin(who) {
+    if game.approved_by.is_none() && !owner && !w.is_admin(who).await {
         return Err(no_game());
     }
     Ok((game, owner))
@@ -209,7 +209,7 @@ pub(crate) async fn visible_game(
 ) -> Result<Option<Game>, StoreError> {
     let db = w.db();
     let Some(game) = db.game_get(name).await? else { return Ok(None) };
-    if game.approved_by.is_some() || w.is_admin(who) {
+    if game.approved_by.is_some() || w.is_admin(who).await {
         return Ok(Some(game));
     }
     let owner = db.game_owners(&game.name).await?.contains(&who.name);
@@ -222,10 +222,11 @@ async fn page(w: &Worlds, who: &Identity, game: &Game, status: StatusCode) -> Re
     let db = w.db();
     let owners = db.game_owners(&game.name).await.map_err(|e| failed(&e))?;
     let versions = db.versions(&game.name).await.map_err(|e| failed(&e))?;
-    let mut body = game_json(game, w.is_admin(who));
+    let reviewer = w.is_admin(who).await;
+    let mut body = game_json(game, reviewer);
     body["owner"] = json!(owners.contains(&who.name));
     // Whether the caller may approve it: the web app shows the review controls then.
-    body["you_review"] = json!(w.is_admin(who));
+    body["you_review"] = json!(reviewer);
     body["owners"] = json!(owners);
     body["versions"] = versions.iter().map(version_json).collect();
     Ok(json_reply(status, &body))
@@ -242,14 +243,14 @@ async fn list_games(State(w): State<Arc<Worlds>>, who: Identity, RawQuery(q): Ra
     let limit = param("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(max).clamp(1, max);
     let after = param("after");
     // One more than asked says whether another page follows.
-    let viewer = (!w.is_admin(&who)).then_some(who.name.as_str());
+    let reviewer = w.is_admin(&who).await;
+    let viewer = (!reviewer).then_some(who.name.as_str());
     let games = w.db().game_list(after.as_deref(), limit + 1, viewer).await;
     let mut games = games.map_err(|e| failed(&e))?;
     let next = (games.len() > limit).then(|| {
         games.truncate(limit);
         games.last().map(|g| g.name.clone())
     });
-    let reviewer = w.is_admin(&who);
     let items: Vec<Value> = games.iter().map(|g| game_json(g, reviewer)).collect();
     Ok(json_reply(StatusCode::OK, &json!({"items": items, "next": next.flatten()})))
 }
@@ -308,7 +309,7 @@ async fn approve(
     Path((game, version)): Path<(String, String)>,
 ) -> Reply {
     let (game, _) = owned_by(&w, &who, &game).await?;
-    if !w.is_admin(&who) {
+    if !w.is_admin(&who).await {
         return Err((StatusCode::FORBIDDEN, "only an admin may approve a game".to_owned()));
     }
     let versions = w.db().versions(&game.name).await.map_err(|e| failed(&e))?;

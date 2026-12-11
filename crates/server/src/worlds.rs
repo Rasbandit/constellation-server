@@ -295,7 +295,8 @@ impl Worlds {
         &self.limits
     }
 
-    /// Make these accounts (lowercase names) the server's admins.
+    /// Make these accounts (lowercase names) the server's admins. Before [`Self::router`], which
+    /// hands them to the accounts for `GET /api/me`.
     pub(crate) fn set_admins(&mut self, admins: impl IntoIterator<Item = String>) {
         self.admins = admins.into_iter().collect();
     }
@@ -335,9 +336,16 @@ impl Worlds {
         }
     }
 
-    /// Whether `who` is one of the server's admins.
-    pub(crate) fn is_admin(&self, who: &Identity) -> bool {
-        self.admins.contains(&who.name)
+    /// Whether `who` is one of the server's admins: named in `CONSTELLATION_ADMINS`, or an
+    /// account with the admin role (#270). A store that cannot answer says no.
+    pub(crate) async fn is_admin(&self, who: &Identity) -> bool {
+        accounts::is_admin(&self.store, &self.admins, &who.name).await
+    }
+
+    /// The admins `CONSTELLATION_ADMINS` names: admins whatever their role, not removable on
+    /// the site.
+    pub(crate) fn server_admins(&self) -> &std::collections::BTreeSet<String> {
+        &self.admins
     }
 
     /// The generator version catalogue checks run with.
@@ -371,10 +379,13 @@ impl Worlds {
         self.import_jobs(self.store.is_durable()).await;
         self.rooms = rooms;
         self.importer = Some(importer);
-        let auth = PasswordAuth::new(db, self.limits, proxy_header.clone());
-        let secret = config::load_admin_signup_secret().ok().flatten(); // checked at startup (main)
         let admins: Vec<String> = self.admins.iter().cloned().collect();
-        self.accounts = Some(Arc::new(auth.with_reserved(&admins, secret)));
+        let secret = config::load_admin_signup_secret().ok().flatten(); // checked at startup (main)
+        self.accounts = Some(Arc::new(
+            PasswordAuth::new(db, self.limits, proxy_header.clone())
+                .with_reserved(&admins, secret)
+                .with_server_admins(self.admins.clone()),
+        ));
         self.proxy_header = proxy_header;
         self.warn_of_admin_accounts().await;
         let state = Arc::new(self);
@@ -402,6 +413,7 @@ fn routes(state: Arc<Worlds>) -> Router {
         .route("/api/packages", put(put_package).layer(capped(l.format.package_max_bytes)))
         .merge(crate::room_admins::routes())
         .merge(crate::catalogue::routes())
+        .merge(crate::site_admins::routes())
         .route("/api/worlds", post(create_world))
         .route("/api/worlds/{id}", get(world_status))
         .route("/api/worlds/{id}/room", get(room_summary))

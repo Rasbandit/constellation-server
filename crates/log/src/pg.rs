@@ -1479,6 +1479,100 @@ impl crate::AccountStore for PgLogStore {
         .await
     }
 
+    async fn user_is_admin(&self, name: &str) -> Result<bool, StoreError> {
+        let name = name.to_owned();
+        self.isolated(move |c| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM users WHERE name = $1 AND role = 'admin')",
+                )
+                .bind(&name)
+                .fetch_one(&mut *c)
+                .await
+                .map_err(|e| db::<StoreError>(&e))
+            })
+        })
+        .await
+    }
+
+    async fn user_set_admin(&self, name: &str, admin: bool) -> Result<bool, StoreError> {
+        let name = name.to_owned();
+        self.isolated(move |c| {
+            Box::pin(async move {
+                sqlx::query(
+                    "UPDATE users SET role = CASE WHEN $2 THEN 'admin' ELSE 'user' END \
+                     WHERE name = $1",
+                )
+                .bind(&name)
+                .bind(admin)
+                .execute(&mut *c)
+                .await
+                .map(|r| r.rows_affected() == 1)
+                .map_err(|e| db::<StoreError>(&e))
+            })
+        })
+        .await
+    }
+
+    async fn user_demote_admin(
+        &self,
+        name: &str,
+        spare: bool,
+    ) -> Result<crate::AdminDemoted, StoreError> {
+        use crate::AdminDemoted::{Demoted, LastAdmin, NotAdmin};
+        let name = name.to_owned();
+        self.isolated(move |c| {
+            Box::pin(async move {
+                let err = |e: sqlx::Error| db::<StoreError>(&e);
+                let mut tx = c.begin().await.map_err(err)?;
+                // Demotions take turns on one lock. Each statement after it reads afresh
+                // (READ COMMITTED), so it counts the admins the one before left.
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtext('constellation-admin-role'))")
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(err)?;
+                let demoted = sqlx::query(
+                    "UPDATE users SET role = 'user' WHERE name = $1 AND role = 'admin' \
+                     AND ($2 OR EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND name <> $1))",
+                )
+                .bind(&name)
+                .bind(spare)
+                .execute(&mut *tx)
+                .await
+                .map_err(err)?
+                .rows_affected()
+                    == 1;
+                let done = if demoted {
+                    Demoted
+                } else {
+                    let admin: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM users WHERE name = $1 AND role = 'admin')",
+                    )
+                    .bind(&name)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(err)?;
+                    if admin { LastAdmin } else { NotAdmin }
+                };
+                tx.commit().await.map_err(err)?;
+                Ok(done)
+            })
+        })
+        .await
+    }
+
+    async fn admin_names(&self) -> Result<Vec<String>, StoreError> {
+        self.isolated(move |c| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT name FROM users WHERE role = 'admin' ORDER BY name")
+                    .fetch_all(&mut *c)
+                    .await
+                    .map_err(|e| db::<StoreError>(&e))
+            })
+        })
+        .await
+    }
+
     async fn session_put(
         &self,
         token_hash: &[u8; 32],
@@ -2256,4 +2350,17 @@ impl crate::CatalogueStore for PgLogStore {
             .await?;
         rows.into_iter().map(VersionRow::version).collect()
     }
+}
+
+/// No migration may hand out the admin role: an account is an admin only through
+/// `CONSTELLATION_ADMINS` or another admin. (A fresh test database has no old rows to
+/// backfill, so this reads the migration itself.)
+#[cfg(test)]
+#[test]
+fn the_roles_migration_makes_nobody_an_admin() {
+    let sql = include_str!("../../../migrations/0014_account_roles.sql");
+    let code: String =
+        sql.lines().filter(|l| !l.trim_start().starts_with("--")).collect::<Vec<_>>().join("\n");
+    assert!(!code.to_lowercase().contains("update users"), "a migration set roles:\n{code}");
+    assert!(code.contains("DEFAULT 'user'"), "a new account is a user");
 }
