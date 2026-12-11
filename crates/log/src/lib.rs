@@ -694,8 +694,10 @@ pub struct Game {
     /// The admin who approved it for the list (#192); None until one has. An unapproved game
     /// is seen by its owners and the admins only.
     pub approved_by: Option<String>,
-    /// The existing game whose name its own looked like when it was made, for its review.
-    pub similar_to: Option<String>,
+    /// What its review should look at (#192): a JSON array of flags, each an object with a
+    /// `kind` and that kind's fields, set by the server; `[]` when there is nothing. The store
+    /// keeps it as given, so a new kind of flag needs no migration.
+    pub review_flags: serde_json::Value,
 }
 
 /// A new version of a catalogue game, before its checks.

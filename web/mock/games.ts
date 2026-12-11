@@ -42,7 +42,7 @@ const v = (version: string, state: GameVersion['state'], extra: Partial<GameVers
 
 function seed() {
   games.set(key('Starfall Keep'), {
-    game: { name: 'Starfall Keep', description: 'A tower climb with a shuffled keyring.', created_by: 'kestrel', approved: true, similar_to: null },
+    game: { name: 'Starfall Keep', description: 'A tower climb with a shuffled keyring.', created_by: 'kestrel', approved: true, review_flags: [] },
     owners: ['kestrel'],
     versions: [
       v('1.3.0', 'checking', { note: 'New floor.' }),
@@ -57,7 +57,7 @@ function seed() {
     ],
   });
   games.set(key('Tidewater Farm'), {
-    game: { name: 'Tidewater Farm', description: 'Crops, tides and a lighthouse.', created_by: STUB_USER, approved: true, similar_to: null },
+    game: { name: 'Tidewater Farm', description: 'Crops, tides and a lighthouse.', created_by: STUB_USER, approved: true, review_flags: [] },
     owners: [STUB_USER],
     versions: [
       v('0.2.0', 'failed', {
@@ -71,9 +71,9 @@ function seed() {
     ],
   });
   games.set(key('Starfal Keep'), {
-    game: { name: 'Starfal Keep', description: 'The real tower climb, honest.', created_by: 'magpie', approved: false, similar_to: 'Starfall Keep' },
+    game: { name: 'Starfal Keep', description: 'The real tower climb, honest.', created_by: 'magpie', approved: false, review_flags: [{ kind: 'similar_name', game: 'Starfall Keep' }] },
     owners: ['magpie'],
-    versions: [v('1.0.0', 'live')],
+    versions: [v('1.0.0', 'live', { scan: [{ file: 'starfal/client.py', line: 8, reason: 'connects to the network', blocks: false }] })],
   });
 }
 seed();
@@ -106,7 +106,7 @@ export const catalogue = {
     const n = name.trim();
     if (n === '' || n.includes('/')) throw new Bad('name must be 1 to 100 bytes, without /');
     if (games.has(key(n))) throw new Conflict('a game of that name exists');
-    const s: Stored = { game: { name: n, description: description.trim(), created_by: STUB_USER, approved: false, similar_to: null }, owners: [STUB_USER], versions: [] };
+    const s: Stored = { game: { name: n, description: description.trim(), created_by: STUB_USER, approved: false, review_flags: [] }, owners: [STUB_USER], versions: [] };
     games.set(key(n), s);
     return page(s);
   },

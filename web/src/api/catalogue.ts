@@ -39,9 +39,15 @@ export interface Game {
    * and only they can make a room of it.
    */
   approved: boolean;
-  /** An existing game whose name this one looks like; sent to admins only, else null. */
-  similar_to: string | null;
+  /** What an admin reviewing it should look at; sent to admins only, else empty. */
+  review_flags: ReviewFlag[];
 }
+
+/**
+ * One thing a reviewing admin should look at. `similar_name`: its name looks like `game`'s.
+ * The server may add kinds; one the web app does not know is shown by its `kind`.
+ */
+export type ReviewFlag = { kind: 'similar_name'; game: string } | { kind: string; [field: string]: unknown };
 
 /** `GET /api/games/:game`: the game, its owners and versions (newest upload first). */
 export interface GamePage extends Game {

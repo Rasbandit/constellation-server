@@ -72,12 +72,22 @@ fn text(raw: &str, field: &str, max: usize, multiline: bool) -> Result<String, S
     Ok(t.to_owned())
 }
 
-/// `similar_to` only for a reviewer: it may name a game the caller cannot see.
+/// One thing an admin reviewing a new game should look at, stored in its `review_flags` (a
+/// JSON array, so a new kind needs no migration). The web app shows each kind it knows and the
+/// `kind` of any it does not.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ReviewFlag {
+    /// Its name looks like an existing game's ([`look_alike`]).
+    SimilarName { game: String },
+}
+
+/// `review_flags` only for a reviewer: a flag may name a game the caller cannot see.
 fn game_json(g: &Game, reviewer: bool) -> Value {
-    let similar_to = if reviewer { g.similar_to.as_deref() } else { None };
+    let flags = if reviewer { g.review_flags.clone() } else { json!([]) };
     json!({
         "name": g.name, "description": g.description, "created_by": g.created_by,
-        "approved": g.approved_by.is_some(), "similar_to": similar_to,
+        "approved": g.approved_by.is_some(), "review_flags": flags,
     })
 }
 
@@ -266,15 +276,19 @@ async fn create_game(State(w): State<Arc<Worlds>>, who: Identity, body: Bytes) -
     };
     // Flagged for its review when its name looks like a game's already here.
     let names = w.db().game_names().await.map_err(|e| failed(&e))?;
-    let similar_to = look_alike(&name, &names, l.catalogue_name_similar_edits).map(str::to_owned);
+    let mut flags = Vec::new();
+    if let Some(other) = look_alike(&name, &names, l.catalogue_name_similar_edits) {
+        flags.push(ReviewFlag::SimilarName { game: other.to_owned() });
+    }
+    let review_flags = json!(flags);
     let game =
-        Game { name, description, created_by: who.name.clone(), approved_by: None, similar_to };
+        Game { name, description, created_by: who.name.clone(), approved_by: None, review_flags };
     // The game and its first owner (the caller) go in together.
     if !w.db().game_create(&game).await.map_err(|e| failed(&e))? {
         return Err((StatusCode::CONFLICT, "a game of that name exists".to_owned()));
     }
-    let similar = game.similar_to.as_deref().unwrap_or("");
-    tracing::info!(game = game.name, by = who.name, similar, "catalogue game made");
+    let flags = game.review_flags.to_string();
+    tracing::info!(game = game.name, by = who.name, flags, "catalogue game made");
     page(&w, &who, &game, StatusCode::CREATED).await
 }
 

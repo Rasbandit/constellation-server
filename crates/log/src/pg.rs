@@ -1710,7 +1710,8 @@ struct GameRow {
     description: String,
     created_by: String,
     approved_by: Option<String>,
-    similar_to: Option<String>,
+    /// `review_flags` as JSON text (read with `::text`, so no JSON type is needed here).
+    review_flags: String,
 }
 
 impl From<GameRow> for crate::Game {
@@ -1720,7 +1721,9 @@ impl From<GameRow> for crate::Game {
             description: r.description,
             created_by: r.created_by,
             approved_by: r.approved_by,
-            similar_to: r.similar_to,
+            // The column is jsonb, so its text always parses; an empty list if it ever did not.
+            review_flags: serde_json::from_str(&r.review_flags)
+                .unwrap_or_else(|_| serde_json::Value::Array(Vec::new())),
         }
     }
 }
@@ -1728,7 +1731,7 @@ impl From<GameRow> for crate::Game {
 /// A game row's columns, in [`GameRow`]'s order (a macro, so queries stay static strings).
 macro_rules! game_columns {
     () => {
-        "name, description, created_by, approved_by, similar_to"
+        "name, description, created_by, approved_by, review_flags::text AS review_flags"
     };
 }
 
@@ -1885,9 +1888,9 @@ impl crate::CatalogueStore for PgLogStore {
                 // its maker is an account.
                 sqlx::query_scalar(
                     "WITH g AS (INSERT INTO catalogue_games \
-                       (key, name, description, created_by, approved_by, approved_at, similar_to) \
+                       (key, name, description, created_by, approved_by, approved_at, review_flags) \
                        VALUES ($1, $2, $3, $4, $5, CASE WHEN $5::text IS NULL THEN NULL \
-                       ELSE now() END, $6) ON CONFLICT DO NOTHING RETURNING key), \
+                       ELSE now() END, $6::text::jsonb) ON CONFLICT DO NOTHING RETURNING key), \
                      o AS (INSERT INTO catalogue_owners (game, username, granted_by) \
                        SELECT g.key, u.name, u.name FROM g, users u WHERE u.name = $4) \
                      SELECT EXISTS (SELECT 1 FROM g)",
@@ -1897,7 +1900,7 @@ impl crate::CatalogueStore for PgLogStore {
                 .bind(&game.description)
                 .bind(&game.created_by)
                 .bind(&game.approved_by)
-                .bind(&game.similar_to)
+                .bind(game.review_flags.to_string())
                 .fetch_one(&mut *c)
                 .await
                 .map_err(|e| db::<StoreError>(&e))

@@ -506,7 +506,7 @@ fn game(name: &str) -> crate::Game {
         description: format!("about {name}"),
         created_by: "admin".to_owned(),
         approved_by: None,
-        similar_to: None,
+        review_flags: serde_json::json!([]),
     }
 }
 
@@ -586,11 +586,13 @@ async fn catalogue_games_are_unique_ignoring_case_and_listed_bytewise<S: Store>(
 }
 
 /// A viewer's list holds the approved games and the ones it owns; approving is once (the
-/// first admin is kept), and a game keeps the name it looked like.
+/// first admin is kept), and a game keeps its review flags as given.
 async fn catalogue_games_are_listed_once_approved<S: Store>(s: Arc<S>) {
     assert!(s.user_create("ann", "hash").await.unwrap());
     let anns = crate::Game { created_by: "ann".to_owned(), ..game("Ann's") };
-    let similar = crate::Game { similar_to: Some("Ann's".to_owned()), ..game("Anns") };
+    let flags =
+        serde_json::json!([{"kind": "similar_name", "game": "Ann's"}, {"kind": "x", "n": 2}]);
+    let similar = crate::Game { review_flags: flags, ..game("Anns") };
     for g in [&anns, &similar, &game("Open")] {
         assert!(s.game_create(g).await.unwrap(), "{}", g.name);
     }
