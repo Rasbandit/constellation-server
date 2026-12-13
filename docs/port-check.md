@@ -25,7 +25,7 @@ Both are generic. The only world-specific code is a small Python adapter you wri
 | `generate(seed)` | A full legacy generation for that seed: `{"placements": {location: item}}`, every filled check including locked ones |
 | `spheres(seed, placements)` | Load `placements` into a fresh legacy setup for that seed and collect sphere by sphere with the legacy world's own state: `{"spheres": [[location, ...], ...], "beatable": bool, "unreachable": [...], "violations": [...]}` |
 
-`location_scope`: `"all"` when `solve` reports every check of the world (also ones that do not exist this seed), `"existing"` when it reports only the seed's checks.
+`location_scope`: `"all"` when `solve` reports every check of the world (also ones that do not exist in this multiworld), `"existing"` when it reports only the seed's checks.
 
 `spheres` semantics, which both sides follow: round 1 is every filled check reachable from the start state; then everything found so far is collected (only progression items count as held) and the next round is what became newly reachable. Rounds that contain only event locations (no key in the manifest) are dropped. `violations` lists anything the legacy world would reject about the placements: a location that does not exist, an item not in the pool, progression on an excluded location, an item outside its placement group, pool items left over. It must be empty for legacy-generated placements.
 
@@ -35,7 +35,7 @@ Both are generic. The only world-specific code is a small Python adapter you wri
 |---|---|
 | `options` | Option values the manifest's rules read |
 | `rolls` | Seeded values per check (`{roll name: {location: value}}`) |
-| `locations` | Checks that exist this seed |
+| `locations` | Checks that exist in this multiworld |
 | `excluded` | Checks that may not hold progression |
 | `locked` | Check to the item fixed there |
 | `pool` | Items to place, repeats allowed |
