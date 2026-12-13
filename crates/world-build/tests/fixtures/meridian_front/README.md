@@ -14,12 +14,12 @@ Conventions it shows:
 - **Campaign order.** `campaign_order` is `tree` or `open` (any mission of a reached planet), through `opt.campaign_order == open or ...` on each exit.
 - **A goal counted over chapters**: each finale fires `chapter_won`, and the goal is `counter(chapter_won) >= opt.chapters`.
 
-Settings file: `campaign.randoset`, a campaign player's file: `campaign_order = one_of(tree, open)`, `chapters = between(3, 4)`, an extra starting unit (`start_with = { items = [scout_buggy] }`) and a `with 25%` block that drops the side operations one seed in four.
+Settings file: `campaign.randoset`, a campaign player's file: `campaign_order = one_of(tree, open)`, `chapters = between(3, 4)`, an extra starting unit (`start_with = { items = [scout_buggy] }`) and a `with 25%` block that drops the side operations one multiworld in four.
 
 Invented: the world, the four planets (`halvar`, `velkas`, `brannoc`, `ilvane`), every mission, unit, upgrade and objective, and every number.
 
 What the language cannot express yet (listed on server issue 226):
 
-- **A shuffled mission order that an option turns on.** Dealing missions to the tree's slots each seed is an exit shuffle, but a shuffle cannot have a `when`, so it could not be an option. `campaign_order` offers the tree or an open order instead.
+- **A shuffled mission order that an option turns on.** Dealing missions to the tree's slots each generation is an exit shuffle, but a shuffle cannot have a `when`, so it could not be an option. `campaign_order` offers the tree or an open order instead.
 - **A campaign subset drawn per seed** (`pick n from mission`). Subsets here are fixed by options.
 - **A weighted sum as a named number** (`score`). `army(n)` works as a def with arithmetic, but a def is always a rule, so the sum cannot be named once and compared in different ways, and `fmt` writes the sum on one long line: it breaks rules at `and` and `or` only.

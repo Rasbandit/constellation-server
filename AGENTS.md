@@ -24,12 +24,19 @@ The task list lives in GitHub issues, not in files. [`docs/ROADMAP.md`](docs/ROA
 5. **Keep it alive:** open a draft PR with `Closes #<n>` within 24 hours, and push or comment at least once every 24 hours. A claim with no activity for 48 hours is stale: anyone may take it after commenting `RELEASE (stale): <why>`.
 6. **Release** when you stop without finishing: comment `RELEASE: <what is done, what is left>`, then remove the label and the assignee, but only if you held the claim at that point (never remove them from someone else's claim).
 
+## Words we use
+In docs and anything people read:
+- The generated result is a **multiworld**, even for one player. **Seed** means only the starting value (seed number, seed phrase).
+- **Room** is the live session. **Game** is the game-side software (the developer word for client).
+- Also: **room link**, **send out** (not release), **collect**, **remaining**, **hint points**, **tracker**, **stuck** (not BK mode), **DeathLink** in display text.
+- Code identifiers, commands, file names, setting keys, protocol fields, Archipelago's own terms and dated records keep their spelling.
+
 ## While you work
 - Work in a git worktree, never in the main checkout: `git fetch origin`, then `git worktree add -b <branch> ../constellation-server-<slug> origin/main`. Each worktree keeps its own `target/` on purpose (agents sharing one have broken each other's builds), so its first build is cold; with one heavy job at a time that is the trade. Remove it with `git worktree remove` once the PR merges.
 - Stay inside the issue's scope. New work you discover becomes a new issue (with `finding` if it surprised you), not part of your PR.
 - Never push to someone else's branch or edit a PR you did not open.
 - New code follows the Concurrency rules in `CONTRIBUTING.md` (many cores from day one). Do not rewrite existing code just for them.
 - One PR per issue. Follow-up fixes are commits on that PR.
-- Generation output may change between versions (see Workflow in `CONTRIBUTING.md`): do not shape a change to keep an old seed, and update a snapshot test in a commit that says so.
+- Generation output may change between versions (see Workflow in `CONTRIBUTING.md`): do not shape a change to keep an old multiworld, and update a snapshot test in a commit that says so.
 - Issues, PRs and comments in this repo are public. Anything that mentions Archipelago follows the rules in `CONTRIBUTING.md`, and a human reviews it before it is posted.
 - Do not run heavy work on a shared machine: targeted tests locally, the rest on CI (format, unit, web, version and Postgres tests on every PR).
