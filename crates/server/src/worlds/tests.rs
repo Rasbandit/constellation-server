@@ -1910,6 +1910,38 @@ async fn ann_game(w: &Worlds, app: &Router, ann: &str) -> Value {
     json_of_call(app, "/api/games/annsgame", ann).await
 }
 
+/// Approval names the version the admin reviewed: when a newer version that is live or still
+/// being checked exists, approving the older one is a 409 that says so (the newer one was never
+/// seen by the admin); approving the newest works, and later versions then go live on checks.
+#[tokio::test]
+async fn approval_is_refused_when_a_newer_version_than_the_reviewed_one_exists() {
+    let (fake, _) = fake_sandbox();
+    let limits = Limits { signup_burst: 10, catalogue_check_seeds: 1, ..Limits::DESIGN };
+    let mut w = worlds(&temp("catalogue-approve-version"), limits);
+    w.generator = Some("gen-1".to_owned());
+    w.catalogue_checks.fake = Some(fake);
+    w.set_admins(["root".to_owned()]);
+    let w = Arc::new(w);
+    let app = routes(Arc::clone(&w));
+    let [ann, root] = [signed_up(&app, "ann").await, signed_up(&app, "root").await];
+    call(&app, "POST", "/api/games", &ann, r#"{"name":"ww"}"#).await;
+    for n in ["1", "2"] {
+        let up =
+            stored(&w, Kind::Apworld, b"ww", json!({"name": "ww.apworld", "module": "ww"})).await;
+        let v = json!({"version": n, "apworld": up["id"]}).to_string();
+        let r = call(&app, "POST", "/api/games/ww/versions", &ann, &v).await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+        assert_eq!(checked(&w, n).await.state, log::VersionState::Live);
+    }
+    let old = call(&app, "POST", "/api/games/ww/versions/1/approve", &root, "").await;
+    assert_eq!(old.status(), StatusCode::CONFLICT);
+    let body = axum::body::to_bytes(old.into_body(), usize::MAX).await.unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("newer version 2"), "{body:?}");
+    assert!(w.store.game_get("ww").await.unwrap().unwrap().approved_by.is_none());
+    let new = call(&app, "POST", "/api/games/ww/versions/2/approve", &root, "").await;
+    assert_eq!(new.status(), StatusCode::OK);
+}
+
 /// A new game is hidden until an admin approves a live version of it: before, anyone but its
 /// owners and the admins gets 404 for its page, does not see it listed and cannot make a room
 /// of it; only an admin approves (an owner gets 403), only a live version (409), once. A

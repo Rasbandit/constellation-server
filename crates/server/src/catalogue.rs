@@ -301,7 +301,7 @@ async fn read_game(State(w): State<Arc<Worlds>>, who: Identity, Path(name): Path
 
 /// `POST /api/games/{game}/versions/{version}/approve`: an admin approves a version that
 /// passed its checks (`live`), which lists its game; approving a game again changes nothing.
-/// Not an admin: 403; a version not live: 409.
+/// Not an admin: 403; a version not live, or a newer live or checking one exists: 409.
 async fn approve(
     State(w): State<Arc<Worlds>>,
     who: Identity,
@@ -317,6 +317,17 @@ async fn approve(
     if v.state != VersionState::Live {
         let why =
             format!("version {} is {}; only a live one is approved", v.version, v.state.as_str());
+        return Err((StatusCode::CONFLICT, why));
+    }
+    // Versions come newest first. A newer one that is live or being checked would run for
+    // players without an admin having seen it, so the review must be of the newest.
+    let mut newer = versions.iter().take_while(|n| n.version != version);
+    if let Some(n) = newer.find(|n| matches!(n.state, VersionState::Live | VersionState::Checking))
+    {
+        let why = format!(
+            "a newer version {} exists; review it and approve that one (version {version} was not the latest)",
+            n.version
+        );
         return Err((StatusCode::CONFLICT, why));
     }
     if !w.db().game_approve(&game.name, &who.name).await.map_err(|e| failed(&e))? {
