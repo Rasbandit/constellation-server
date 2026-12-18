@@ -300,15 +300,15 @@ impl Worlds {
         self.admins = admins.into_iter().collect();
     }
 
-    /// Warn of each admin name no account has yet: whoever signs up with it becomes an admin.
+    /// Warn of each admin name no account has yet: only a sign-up with the operator's secret takes it.
     async fn warn_of_unclaimed_admins(&self) {
         for name in &self.admins {
             match self.store.user_hash(name).await {
                 Ok(Some(_)) => {}
                 Ok(None) => tracing::warn!(
                     admin = name,
-                    "CONSTELLATION_ADMINS names an account that does not exist: whoever signs \
-                     up with that name becomes an admin; make it now or close sign-up"
+                    "CONSTELLATION_ADMINS names an account that does not exist: sign-up refuses \
+                     the name unless it sends CONSTELLATION_ADMIN_SIGNUP_SECRET in x-admin-signup"
                 ),
                 Err(e) => tracing::warn!(admin = name, error = ?e, "admin account not checked"),
             }
@@ -351,7 +351,10 @@ impl Worlds {
         self.import_jobs(self.store.is_durable()).await;
         self.rooms = rooms;
         self.importer = Some(importer);
-        self.accounts = Some(Arc::new(PasswordAuth::new(db, self.limits, proxy_header.clone())));
+        let auth = PasswordAuth::new(db, self.limits, proxy_header.clone());
+        let secret = config::load_admin_signup_secret();
+        let admins: Vec<String> = self.admins.iter().cloned().collect();
+        self.accounts = Some(Arc::new(auth.with_reserved(&admins, secret)));
         self.proxy_header = proxy_header;
         self.warn_of_unclaimed_admins().await;
         let state = Arc::new(self);

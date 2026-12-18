@@ -621,6 +621,14 @@ pub fn load_admins() -> Result<Vec<String>, String> {
     admins_from(std::env::var("CONSTELLATION_ADMINS").ok().as_deref())
 }
 
+/// The operator's secret (`CONSTELLATION_ADMIN_SIGNUP_SECRET`) that lets a sign-up take a name
+/// in `CONSTELLATION_ADMINS`; None when unset or empty, which leaves such names untakeable.
+#[cfg(feature = "std")]
+#[must_use]
+pub fn load_admin_signup_secret() -> Option<String> {
+    std::env::var("CONSTELLATION_ADMIN_SIGNUP_SECRET").ok().filter(|s| !s.is_empty())
+}
+
 #[cfg(feature = "std")]
 fn admins_from(raw: Option<&str>) -> Result<Vec<String>, String> {
     let mut admins: Vec<String> = Vec::new();
