@@ -30,5 +30,99 @@ flate2 = "=1.1.10"
 # A copy of the main workspace's [workspace.lints] (this crate is its own workspace, so it cannot
 # inherit them). The e2e crate's test `the_e2e_ap_lints_match_the_workspace` keeps the two equal.
 [lints.rust]
-# POC mode: compiler defaults plus no unsafe. Tighten again before a release.
 unsafe_code = "forbid"
+rust_2018_idioms = { level = "deny", priority = -1 }
+trivial_numeric_casts = "deny"
+unused_lifetimes = "deny"
+# Debt: these fail on existing code (hit count at the time). Remove a line, fix its hits. Add none.
+elided_lifetimes_in_paths = "allow" # 6
+let_underscore_drop = "allow" # 12
+trivial_casts = "allow" # 5
+unreachable_pub = "allow" # 73
+unused_qualifications = "allow" # 45
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+# Debt: these fail on existing code (hit count at the time). Remove a line, fix its hits. Add none.
+allow_attributes_without_reason = "allow" # 15
+assert_is_empty = "allow" # 29
+case_sensitive_file_extension_comparisons = "allow" # 8
+cast_possible_truncation = "allow" # 62
+cast_possible_wrap = "allow" # 15
+cast_precision_loss = "allow" # 44
+cast_sign_loss = "allow" # 15
+collection_is_never_read = "allow" # 2
+default_trait_access = "allow" # 3
+derive_partial_eq_without_eq = "allow" # 5
+doc_link_code = "allow" # 3
+doc_markdown = "allow" # 11
+duration_suboptimal_units = "allow" # 7
+elidable_lifetime_names = "allow" # 1
+expect_used = "allow" # 11
+explicit_iter_loop = "allow" # 2
+format_collect = "allow" # 21
+format_push_string = "allow" # 15
+future_not_send = "allow" # 1
+implicit_clone = "allow" # 1
+index_refutable_slice = "allow" # 2
+indexing_slicing = "allow" # 1019
+items_after_statements = "allow" # 7
+iter_on_single_items = "allow" # 3
+large_futures = "allow" # 111
+large_types_passed_by_value = "allow" # 21
+literal_string_with_formatting_args = "allow" # 4
+manual_assert_eq = "allow" # 2
+manual_is_variant_and = "allow" # 1
+manual_let_else = "allow" # 3
+many_single_char_names = "allow" # 48
+match_bool = "allow" # 1
+match_same_arms = "allow" # 2
+match_wildcard_for_single_variants = "allow" # 4
+missing_const_for_fn = "allow" # 52
+missing_errors_doc = "allow" # 10
+missing_panics_doc = "allow" # 2
+multiple_crate_versions = "allow" # 1
+must_use_candidate = "allow" # 3
+needless_collect = "allow" # 6
+needless_for_each = "allow" # 25
+needless_pass_by_ref_mut = "allow" # 4
+needless_pass_by_value = "allow" # 13
+nonminimal_bool = "allow" # 10
+option_if_let_else = "allow" # 31
+option_option = "allow" # 2
+or_fun_call = "allow" # 28
+panic = "allow" # 12
+range_plus_one = "allow" # 3
+redundant_clone = "allow" # 25
+redundant_closure_for_method_calls = "allow" # 2
+redundant_pub_crate = "allow" # 145
+semicolon_if_nothing_returned = "allow" # 9
+significant_drop_in_scrutinee = "allow" # 1
+significant_drop_tightening = "allow" # 41
+similar_names = "allow" # 34
+single_match_else = "allow" # 22
+struct_excessive_bools = "allow" # 1
+struct_field_names = "allow" # 1
+suboptimal_flops = "allow" # 14
+too_long_first_doc_paragraph = "allow" # 109
+too_many_lines = "allow" # 37
+trivially_copy_pass_by_ref = "allow" # 3
+tuple_array_conversions = "allow" # 3
+unchecked_time_subtraction = "allow" # 1
+uninlined_format_args = "allow" # 1
+unnecessary_struct_initialization = "allow" # 1
+unnecessary_wraps = "allow" # 1
+unused_async_trait_impl = "allow" # 1
+unused_self = "allow" # 2
+unwrap_used = "allow" # 210
+use_self = "allow" # 78
+used_underscore_binding = "allow" # 1
+useless_let_if_seq = "allow" # 6
+wildcard_imports = "allow" # 14
+zero_sized_map_values = "allow" # 2
