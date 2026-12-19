@@ -61,13 +61,25 @@ async function call<T>(method: string, path: string, opts: { body?: unknown; raw
 const enc = encodeURIComponent;
 
 /** A lobby call: the invite secret, and the guest key when this browser has one; a new guest key is kept. */
+/**
+ * Claims sent before this browser has a guest key take turns, so a second quick claim waits for
+ * the first to bring the key back instead of making a second guest (and stranding a seat).
+ */
+let keylessClaims: Promise<unknown> = Promise.resolve();
+
 async function lobbyCall<T>(r: LobbyRef, method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { 'X-Invite-Secret': r.secret };
-  const guest = await getGuestKey();
-  if (guest) headers['X-Guest-Key'] = guest;
-  const out = await call<T>(method, `/api/lobbies/${enc(r.key)}${path}`, { body, headers });
-  if (out && typeof out === 'object') await rememberGuestKey(out);
-  return out;
+  const send = async () => {
+    const headers: Record<string, string> = { 'X-Invite-Secret': r.secret };
+    const guest = await getGuestKey();
+    if (guest) headers['X-Guest-Key'] = guest;
+    const out = await call<T>(method, `/api/lobbies/${enc(r.key)}${path}`, { body, headers });
+    if (out && typeof out === 'object') await rememberGuestKey(out);
+    return out;
+  };
+  if (!path.endsWith('/claim') || (await getGuestKey())) return send();
+  const turn = keylessClaims.then(send, send);
+  keylessClaims = turn.catch(() => undefined);
+  return turn;
 }
 
 // Set by vite.config.ts when the dev server proxies /api/worlds to the server's admin API.

@@ -292,6 +292,18 @@ describe('the lobby api calls', () => {
     expect(used).toEqual([]);
   });
 
+  it('sends a second quick claim with the guest key the first one brings back', async () => {
+    await new Promise((done) => {
+      const req = indexedDB.deleteDatabase('constellation');
+      req.onsuccess = req.onerror = req.onblocked = () => done(undefined);
+    });
+    const calls = server({ ...lobby([seat(1), seat(2)]), guest_key: 'g-one' }, lobby([seat(1), seat(2)]));
+    await Promise.all([api.lobby.claim(ref, 1, 'Kes'), api.lobby.claim(ref, 2, 'Kes')]);
+    expect(calls[0].headers).toEqual(secret);
+    expect(calls[1].headers).toEqual({ ...secret, 'X-Guest-Key': 'g-one' });
+    expect(await getGuestKey()).toBe('g-one');
+  });
+
   it('builds the join link with the secret in the fragment and reads it back', () => {
     expect(joinPath('abcde23456', 'sh')).toBe('/j/abcde23456#sh');
     expect(secretFromHash('#sh')).toBe('sh');
