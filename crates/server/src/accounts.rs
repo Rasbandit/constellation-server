@@ -181,9 +181,39 @@ pub(crate) struct PasswordAuth {
     /// Passwords being hashed or checked right now (`password_hash_parallel`): each takes
     /// ~19 MiB and a core, and the per-address counts only bite after the work is done.
     hashing: Arc<tokio::sync::Semaphore>,
+    /// Names the operator set as admins (lowercase): sign-up may make one only with `bootstrap`.
+    reserved: Vec<String>,
+    /// The operator's secret (`CONSTELLATION_ADMIN_SIGNUP_SECRET`) that lets a sign-up take a
+    /// reserved name, sent as the `x-admin-signup` header. None: a reserved name can't be made.
+    bootstrap: Option<String>,
+}
+
+/// The header that carries the operator's bootstrap secret on a sign-up.
+const BOOTSTRAP_HEADER: &str = "x-admin-signup";
+
+/// Equal strings, in time that does not depend on where they differ.
+fn same_secret(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 impl PasswordAuth {
+    /// Reserve `admins` (lowercase names): a sign-up takes one only with `bootstrap` in its
+    /// `x-admin-signup` header, so a stranger can't become an admin by claiming a configured name.
+    pub(crate) fn with_reserved(mut self, admins: &[String], bootstrap: Option<String>) -> Self {
+        self.reserved = admins.to_vec();
+        self.bootstrap = bootstrap.filter(|s| !s.is_empty());
+        self
+    }
+
+    /// Whether this sign-up may take `name`: any name not reserved, a reserved one with the secret.
+    fn may_take(&self, name: &str, headers: &HeaderMap) -> bool {
+        if !self.reserved.iter().any(|r| r == name) {
+            return true;
+        }
+        let sent = headers.get(BOOTSTRAP_HEADER).and_then(|v| v.to_str().ok());
+        matches!((&self.bootstrap, sent), (Some(want), Some(got)) if same_secret(want, got))
+    }
+
     pub(crate) fn new(db: Db, limits: Limits, proxy_header: Option<HeaderName>) -> Self {
         let keys = limits.rate_table_max_keys;
         Self {
@@ -191,6 +221,8 @@ impl PasswordAuth {
             limits,
             proxy_header,
             hashing: Arc::new(tokio::sync::Semaphore::new(limits.password_hash_parallel)),
+            reserved: Vec::new(),
+            bootstrap: None,
             login_fails: edge_compat::RateTable::new(
                 limits.login_fail_burst,
                 limits.login_fail_refill_milli_per_sec,
@@ -299,6 +331,7 @@ async fn signup(State(a): State<Arc<PasswordAuth>>, req: Request) -> Response {
         return too_many(a.limits.signup_refill_milli_per_sec);
     }
     let secure = is_https(req.headers());
+    let headers = req.headers().clone();
     let c = match credentials(&a, req.into_body()).await {
         Ok(c) => c,
         Err(status) => return status.into_response(),
@@ -307,11 +340,17 @@ async fn signup(State(a): State<Arc<PasswordAuth>>, req: Request) -> Response {
         Ok(n) => n,
         Err(why) => return (StatusCode::BAD_REQUEST, why).into_response(),
     };
+    // Hash before the reserved-name check: a reserved name and a taken one then cost the same
+    // work, so response time does not list the operator's admin names.
     let hash = match blocking(&a, move || hash_password(&c.password)).await {
         Ok(Ok(hash)) => hash,
         Ok(Err(e)) => return failed(e),
         Err(res) => return *res,
     };
+    // Same words as a taken name.
+    if !a.may_take(&name, &headers) {
+        return (StatusCode::CONFLICT, "that name is not available").into_response();
+    }
     match a.db.user_create(&name, &hash).await {
         Ok(true) => {}
         Ok(false) => return (StatusCode::CONFLICT, "that name is not available").into_response(),
@@ -473,6 +512,62 @@ mod tests {
         assert_eq!(status_with_cookie(&app, "/api/me", &cookie_of(&r)).await, StatusCode::OK);
         // The same pair logs in again, whatever the name's case.
         assert_eq!(post_json(&app, "/api/login", &pair("ANN", PW)).await.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_configured_admin_name_can_be_taken_only_with_the_operators_secret() {
+        let a = Arc::new(
+            PasswordAuth::new(
+                Db::Mem(Arc::new(MemLogStore::new())),
+                Limits { signup_burst: 100, ..Limits::DESIGN },
+                None,
+            )
+            .with_reserved(&["boss".to_owned()], Some("s3cret-value".to_owned())),
+        );
+        let app = routes(a);
+        let send = |secret: Option<&'static str>| {
+            let mut b = Request::builder()
+                .method("POST")
+                .uri("/api/signup")
+                .header("content-type", "application/json");
+            if let Some(s) = secret {
+                b = b.header("x-admin-signup", s);
+            }
+            b.body(Body::from(pair("Boss", PW))).unwrap()
+        };
+        let stranger = app.clone().oneshot(send(None)).await.unwrap();
+        assert_eq!(stranger.status(), StatusCode::CONFLICT);
+        let wrong = app.clone().oneshot(send(Some("guess"))).await.unwrap();
+        assert_eq!(wrong.status(), StatusCode::CONFLICT);
+        let operator = app.clone().oneshot(send(Some("s3cret-value"))).await.unwrap();
+        assert_eq!(operator.status(), StatusCode::CREATED);
+        let other = post_json(&app, "/api/signup", &pair("carol", PW)).await;
+        assert_eq!(other.status(), StatusCode::CREATED);
+    }
+
+    #[tokio::test]
+    async fn a_reserved_name_is_refused_only_after_the_password_is_hashed() {
+        let a = Arc::new(
+            PasswordAuth::new(Db::Mem(Arc::new(MemLogStore::new())), Limits::DESIGN, None)
+                .with_reserved(&["boss".to_owned()], None),
+        );
+        // Hold every hashing slot: any request that reaches the hash gets 503, so a 409 would
+        // mean the name was refused before the hash (the timing difference).
+        let _held: Vec<_> = (0..Limits::DESIGN.password_hash_parallel)
+            .map(|_| Arc::clone(&a.hashing).try_acquire_owned().unwrap())
+            .collect();
+        let r = post_json(&routes(a), "/api/signup", &pair("boss", PW)).await;
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn without_a_secret_a_configured_admin_name_cannot_be_taken() {
+        let a = Arc::new(
+            PasswordAuth::new(Db::Mem(Arc::new(MemLogStore::new())), Limits::DESIGN, None)
+                .with_reserved(&["boss".to_owned()], None),
+        );
+        let r = post_json(&routes(a), "/api/signup", &pair("boss", PW)).await;
+        assert_eq!(r.status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test]

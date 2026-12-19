@@ -196,6 +196,10 @@ pub struct Limits {
     pub catalogue_version_max_bytes: usize,
     /// Longest catalogue version note ("what changed"), in bytes (design value).
     pub catalogue_note_max_bytes: usize,
+    /// A new catalogue game whose name is within this many edits of an existing one, once
+    /// letters that look alike are read as one, is flagged for its admin review (#192; design
+    /// value: two catches a swapped, added or dropped letter or two).
+    pub catalogue_name_similar_edits: usize,
     /// Test seeds a catalogue version must generate without an error before it goes live, each
     /// with a random seed and a default player (design value, agreed in #189: a real world took
     /// about 22 s, so 20 take about 7 minutes one at a time).
@@ -416,6 +420,7 @@ impl Limits {
         catalogue_description_max_bytes: 2000,
         catalogue_version_max_bytes: 32,
         catalogue_note_max_bytes: 4000,
+        catalogue_name_similar_edits: 2,
         catalogue_check_seeds: 20,
         catalogue_check_concurrency: 1,
         package_publish_tries: 3,
@@ -541,6 +546,7 @@ pub fn load() -> Result<Limits, String> {
         ("CONSTELLATION_FILL_THREADS", &mut l.fill_threads),
         ("CONSTELLATION_MANIFEST_CACHE_BYTES", &mut l.manifest_cache_bytes),
         ("CONSTELLATION_CATALOGUE_CHECK_SEEDS", &mut l.catalogue_check_seeds),
+        ("CONSTELLATION_CATALOGUE_NAME_SIMILAR_EDITS", &mut l.catalogue_name_similar_edits),
         ("CONSTELLATION_CATALOGUE_CHECK_CONCURRENCY", &mut l.catalogue_check_concurrency),
     ] {
         if let Some(v) = num(key).and_then(|v| usize::try_from(v).ok()) {
@@ -602,6 +608,59 @@ impl core::fmt::Debug for Secrets {
             .field("migrate_database_url", &migrate)
             .finish()
     }
+}
+
+/// The server's admins (`CONSTELLATION_ADMINS`, account names separated by commas; none when
+/// unset): they review new catalogue games (#192). Names are matched in lowercase, as accounts
+/// are.
+///
+/// # Errors
+/// A name that is no account name (letters, digits, `_` and `-` only).
+#[cfg(feature = "std")]
+pub fn load_admins() -> Result<Vec<String>, String> {
+    admins_from(std::env::var("CONSTELLATION_ADMINS").ok().as_deref())
+}
+
+/// The operator's secret (`CONSTELLATION_ADMIN_SIGNUP_SECRET`) that lets a sign-up take a name
+/// in `CONSTELLATION_ADMINS`; None when unset or empty, which leaves such names untakeable.
+///
+/// # Errors
+/// A secret that is set but shorter than [`ADMIN_SIGNUP_SECRET_MIN_BYTES`].
+#[cfg(feature = "std")]
+pub fn load_admin_signup_secret() -> Result<Option<String>, String> {
+    admin_signup_secret_from(std::env::var("CONSTELLATION_ADMIN_SIGNUP_SECRET").ok().as_deref())
+}
+
+/// The shortest `CONSTELLATION_ADMIN_SIGNUP_SECRET` the server starts with.
+pub const ADMIN_SIGNUP_SECRET_MIN_BYTES: usize = 32;
+
+#[cfg(feature = "std")]
+fn admin_signup_secret_from(raw: Option<&str>) -> Result<Option<String>, String> {
+    match raw.filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(s) if s.len() < ADMIN_SIGNUP_SECRET_MIN_BYTES => Err(format!(
+            "CONSTELLATION_ADMIN_SIGNUP_SECRET is {} bytes; use at least \
+             {ADMIN_SIGNUP_SECRET_MIN_BYTES} (for example `openssl rand -hex 32`) or unset it",
+            s.len()
+        )),
+        Some(s) => Ok(Some(s.to_owned())),
+    }
+}
+
+#[cfg(feature = "std")]
+fn admins_from(raw: Option<&str>) -> Result<Vec<String>, String> {
+    let mut admins: Vec<String> = Vec::new();
+    for name in raw.unwrap_or("").split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        let ok = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if !ok {
+            return Err(format!("CONSTELLATION_ADMINS: {name:?} is not an account name"));
+        }
+        let name = name.to_ascii_lowercase();
+        if !admins.contains(&name) {
+            admins.push(name);
+        }
+    }
+    Ok(admins)
 }
 
 /// Read [`Secrets`] from the environment.
@@ -786,6 +845,26 @@ fn check_database_url(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn the_admin_signup_secret_is_unset_or_at_least_32_bytes() {
+        assert_eq!(admin_signup_secret_from(None), Ok(None));
+        assert_eq!(admin_signup_secret_from(Some("")), Ok(None));
+        assert!(admin_signup_secret_from(Some(&"x".repeat(31))).is_err());
+        assert_eq!(admin_signup_secret_from(Some(&"x".repeat(32))), Ok(Some("x".repeat(32))));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn admins_are_account_names_in_lowercase_listed_once() {
+        assert_eq!(admins_from(None), Ok(vec![]));
+        assert_eq!(admins_from(Some(" , ")), Ok(vec![]));
+        let got = admins_from(Some("Todd, tim,todd ,a_b-1"));
+        assert_eq!(got, Ok(vec!["todd".into(), "tim".into(), "a_b-1".into()]));
+        assert!(admins_from(Some("todd,ti m")).is_err());
+        assert!(admins_from(Some("tödd")).is_err());
+    }
 
     #[test]
     fn defaults_match_design_values() {

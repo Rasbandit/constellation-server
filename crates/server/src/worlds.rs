@@ -132,6 +132,8 @@ pub(crate) struct Worlds {
     generator: Option<String>,
     /// The catalogue's version checks running in this process.
     catalogue_checks: crate::checks::Checks,
+    /// The server's admins, by account name (`CONSTELLATION_ADMINS`): they review new games.
+    admins: std::collections::BTreeSet<String>,
     /// Tests generate a world here instead of in the sandbox: what `ap_gen.py generate` would
     /// print for the world folder.
     #[cfg(test)]
@@ -248,6 +250,7 @@ pub(crate) fn open(
         proxy_header: None,
         generator,
         catalogue_checks: crate::checks::Checks::new(&limits),
+        admins: std::collections::BTreeSet::new(),
         #[cfg(test)]
         fake_generation: None,
     })
@@ -292,6 +295,51 @@ impl Worlds {
         &self.limits
     }
 
+    /// Make these accounts (lowercase names) the server's admins.
+    pub(crate) fn set_admins(&mut self, admins: impl IntoIterator<Item = String>) {
+        self.admins = admins.into_iter().collect();
+    }
+
+    /// The configured admin names that already have an account, and those that do not.
+    async fn admin_accounts(&self) -> (Vec<String>, Vec<String>) {
+        let (mut held, mut free) = (Vec::new(), Vec::new());
+        for name in &self.admins {
+            match self.store.user_hash(name).await {
+                Ok(Some(_)) => held.push(name.clone()),
+                Ok(None) => free.push(name.clone()),
+                Err(e) => tracing::warn!(admin = name, error = ?e, "admin account not checked"),
+            }
+        }
+        held.sort();
+        free.sort();
+        (held, free)
+    }
+
+    /// Warn at startup of each admin name with no account (only a sign-up with the operator's
+    /// secret takes it) and of those that already have one (whoever holds it is an admin now).
+    async fn warn_of_admin_accounts(&self) {
+        let (held, free) = self.admin_accounts().await;
+        for name in free {
+            tracing::warn!(
+                admin = name,
+                "CONSTELLATION_ADMINS names an account that does not exist: sign-up refuses \
+                 the name unless it sends CONSTELLATION_ADMIN_SIGNUP_SECRET in x-admin-signup"
+            );
+        }
+        if !held.is_empty() {
+            tracing::warn!(
+                admins = ?held,
+                "CONSTELLATION_ADMINS names accounts that already exist: whoever holds each \
+                 name is an admin now; list only names you own"
+            );
+        }
+    }
+
+    /// Whether `who` is one of the server's admins.
+    pub(crate) fn is_admin(&self, who: &Identity) -> bool {
+        self.admins.contains(&who.name)
+    }
+
     /// The generator version catalogue checks run with.
     pub(crate) fn generator(&self) -> Option<&str> {
         self.generator.as_deref()
@@ -323,8 +371,12 @@ impl Worlds {
         self.import_jobs(self.store.is_durable()).await;
         self.rooms = rooms;
         self.importer = Some(importer);
-        self.accounts = Some(Arc::new(PasswordAuth::new(db, self.limits, proxy_header.clone())));
+        let auth = PasswordAuth::new(db, self.limits, proxy_header.clone());
+        let secret = config::load_admin_signup_secret().ok().flatten(); // checked at startup (main)
+        let admins: Vec<String> = self.admins.iter().cloned().collect();
+        self.accounts = Some(Arc::new(auth.with_reserved(&admins, secret)));
         self.proxy_header = proxy_header;
+        self.warn_of_admin_accounts().await;
         let state = Arc::new(self);
         tokio::spawn(sweep(Arc::downgrade(&state)));
         tokio::spawn(crate::checks::resume(Arc::clone(&state)));
@@ -423,7 +475,7 @@ async fn create_world(State(w): State<Arc<Worlds>>, who: Identity, body: Bytes) 
     if req.get("manifest").is_some() || req.get("package").is_some() {
         create_data_only_world(&w, &req, owner, slot).await
     } else {
-        create_legacy_world(&w, &req, owner, slot).await
+        create_legacy_world(&w, &req, &who, slot).await
     }
 }
 

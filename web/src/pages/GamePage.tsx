@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, HttpError } from '../api/client';
-import { liveVersion, splitFlags, type GamePage as Page, type GameVersion, type ScanFlag, type VersionState } from '../api/catalogue';
+import { liveVersion, splitFlags, type GamePage as Page, type ReviewFlag, type GameVersion, type ScanFlag, type VersionState } from '../api/catalogue';
 import type { ApWorld } from '../api/types';
 import { Card, Dropzone, Empty, useToast } from '../components/ui';
 import { useLoad } from '../lib/live';
@@ -76,6 +76,7 @@ export function GameView({ page, onChange }: { page: Page; onChange: (p: Page) =
           )}
         </div>
       </div>
+      {!page.approved && <Review page={page} />}
       <p className="callout" role="note">
         Each player brings their own copy of the game. This site never provides the game itself.
       </p>
@@ -94,7 +95,14 @@ export function GameView({ page, onChange }: { page: Page; onChange: (p: Page) =
             )}
           </Card>
           <Card title="Version history">
-            <VersionHistory versions={page.versions} owner={page.owner} game={page.name} onChange={onChange} />
+            <VersionHistory
+              versions={page.versions}
+              owner={page.owner}
+              details={page.owner || page.you_review}
+              game={page.name}
+              onChange={onChange}
+              approve={page.you_review && !page.approved}
+            />
           </Card>
         </div>
         {page.owner && (
@@ -106,6 +114,53 @@ export function GameView({ page, onChange }: { page: Page; onChange: (p: Page) =
       </div>
     </div>
   );
+}
+
+/**
+ * A game no admin has approved yet: who can see it and what happens next. An admin also sees
+ * the game it looks like, if any.
+ */
+export function Review({ page }: { page: Page }) {
+  const live = liveVersion(page);
+  return (
+    <div className="callout warn" role="status">
+      <p>
+        <strong>Waiting for an admin to approve it.</strong> Until then only its owners and the admins can see it or make a room of it.
+      </p>
+      {page.you_review ? (
+        live ? (
+          <p className="small">Check it, then approve a live version below to list it for everyone.</p>
+        ) : (
+          <p className="small">It can be approved once a version passes its checks and is live.</p>
+        )
+      ) : (
+        <p className="small">{live ? 'An admin will look at it.' : 'An admin can approve it once a version passes its checks.'}</p>
+      )}
+      {page.you_review && page.review_flags.length > 0 && (
+        <ul className="small">
+          {page.review_flags.map((f, i) => (
+            <li key={i}>
+              <FlagText flag={f} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {page.you_review && <p className="small muted">Each version's code scan findings are listed under it below.</p>}
+    </div>
+  );
+}
+
+/** A review flag in words; a kind this page does not know yet is shown by its name. */
+function FlagText({ flag }: { flag: ReviewFlag }) {
+  if (flag.kind === 'similar_name' && typeof flag.game === 'string') {
+    return (
+      <>
+        Its name looks like <Link to={`/games/${encodeURIComponent(flag.game)}`}>{flag.game}</Link>. Make sure it is not pretending to be
+        that game.
+      </>
+    );
+  }
+  return <>{`Flagged for review: ${flag.kind}`}</>;
 }
 
 export function StatePill({ state }: { state: VersionState }) {
@@ -121,11 +176,17 @@ export function VersionHistory({
   owner,
   game,
   onChange,
+  approve = false,
+  details = owner,
 }: {
   versions: GameVersion[];
   owner: boolean;
   game: string;
   onChange?: (p: Page) => void;
+  /** The caller is an admin and the game waits for review: live versions get an approve button. */
+  approve?: boolean;
+  /** Show why a version failed and its code scan findings: owners and admins. Default: `owner`. */
+  details?: boolean;
 }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -142,6 +203,19 @@ export function VersionHistory({
         setAsking(null);
       });
   };
+  const approveVersion = (v: string) => {
+    setBusy(true);
+    api.catalogue
+      .approve(game, v)
+      .then(
+        (p) => {
+          onChange?.(p);
+          toast(`${game} is approved and listed for everyone.`);
+        },
+        (e: Error) => toast(e.message, 'error'),
+      )
+      .finally(() => setBusy(false));
+  };
   return (
     <ul className="version-list">
       {versions.map((v) => {
@@ -150,6 +224,11 @@ export function VersionHistory({
           <li key={v.version} className={`version-row version-row-${v.state}`}>
             <div className="version-head">
               <strong>{v.version}</strong> <StatePill state={v.state} />
+              {approve && v.state === 'live' && (
+                <button type="button" className="btn btn-primary btn-small" disabled={busy} onClick={() => approveVersion(v.version)}>
+                  Approve and list
+                </button>
+              )}
               {owner && v.state !== 'withdrawn' && asking !== v.version && (
                 <button type="button" className="btn btn-ghost btn-small" disabled={busy} onClick={() => setAsking(v.version)}>
                   Withdraw
@@ -169,9 +248,9 @@ export function VersionHistory({
             </div>
             <p className="muted small">{versionStateHelp[v.state]}</p>
             {v.note && <p className="note">{v.note}</p>}
-            {owner && v.error && <p className="error-text small">Why: {v.error}</p>}
-            {owner && blocking.length > 0 && <Flags title="Blocked by the code scan" flags={blocking} />}
-            {owner && warnings.length > 0 && <Flags title="Code scan warnings (did not block it)" flags={warnings} />}
+            {details && v.error && <p className="error-text small">Why: {v.error}</p>}
+            {details && blocking.length > 0 && <Flags title="Blocked by the code scan" flags={blocking} />}
+            {details && warnings.length > 0 && <Flags title="Code scan warnings (did not block it)" flags={warnings} />}
           </li>
         );
       })}

@@ -34,12 +34,27 @@ export interface Game {
   name: string;
   description: string;
   created_by: string;
+  /**
+   * Whether an admin has approved it (#192). Until then only its owners and the admins see it,
+   * and only they can make a room of it.
+   */
+  approved: boolean;
+  /** What an admin reviewing it should look at; sent to admins only, else empty. */
+  review_flags: ReviewFlag[];
 }
+
+/**
+ * One thing a reviewing admin should look at. `similar_name`: its name looks like `game`'s.
+ * The server may add kinds; one the web app does not know is shown by its `kind`.
+ */
+export type ReviewFlag = { kind: 'similar_name'; game: string } | { kind: string; [field: string]: unknown };
 
 /** `GET /api/games/:game`: the game, its owners and versions (newest upload first). */
 export interface GamePage extends Game {
   /** Whether the caller owns it. */
   owner: boolean;
+  /** Whether the caller is an admin, who may approve it. */
+  you_review: boolean;
   owners: string[];
   versions: GameVersion[];
 }

@@ -67,6 +67,9 @@ route('POST', '/api/games/:game/versions', async (ctx) => {
 route('POST', '/api/games/:game/versions/:version/withdraw', (ctx) =>
   catalogue.withdraw(gameParam(ctx), decodeURIComponent(ctx.params.version)),
 );
+route('POST', '/api/games/:game/versions/:version/approve', (ctx) =>
+  catalogue.approve(gameParam(ctx), decodeURIComponent(ctx.params.version)),
+);
 route('PUT', '/api/games/:game/owners/:name', (ctx) => catalogue.addOwner(gameParam(ctx), decodeURIComponent(ctx.params.name)));
 route('DELETE', '/api/games/:game/owners/:name', (ctx) => catalogue.removeOwner(gameParam(ctx), decodeURIComponent(ctx.params.name)));
 
