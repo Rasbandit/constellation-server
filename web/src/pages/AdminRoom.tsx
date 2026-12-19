@@ -216,12 +216,12 @@ function AdminView({ id, adminKey, onBadKey }: { id: string; adminKey: string; o
             </ol>
           )}
         </Card>
-        <div className="stack">
+        <aside className="stack">
           {!liveRooms && <RulesCard room={r} onSave={(patch) => run(admin.updateRules(patch), 'Rules saved')} />}
           <Card title="All hints">
             <HintBoard hints={hints.data ?? []} slots={r.slotList} me={null} />
           </Card>
-        </div>
+        </aside>
       </div>
 
       <Modal open={acting !== null} title={acting === 'pick' ? 'Send an item or hint' : acting ? `Manage ${acting.name}` : ''} onClose={() => setActing(null)}>
