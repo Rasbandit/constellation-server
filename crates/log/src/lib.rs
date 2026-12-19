@@ -533,6 +533,41 @@ pub trait AccountStore: Send + Sync + 'static {
         name: &str,
     ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send;
 
+    /// Whether account `name` has the admin role (#270). A new account is a user, not an admin.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn user_is_admin(&self, name: &str) -> impl Future<Output = Result<bool, StoreError>> + Send;
+
+    /// Give account `name` the admin role, or take it away; false when there is no such
+    /// account.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn user_set_admin(
+        &self,
+        name: &str,
+        admin: bool,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+
+    /// Take the admin role from `name`, in one step with the check that another admin remains:
+    /// `spare` says an admin outside the roles does, otherwise at least one other account must
+    /// keep the role. Two of these at once cannot both leave none.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn user_demote_admin(
+        &self,
+        name: &str,
+        spare: bool,
+    ) -> impl Future<Output = Result<AdminDemoted, StoreError>> + Send;
+
+    /// Every account with the admin role, by name.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn admin_names(&self) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send;
+
     /// Start a login for `name`, found by `token_hash`, dead after `ttl`.
     ///
     /// # Errors
@@ -748,6 +783,18 @@ pub enum VersionAdded {
     NoUpload,
     /// The game already has that version number.
     Taken,
+}
+
+/// What demoting an admin did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AdminDemoted {
+    /// It is a user now.
+    Demoted,
+    /// It was no admin by role (or there is no such account).
+    NotAdmin,
+    /// It is the last admin, and stays one.
+    LastAdmin,
 }
 
 /// What removing a game owner did.

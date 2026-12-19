@@ -861,6 +861,49 @@ async fn accounts_are_unique_and_a_login_ends_when_it_expires_or_is_deleted<S: S
     assert_eq!(s.session_user(&[9; 32]).await.unwrap(), None);
 }
 
+/// A new account is not an admin; the role is given and taken by name, only to an account
+/// that exists, and ends with the account.
+async fn an_account_is_an_admin_only_once_given_the_role<S: Store>(s: Arc<S>) {
+    let name = format!("ada-{}", s.bump(RoomId(1)).await.0);
+    assert!(s.user_create(&name, "hash").await.unwrap());
+    assert!(!s.user_is_admin(&name).await.unwrap(), "a new account is a user");
+    assert!(!s.admin_names().await.unwrap().contains(&name));
+    assert!(s.user_set_admin(&name, true).await.unwrap());
+    assert!(s.user_set_admin(&name, true).await.unwrap(), "again is fine");
+    assert!(s.user_is_admin(&name).await.unwrap());
+    assert!(s.admin_names().await.unwrap().contains(&name));
+    assert!(s.user_set_admin(&name, false).await.unwrap());
+    assert!(!s.user_is_admin(&name).await.unwrap());
+    assert!(!s.user_set_admin("nobody-here", true).await.unwrap(), "no such account");
+    assert!(!s.user_is_admin("nobody-here").await.unwrap());
+    assert!(s.user_set_admin(&name, true).await.unwrap());
+    s.user_delete(&name).await.unwrap();
+    assert!(!s.admin_names().await.unwrap().contains(&name), "gone with its account");
+}
+
+/// Demoting an admin leaves one behind unless something outside the roles stands in (`spare`),
+/// and two demotions that race for the last two admins cannot both win.
+async fn the_last_role_admin_cannot_be_demoted_even_by_a_race<S: Store>(s: Arc<S>) {
+    use crate::AdminDemoted::{Demoted, LastAdmin, NotAdmin};
+    let tag = s.bump(RoomId(1)).await.0;
+    let (ann, bob) = (format!("ann-{tag}"), format!("bob-{tag}"));
+    for n in [&ann, &bob] {
+        assert!(s.user_create(n, "hash").await.unwrap());
+        assert!(s.user_set_admin(n, true).await.unwrap());
+    }
+    assert_eq!(s.user_demote_admin("nobody-here", false).await.unwrap(), NotAdmin);
+    let (a, b) = tokio::join!(s.user_demote_admin(&ann, false), s.user_demote_admin(&bob, false));
+    let mut outcomes = [a.unwrap(), b.unwrap()];
+    outcomes.sort_by_key(|o| *o as u8);
+    assert_eq!(outcomes, [Demoted, LastAdmin], "exactly one of two racing demotions wins");
+    assert_eq!(s.admin_names().await.unwrap().len(), 1, "one admin is left");
+    let last = s.admin_names().await.unwrap().remove(0);
+    assert_eq!(s.user_demote_admin(&last, false).await.unwrap(), LastAdmin);
+    assert!(s.user_is_admin(&last).await.unwrap());
+    assert_eq!(s.user_demote_admin(&last, true).await.unwrap(), Demoted, "a spare stands in");
+    assert_eq!(s.user_demote_admin(&last, true).await.unwrap(), NotAdmin, "already a user");
+}
+
 /// Rooms 11, 12 and 13 must be listed already (Postgres reads them from the directory).
 async fn a_host_lists_only_its_own_rooms_and_the_admin_view_lists_all<S: Store>(s: &S) {
     let room = |n: u8| crate::OwnedRoom {
@@ -961,6 +1004,8 @@ macro_rules! contract {
                 jobs_are_read_back_and_only_stale_unfinished_ones_fail,
                 a_job_put_if_absent_never_replaces_a_stored_status,
                 accounts_are_unique_and_a_login_ends_when_it_expires_or_is_deleted,
+                an_account_is_an_admin_only_once_given_the_role,
+                the_last_role_admin_cannot_be_demoted_even_by_a_race,
                 catalogue_games_are_unique_ignoring_case_and_listed_bytewise,
                 catalogue_games_are_listed_once_approved,
                 catalogue_owners_are_granted_once_and_end_with_their_account,
@@ -1050,6 +1095,76 @@ mod pg_only {
         );
         sqlx::raw_sql("ROLLBACK").execute(&mut stuck).await.unwrap();
         assert_eq!(s.claim(R).await.unwrap(), Epoch(2));
+    }
+
+    /// A demotion that starts while another transaction holds the admin lock waits for it, then
+    /// counts the admins afresh. Fixed order, no reliance on overlap: the other transaction
+    /// holds the lock, the demotion of ann is seen waiting in `pg_locks`, the other demotes bob
+    /// and commits, and only then can ann's demotion run, so it finds ann the last admin.
+    /// Without the lock it would run at once against bob still being an admin and win.
+    #[tokio::test]
+    async fn a_demotion_waits_for_the_admin_lock_and_then_counts_afresh() {
+        use crate::AccountStore as _;
+        let s = Arc::new(pg_store().await);
+        let (ann, bob) = ("ann-lock".to_owned(), "bob-lock".to_owned());
+        for n in [&ann, &bob] {
+            assert!(s.user_create(n, "hash").await.unwrap());
+            assert!(s.user_set_admin(n, true).await.unwrap());
+        }
+        let mut other = s.pool_for_tests().acquire().await.unwrap();
+        sqlx::raw_sql("BEGIN").execute(&mut *other).await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('constellation-admin-role'))")
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        // The demotion runs on one of this store's own connections. Take the pids of all of them
+        // (the pool holds four, one is `other`), so only a wait from this test's pool counts and
+        // a parallel test's wait on the same database-wide lock cannot satisfy the check below.
+        let mut held = Vec::new();
+        for _ in 0..3 {
+            held.push(s.pool_for_tests().acquire().await.unwrap());
+        }
+        let mut pids: Vec<i32> = Vec::new();
+        for c in &mut held {
+            pids.push(
+                sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut **c).await.unwrap(),
+            );
+        }
+        drop(held);
+        let demoting = {
+            let (s, ann) = (Arc::clone(&s), ann.clone());
+            tokio::spawn(async move { s.user_demote_admin(&ann, false).await })
+        };
+        let waiting = async {
+            loop {
+                let n: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                     AND pid = ANY($1) \
+                     AND ((classid::bigint << 32) | objid::bigint) = \
+                         hashtext('constellation-admin-role')::bigint",
+                )
+                .bind(&pids)
+                .fetch_one(s.pool_for_tests())
+                .await
+                .unwrap();
+                if n > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), waiting)
+            .await
+            .expect("the demotion did not wait for the admin lock");
+        sqlx::query("UPDATE users SET role = 'user' WHERE name = $1")
+            .bind(&bob)
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        sqlx::raw_sql("COMMIT").execute(&mut *other).await.unwrap();
+        let done = demoting.await.unwrap().unwrap();
+        assert_eq!(done, crate::AdminDemoted::LastAdmin, "bob went first; ann is the last");
+        assert!(s.user_is_admin(&ann).await.unwrap());
     }
 
     /// A store on a fresh schema of the database at `CONSTELLATION_DATABASE_URL`.

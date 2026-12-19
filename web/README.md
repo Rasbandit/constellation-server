@@ -42,6 +42,8 @@ Types are in `src/api/types.ts`. Names follow CWP v1 (`crates/proto/schema/cwp-v
 | POST | `/api/games/:game/versions/:version/withdraw` | | the game page |
 | POST | `/api/games/:game/versions/:version/approve` | | the game page; server admins only, a live version (stub: `you` is an admin) |
 | PUT / DELETE | `/api/games/:game/owners/:name` | | the game page |
+| GET | `/api/admins` | | `{ admins: [{ name, server }] }`; admins only (403) |
+| PUT / DELETE | `/api/admins/:name` | | the admins list; 404 no such account, 409 a server-set or the last admin |
 | GET | `/api/apworlds` | | stored `.apworld` records |
 | PUT | `/api/apworlds?name=<file>` | raw `.apworld` | 201 (200 if already stored) `{id, name, bytes, module, game, world_version, ...}` |
 | PUT | `/api/yamls?name=<file>` | raw `.yaml` | 201 (200 if already stored) `{id, name, bytes, players: [{name, game}]}` |

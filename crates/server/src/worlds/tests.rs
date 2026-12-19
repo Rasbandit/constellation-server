@@ -79,6 +79,18 @@ fn worlds(root: &Path, limits: Limits) -> Worlds {
     in_tests(open(&root.join("data"), Some(paths), limits).unwrap(), limits)
 }
 
+/// Make `names` the server's admins and build the accounts as `router` does: the names are
+/// reserved, so only a sign-up carrying the returned secret (`x-admin-signup`) can take one.
+fn with_admins(w: &mut Worlds, names: &[&str]) -> String {
+    let secret = "s".repeat(32);
+    w.set_admins(names.iter().map(|n| (*n).to_owned()));
+    let auth = PasswordAuth::new(w.store.clone(), w.limits, None)
+        .with_server_admins(w.server_admins().clone())
+        .with_bootstrap(Some(secret.clone()));
+    w.accounts = Some(Arc::new(auth));
+    secret
+}
+
 /// `w` as the unit tests run it.
 fn in_tests(mut w: Worlds, limits: Limits) -> Worlds {
     // The unit tests are not the server's executable: the jobs run in this process.
@@ -1129,13 +1141,18 @@ async fn a_room_made_for_an_account_is_listed_for_that_account_only() {
 
 /// Sign up on `app` and return the session cookie to send back.
 async fn signed_up(app: &Router, name: &str) -> String {
+    signed_up_with(app, name, &[]).await
+}
+
+/// [`signed_up`] with extra request headers (the operator's `x-admin-signup`).
+async fn signed_up_with(app: &Router, name: &str, headers: &[(&str, &str)]) -> String {
     use tower::ServiceExt;
     let body = json!({"username": name, "password": "a long enough password"});
-    let req = axum::http::Request::builder()
-        .method("POST")
-        .uri("/api/signup")
-        .body(axum::body::Body::from(body.to_string()))
-        .unwrap();
+    let mut req = axum::http::Request::builder().method("POST").uri("/api/signup");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let req = req.body(axum::body::Body::from(body.to_string())).unwrap();
     let r = app.clone().oneshot(req).await.unwrap();
     assert_eq!(r.status(), StatusCode::CREATED);
     let c = r.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap();
@@ -1311,6 +1328,8 @@ enum Class {
     CatchAll,
     /// The game catalogue: every account reads it, only a game's owners change it.
     Catalogue,
+    /// The server's admins only (#270): 403 for anyone else.
+    Admin,
 }
 
 /// Every `/api` route of the router and what it may show another account. A route the
@@ -1340,6 +1359,8 @@ const ROUTES: &[(&str, &[&str], Class)] = &[
     ("/api/games/{game}/versions", &["POST"], Class::Catalogue),
     ("/api/games/{game}/versions/{version}/withdraw", &["POST"], Class::Catalogue),
     ("/api/games/{game}/versions/{version}/approve", &["POST"], Class::Catalogue),
+    ("/api/admins", &["GET"], Class::Admin),
+    ("/api/admins/{name}", &["PUT", "DELETE"], Class::Admin),
     ("/api", &["ANY"], Class::CatchAll),
     ("/api/", &["ANY"], Class::CatchAll),
     ("/api/{*rest}", &["ANY"], Class::CatchAll),
@@ -1533,6 +1554,7 @@ async fn another_account_walking_every_route_never_reaches_the_first_ones_data()
                     Class::Catalogue if method != "GET" => {
                         assert!(!status.is_success(), "{what}");
                     }
+                    Class::Admin => assert_eq!(status, StatusCode::FORBIDDEN, "{what}"),
                     Class::Catalogue | Class::Global | Class::Public => {}
                 }
                 assert!(!body.contains("pw:ann"), "A's account id leaked: {what}");
@@ -1920,10 +1942,11 @@ async fn approval_is_refused_when_a_newer_version_than_the_reviewed_one_exists()
     let mut w = worlds(&temp("catalogue-approve-version"), limits);
     w.generator = Some("gen-1".to_owned());
     w.catalogue_checks.fake = Some(fake);
-    w.set_admins(["root".to_owned()]);
+    let secret = with_admins(&mut w, &["root"]);
     let w = Arc::new(w);
     let app = routes(Arc::clone(&w));
-    let [ann, root] = [signed_up(&app, "ann").await, signed_up(&app, "root").await];
+    let ann = signed_up(&app, "ann").await;
+    let root = signed_up_with(&app, "root", &[("x-admin-signup", &secret)]).await;
     call(&app, "POST", "/api/games", &ann, r#"{"name":"ww"}"#).await;
     for n in ["1", "2"] {
         let up =
@@ -1942,6 +1965,62 @@ async fn approval_is_refused_when_a_newer_version_than_the_reviewed_one_exists()
     assert_eq!(new.status(), StatusCode::OK);
 }
 
+/// Admins manage admins by account name (#270): a new account is a user, the server's names
+/// cannot be removed on the site, and the last admin stays; anyone else gets 403.
+#[tokio::test]
+async fn admins_are_managed_by_admins_on_the_site() {
+    let limits = Limits { signup_burst: 10, ..Limits::DESIGN };
+    let mut w = worlds(&temp("site-admins"), limits);
+    let secret = with_admins(&mut w, &["root"]);
+    let w = Arc::new(w);
+    let app = routes(Arc::clone(&w));
+    let root = signed_up_with(&app, "root", &[("x-admin-signup", &secret)]).await;
+    let [ann, bob] = [signed_up(&app, "ann").await, signed_up(&app, "bob").await];
+    let admin_of = |who: &str| {
+        let (app, who) = (app.clone(), who.to_owned());
+        async move { json_of_call(&app, "/api/me", &who).await["admin"].clone() }
+    };
+    assert_eq!(admin_of(&ann).await, json!(false), "a new account is a user");
+    assert_eq!(admin_of(&root).await, json!(true), "the server names root");
+    assert_eq!(call(&app, "GET", "/api/admins", &ann, "").await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        json_of_call(&app, "/api/admins", &root).await,
+        json!({"admins": [{"name": "root", "server": true}]})
+    );
+
+    let r = call(&app, "PUT", "/api/admins/Ann", &root, "").await;
+    assert_eq!(r.status(), StatusCode::OK, "by name, any case");
+    let both =
+        json!({"admins": [{"name": "ann", "server": false}, {"name": "root", "server": true}]});
+    assert_eq!(json_of(r).await, both);
+    assert_eq!(admin_of(&ann).await, json!(true));
+    let r = call(&app, "PUT", "/api/admins/nobody", &ann, "").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "only an account that exists");
+    assert_eq!(call(&app, "PUT", "/api/admins/bob", &ann, "").await.status(), StatusCode::OK);
+    assert_eq!(admin_of(&bob).await, json!(true), "an admin added by an admin");
+
+    let r = call(&app, "DELETE", "/api/admins/root", &bob, "").await;
+    assert_eq!(r.status(), StatusCode::CONFLICT, "the server sets root");
+    let r = call(&app, "DELETE", "/api/admins/carl", &bob, "").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "not an admin");
+    assert_eq!(call(&app, "DELETE", "/api/admins/bob", &ann, "").await.status(), StatusCode::OK);
+    assert_eq!(admin_of(&bob).await, json!(false));
+    assert_eq!(call(&app, "GET", "/api/admins", &bob, "").await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(json_of_call(&app, "/api/admins", &ann).await, both);
+
+    // With no admin named by the server, the last one stays.
+    let w =
+        Arc::new(worlds(&temp("site-admins-last"), Limits { signup_burst: 10, ..Limits::DESIGN }));
+    let app = routes(Arc::clone(&w));
+    let [ann, bob] = [signed_up(&app, "ann").await, signed_up(&app, "bob").await];
+    assert!(w.store.user_set_admin("ann", true).await.unwrap());
+    assert_eq!(call(&app, "PUT", "/api/admins/bob", &ann, "").await.status(), StatusCode::OK);
+    assert_eq!(call(&app, "DELETE", "/api/admins/ann", &ann, "").await.status(), StatusCode::OK);
+    let r = call(&app, "DELETE", "/api/admins/bob", &bob, "").await;
+    assert_eq!(r.status(), StatusCode::CONFLICT, "the last admin");
+    assert_eq!(json_of_call(&app, "/api/admins", &bob).await["admins"][0]["name"], json!("bob"));
+}
+
 /// A new game is hidden until an admin approves a live version of it: before, anyone but its
 /// owners and the admins gets 404 for its page, does not see it listed and cannot make a room
 /// of it; only an admin approves (an owner gets 403), only a live version (409), once. A
@@ -1953,11 +2032,11 @@ async fn a_new_game_is_listed_only_once_an_admin_approves_it() {
     let mut w = worlds(&temp("catalogue-review"), limits);
     w.generator = Some("gen-1".to_owned());
     w.catalogue_checks.fake = Some(fake);
-    w.set_admins(["root".to_owned()]);
+    let secret = with_admins(&mut w, &["root"]);
     let w = Arc::new(w);
     let app = routes(Arc::clone(&w));
-    let [ann, bob, root] =
-        [signed_up(&app, "ann").await, signed_up(&app, "bob").await, signed_up(&app, "root").await];
+    let [ann, bob] = [signed_up(&app, "ann").await, signed_up(&app, "bob").await];
+    let root = signed_up_with(&app, "root", &[("x-admin-signup", &secret)]).await;
     let r = call(&app, "POST", "/api/games", &ann, r#"{"name":"ww"}"#).await;
     let made = json_of(r).await;
     assert_eq!((&made["approved"], &made["review_flags"]), (&json!(false), &json!([])));
@@ -2608,12 +2687,31 @@ fn a_json_player_name_is_trimmed_for_the_record_and_the_slot() {
 #[tokio::test]
 async fn admin_names_are_split_into_those_with_accounts_and_those_without() {
     let mut w = worlds(&temp("admin-accounts"), Limits { signup_burst: 10, ..Limits::DESIGN });
-    w.set_admins(["root".to_owned(), "zed".to_owned(), "amy".to_owned()]);
+    let secret = with_admins(&mut w, &["root", "zed", "amy"]);
     let w = Arc::new(w);
     let app = routes(Arc::clone(&w));
-    signed_up(&app, "root").await;
-    signed_up(&app, "amy").await;
+    for name in ["root", "amy"] {
+        signed_up_with(&app, name, &[("x-admin-signup", &secret)]).await;
+    }
     let (held, free) = w.admin_accounts().await;
     assert_eq!(held, ["amy", "root"]);
     assert_eq!(free, ["zed"]);
+}
+
+/// A name in `CONSTELLATION_ADMINS` that no account holds is no backup admin: the last role
+/// admin stays until a configured name has an account.
+#[tokio::test]
+async fn a_configured_admin_name_without_an_account_is_no_backup_admin() {
+    let mut w = worlds(&temp("site-admins-ghost"), Limits { signup_burst: 10, ..Limits::DESIGN });
+    let secret = with_admins(&mut w, &["ghost"]);
+    let w = Arc::new(w);
+    let app = routes(Arc::clone(&w));
+    let ann = signed_up(&app, "ann").await;
+    assert!(w.store.user_set_admin("ann", true).await.unwrap());
+    let r = call(&app, "DELETE", "/api/admins/ann", &ann, "").await;
+    assert_eq!(r.status(), StatusCode::CONFLICT, "ghost has no account");
+    // Once the configured name has an account, it stands in.
+    signed_up_with(&app, "ghost", &[("x-admin-signup", &secret)]).await;
+    let r = call(&app, "DELETE", "/api/admins/ann", &ann, "").await;
+    assert_eq!(r.status(), StatusCode::OK);
 }
