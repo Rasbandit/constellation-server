@@ -181,12 +181,11 @@ pub(crate) struct PasswordAuth {
     /// Passwords being hashed or checked right now (`password_hash_parallel`): each takes
     /// ~19 MiB and a core, and the per-address counts only bite after the work is done.
     hashing: Arc<tokio::sync::Semaphore>,
-    /// Names the operator set as admins (lowercase): sign-up may make one only with `bootstrap`.
-    reserved: Vec<String>,
     /// The operator's secret (`CONSTELLATION_ADMIN_SIGNUP_SECRET`) that lets a sign-up take a
     /// reserved name, sent as the `x-admin-signup` header. None: a reserved name can't be made.
     bootstrap: Option<String>,
-    /// The admins `CONSTELLATION_ADMINS` names, for `admin` in `GET /api/me` (#270).
+    /// The admins `CONSTELLATION_ADMINS` names (lowercase): `admin` in `GET /api/me` (#270), and
+    /// names a sign-up may take only with `bootstrap`.
     server_admins: std::collections::BTreeSet<String>,
 }
 
@@ -216,17 +215,16 @@ fn same_secret(a: &str, b: &str) -> bool {
 }
 
 impl PasswordAuth {
-    /// Reserve `admins` (lowercase names): a sign-up takes one only with `bootstrap` in its
+    /// Let a sign-up take a `CONSTELLATION_ADMINS` name only with `bootstrap` in its
     /// `x-admin-signup` header, so a stranger can't become an admin by claiming a configured name.
-    pub(crate) fn with_reserved(mut self, admins: &[String], bootstrap: Option<String>) -> Self {
-        self.reserved = admins.to_vec();
+    pub(crate) fn with_bootstrap(mut self, bootstrap: Option<String>) -> Self {
         self.bootstrap = bootstrap.filter(|s| !s.is_empty());
         self
     }
 
     /// Whether this sign-up may take `name`: any name not reserved, a reserved one with the secret.
     fn may_take(&self, name: &str, headers: &HeaderMap) -> bool {
-        if !self.reserved.iter().any(|r| r == name) {
+        if !self.server_admins.contains(name) {
             return true;
         }
         let sent = headers.get(BOOTSTRAP_HEADER).and_then(|v| v.to_str().ok());
@@ -240,7 +238,6 @@ impl PasswordAuth {
             limits,
             proxy_header,
             hashing: Arc::new(tokio::sync::Semaphore::new(limits.password_hash_parallel)),
-            reserved: Vec::new(),
             bootstrap: None,
             server_admins: std::collections::BTreeSet::new(),
             login_fails: edge_compat::RateTable::new(
@@ -563,7 +560,8 @@ mod tests {
                 Limits { signup_burst: 100, ..Limits::DESIGN },
                 None,
             )
-            .with_reserved(&["boss".to_owned()], Some("s3cret-value".to_owned())),
+            .with_server_admins(["boss".to_owned()].into())
+            .with_bootstrap(Some("s3cret-value".to_owned())),
         );
         let app = routes(a);
         let send = |secret: Option<&'static str>| {
@@ -590,7 +588,7 @@ mod tests {
     async fn a_reserved_name_is_refused_only_after_the_password_is_hashed() {
         let a = Arc::new(
             PasswordAuth::new(Db::Mem(Arc::new(MemLogStore::new())), Limits::DESIGN, None)
-                .with_reserved(&["boss".to_owned()], None),
+                .with_server_admins(["boss".to_owned()].into()),
         );
         // Hold every hashing slot: any request that reaches the hash gets 503, so a 409 would
         // mean the name was refused before the hash (the timing difference).
@@ -605,7 +603,7 @@ mod tests {
     async fn without_a_secret_a_configured_admin_name_cannot_be_taken() {
         let a = Arc::new(
             PasswordAuth::new(Db::Mem(Arc::new(MemLogStore::new())), Limits::DESIGN, None)
-                .with_reserved(&["boss".to_owned()], None),
+                .with_server_admins(["boss".to_owned()].into()),
         );
         let r = post_json(&routes(a), "/api/signup", &pair("boss", PW)).await;
         assert_eq!(r.status(), StatusCode::CONFLICT);

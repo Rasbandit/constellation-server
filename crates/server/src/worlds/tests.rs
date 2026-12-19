@@ -2682,3 +2682,21 @@ async fn admin_names_are_split_into_those_with_accounts_and_those_without() {
     assert_eq!(held, ["amy", "root"]);
     assert_eq!(free, ["zed"]);
 }
+
+/// A name in `CONSTELLATION_ADMINS` that no account holds is no backup admin: the last role
+/// admin stays until a configured name has an account.
+#[tokio::test]
+async fn a_configured_admin_name_without_an_account_is_no_backup_admin() {
+    let mut w = worlds(&temp("site-admins-ghost"), Limits { signup_burst: 10, ..Limits::DESIGN });
+    w.set_admins(["ghost".to_owned()]);
+    let w = Arc::new(w);
+    let app = routes(Arc::clone(&w));
+    let ann = signed_up(&app, "ann").await;
+    assert!(w.store.user_set_admin("ann", true).await.unwrap());
+    let r = call(&app, "DELETE", "/api/admins/ann", &ann, "").await;
+    assert_eq!(r.status(), StatusCode::CONFLICT, "ghost has no account");
+    // Once the configured name has an account, it stands in.
+    signed_up(&app, "ghost").await;
+    let r = call(&app, "DELETE", "/api/admins/ann", &ann, "").await;
+    assert_eq!(r.status(), StatusCode::OK);
+}

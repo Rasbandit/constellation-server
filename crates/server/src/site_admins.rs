@@ -83,9 +83,10 @@ async fn remove(State(w): State<Arc<Worlds>>, who: Identity, Path(name): Path<St
         let why = "the server sets that admin (CONSTELLATION_ADMINS); remove it there";
         return Err((StatusCode::CONFLICT, why.to_owned()));
     }
-    // The server's own admins are never removable here, so with any the last role admin can
-    // go; the check and the removal are one store call, so two at once cannot empty the list.
-    let spare = !w.server_admins().is_empty();
+    // The server's own admins are never removable here, so with one that has an account the
+    // last role admin can go (a configured name nobody holds can't sign in, so it is no spare);
+    // the check and the removal are one store call, so two at once cannot empty the list.
+    let spare = !w.admin_accounts().await.0.is_empty();
     match w.db().user_demote_admin(&name, spare).await.map_err(|e| failed(&e))? {
         AdminDemoted::Demoted => {}
         AdminDemoted::NotAdmin => return Err(not_admin()),
