@@ -1129,13 +1129,18 @@ async fn a_room_made_for_an_account_is_listed_for_that_account_only() {
 
 /// Sign up on `app` and return the session cookie to send back.
 async fn signed_up(app: &Router, name: &str) -> String {
+    signed_up_with(app, name, &[]).await
+}
+
+/// [`signed_up`] with extra request headers (the operator's `x-admin-signup`).
+async fn signed_up_with(app: &Router, name: &str, headers: &[(&str, &str)]) -> String {
     use tower::ServiceExt;
     let body = json!({"username": name, "password": "a long enough password"});
-    let req = axum::http::Request::builder()
-        .method("POST")
-        .uri("/api/signup")
-        .body(axum::body::Body::from(body.to_string()))
-        .unwrap();
+    let mut req = axum::http::Request::builder().method("POST").uri("/api/signup");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let req = req.body(axum::body::Body::from(body.to_string())).unwrap();
     let r = app.clone().oneshot(req).await.unwrap();
     assert_eq!(r.status(), StatusCode::CREATED);
     let c = r.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap();
@@ -1956,12 +1961,15 @@ async fn admins_are_managed_by_admins_on_the_site() {
     w.set_admins(["root".to_owned()]);
     // `router` hands the names to the accounts; the unit tests made theirs before.
     let names = w.server_admins().clone();
-    let auth = PasswordAuth::new(w.store.clone(), limits, None).with_server_admins(names);
+    let secret = "s".repeat(32);
+    let auth = PasswordAuth::new(w.store.clone(), limits, None)
+        .with_server_admins(names)
+        .with_bootstrap(Some(secret.clone()));
     w.accounts = Some(Arc::new(auth));
     let w = Arc::new(w);
     let app = routes(Arc::clone(&w));
-    let [ann, bob, root] =
-        [signed_up(&app, "ann").await, signed_up(&app, "bob").await, signed_up(&app, "root").await];
+    let root = signed_up_with(&app, "root", &[("x-admin-signup", &secret)]).await;
+    let [ann, bob] = [signed_up(&app, "ann").await, signed_up(&app, "bob").await];
     let admin_of = |who: &str| {
         let (app, who) = (app.clone(), who.to_owned());
         async move { json_of_call(&app, "/api/me", &who).await["admin"].clone() }
