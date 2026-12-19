@@ -1017,6 +1017,22 @@ async fn an_account_has_at_most_its_cap_of_open_lobbies_and_idle_ones_expire<S: 
     assert!(s.lobby_get("aaaaaaaaa4").await.unwrap().is_some(), "another host's stays");
 }
 
+async fn a_lobby_sweep_removes_idle_open_and_old_started_lobbies<S: Store>(s: Arc<S>) {
+    let day = Duration::from_secs(86_400);
+    for key in ["sweepopen2", "sweepdone2", "sweepkeep2"] {
+        assert_eq!(s.lobby_create(key, "pw:dee", "{}", 9, day).await.unwrap(), LobbyMade::Made);
+    }
+    assert!(s.lobby_put("sweepdone2", 0, "{}", false).await.unwrap());
+    assert_eq!(s.lobby_sweep(day, day).await.unwrap(), 0, "nothing is old yet");
+    // Open ones idle past the first bound go; started ones only past the second.
+    assert_eq!(s.lobby_sweep(Duration::ZERO, day).await.unwrap(), 2);
+    assert_eq!(s.lobby_get("sweepopen2").await.unwrap(), None);
+    assert_eq!(s.lobby_get("sweepkeep2").await.unwrap(), None);
+    assert!(s.lobby_get("sweepdone2").await.unwrap().is_some(), "a started lobby stays");
+    assert_eq!(s.lobby_sweep(day, Duration::ZERO).await.unwrap(), 1);
+    assert_eq!(s.lobby_get("sweepdone2").await.unwrap(), None);
+}
+
 macro_rules! suite {
     ($store:ident, $make:ident, [$($name:ident),* $(,)?]) => {
         mod $store {
@@ -1068,6 +1084,7 @@ macro_rules! contract {
                 two_publishes_over_one_base_store_one_and_the_other_is_stale,
                 a_lobby_is_written_only_over_the_revision_read,
                 an_account_has_at_most_its_cap_of_open_lobbies_and_idle_ones_expire,
+                a_lobby_sweep_removes_idle_open_and_old_started_lobbies,
                 a_seed_is_written_once_and_a_different_one_is_refused,
                 no_append_that_starts_after_a_claim_returns_commits_under_the_old_epoch,
                 no_epoch_0_append_commits_after_the_first_claim_returns,

@@ -138,6 +138,12 @@ pub(crate) struct Worlds {
     lobby_options: crate::lobbies::Declared,
     /// Tests generate a world here instead of in the sandbox: what `ap_gen.py generate` would
     /// print for the world folder.
+    /// Tests hold a lobby's generate here, once, after it reserved its world: it signals the
+    /// first sender and waits for the receiver.
+    #[cfg(test)]
+    pub(crate) lobby_hold: std::sync::Mutex<
+        Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
+    >,
     #[cfg(test)]
     fake_generation: Option<FakeGeneration>,
 }
@@ -255,6 +261,8 @@ pub(crate) fn open(
         admins: std::collections::BTreeSet::new(),
         lobby_options: crate::lobbies::Declared::default(),
         #[cfg(test)]
+        lobby_hold: std::sync::Mutex::new(None),
+        #[cfg(test)]
         fake_generation: None,
     })
 }
@@ -306,6 +314,30 @@ impl Worlds {
     /// join routes, where a guest needs none).
     pub(crate) async fn signed_in(&self, headers: &HeaderMap) -> Option<Identity> {
         self.accounts.as_ref()?.identify(headers).await
+    }
+
+    /// Record world `id` as queued for `owner` before its files are stored, so a reader sees a
+    /// generation in flight at once ([`crate::lobbies`]); `queue` overwrites it with the full
+    /// status. A record left by a process that stopped is failed by the lost-job sweep.
+    ///
+    /// # Errors
+    /// The store failing.
+    pub(crate) async fn reserve_world(&self, id: &str, owner: &Identity) -> Result<(), String> {
+        self.save_status(&json!({"id": id, "status": "queued", "owner": owner.subject})).await
+    }
+
+    /// Record world `id` (reserved, never queued) as failed with `why`.
+    ///
+    /// # Errors
+    /// The store failing.
+    pub(crate) async fn fail_reserved_world(
+        &self,
+        id: &str,
+        owner: &Identity,
+        why: &str,
+    ) -> Result<(), String> {
+        let status = json!({"id": id, "status": "failed", "owner": owner.subject, "error": why});
+        self.save_final(&status).await
     }
 
     /// A new world id, as `POST /api/worlds` draws one.

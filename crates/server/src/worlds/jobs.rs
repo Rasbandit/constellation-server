@@ -99,16 +99,23 @@ pub(super) fn folder_contents(dir: &Path, most: usize) -> String {
     }
 }
 
-/// Fail lost generations every `gen_heartbeat_secs` (the first time at once), until the API is
-/// gone.
+/// Fail lost generations every `gen_heartbeat_secs` (the first time at once), and remove
+/// expired and old lobbies every `lobby_sweep_secs` ([`crate::lobbies::sweep`]), until the API
+/// is gone.
 pub(super) async fn sweep(w: std::sync::Weak<Worlds>) {
     let every = Duration::from_secs(w.upgrade().map_or(1, |w| w.limits.gen_heartbeat_secs).max(1));
     let mut tick = tokio::time::interval(every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut lobbies_swept: Option<std::time::Instant> = None;
     loop {
         tick.tick().await;
         let Some(w) = w.upgrade() else { return };
         w.fail_stale().await;
+        let due = Duration::from_secs(w.limits.lobby_sweep_secs);
+        if lobbies_swept.is_none_or(|at| at.elapsed() >= due) {
+            lobbies_swept = Some(std::time::Instant::now());
+            crate::lobbies::sweep(&w).await;
+        }
     }
 }
 

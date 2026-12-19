@@ -229,6 +229,12 @@ pub struct Limits {
     /// world takes it as lost and opens the lobby again for a retry (design value: queueing
     /// copies the chosen files, a few seconds).
     pub lobby_start_grace_secs: u64,
+    /// Seconds a started lobby is kept after its last change, so its players can still find
+    /// the room from it (design value: `room_abandon_secs`, 30 days).
+    pub lobby_started_keep_secs: u64,
+    /// Seconds between sweeps that remove expired open lobbies and old started ones (design
+    /// value).
+    pub lobby_sweep_secs: u64,
     /// Times a package publish reads the name's versions and checks its ids against them
     /// when another version was published in between (design value: each retry follows a
     /// publish that succeeded, so more than a few in a row means a flood).
@@ -452,6 +458,8 @@ impl Limits {
         lobby_open_per_account_max: 5,
         lobby_idle_expiry_secs: 7 * 24 * 60 * 60,
         lobby_start_grace_secs: 60,
+        lobby_started_keep_secs: 30 * 24 * 60 * 60,
+        lobby_sweep_secs: 10 * 60,
         package_publish_tries: 3,
         manifest_check_concurrency: 2,
         fill_memory_bytes: 1024 * 1024 * 1024,

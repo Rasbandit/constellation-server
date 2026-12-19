@@ -1211,13 +1211,17 @@ async fn generate(
     })
     .await?;
     if let Err(e) = start_world(&w, &key, &before, &world).await {
+        // The reserved record says the generate failed, so no reader takes it as in flight.
+        if let Err(again) = w.fail_reserved_world(&world, &before.host(), &e.1).await {
+            tracing::error!(lobby = key, world, error = again, "recording the failed world failed");
+        }
         let opened = change(&w, &key, |l| {
             reopen(l, &world, &e.1);
             Ok(())
         })
         .await;
         if let Err(again) = opened {
-            // A reader opens it once the grace has passed ([`settled`]).
+            // A reader opens it once it finds the world failed ([`settled`]).
             tracing::error!(lobby = key, world, error = again.1, "opening the lobby again failed");
         }
         return Err(e);
@@ -1226,14 +1230,48 @@ async fn generate(
     answer(&key, &lobby, &caller)
 }
 
-/// Store each seat's player file and queue world `world` for the host.
+/// Reserve world `world` for the host (so a reader sees the generate in flight however long
+/// storing takes), store each seat's player file, check the lobby still names this world, and
+/// queue it, its room asking for the lobby's key.
 async fn start_world(w: &Arc<Worlds>, key: &str, l: &Lobby, world: &str) -> Result<(), Fail> {
+    let host = l.host();
+    w.reserve_world(world, &host).await.map_err(internal)?;
+    #[cfg(test)]
+    {
+        let hold = w.lobby_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some((entered, release)) = hold {
+            let _sent = entered.send(());
+            drop(release.await);
+        }
+    }
     let (mut req, files) = world_request(key, l);
     let mut yamls = Vec::with_capacity(files.len());
     for (name, body) in files {
         yamls.push(json!(crate::worlds::store_player_file(w, &name, &body).await?));
     }
     req["yamls"] = Value::Array(yamls);
+    // Last check before queueing: a lobby that was opened again meanwhile no longer names this
+    // world, and queueing it would make a second multiworld for one lobby.
+    let (_, now) = load(w, key).await?;
+    if now.state != LobbyState::Started || now.world.as_deref() != Some(world) {
+        return Err(conflict("the lobby changed while the multiworld was being prepared"));
+    }
     let room_key = RoomKey::parse(key).map_err(internal)?;
-    crate::worlds::start_legacy_world(w, &req, &l.host(), world, &room_key).await
+    crate::worlds::start_legacy_world(w, &req, &host, world, &room_key).await
+}
+
+/// Remove expired open lobbies and started ones unchanged for `lobby_started_keep_secs`
+/// (called by the generation API's sweep, every `lobby_sweep_secs`). A failure is logged: the
+/// next sweep tries again, and an expired lobby already reads as gone.
+pub(crate) async fn sweep(w: &Worlds) {
+    let l = w.limits();
+    let (open, started) = (
+        Duration::from_secs(l.lobby_idle_expiry_secs),
+        Duration::from_secs(l.lobby_started_keep_secs),
+    );
+    match w.db().lobby_sweep(open, started).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(removed = n, "lobbies swept"),
+        Err(e) => tracing::warn!(error = ?e, "the lobby sweep failed"),
+    }
 }

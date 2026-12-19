@@ -1109,6 +1109,17 @@ pub trait LobbyStore: Send + Sync + 'static {
         key: &str,
     ) -> impl Future<Output = Result<Option<StoredLobby>, StoreError>> + Send;
 
+    /// Remove every open lobby idle for `open_idle_max` or longer and every started one idle
+    /// for `started_idle_max` or longer; how many went.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn lobby_sweep(
+        &self,
+        open_idle_max: core::time::Duration,
+        started_idle_max: core::time::Duration,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send;
+
     /// Replace lobby `key` with `doc` (still `open` or not) when its revision is still `rev`,
     /// which then goes up by one; false (nothing written) when it is not, or there is no such
     /// lobby.

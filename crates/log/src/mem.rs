@@ -829,6 +829,17 @@ impl crate::LobbyStore for MemLogStore {
         ready(Ok(made))
     }
 
+    fn lobby_sweep(
+        &self,
+        open_idle_max: core::time::Duration,
+        started_idle_max: core::time::Duration,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send {
+        let mut m = self.lobbies.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = m.len();
+        m.retain(|_, l| l.at.elapsed() < if l.open { open_idle_max } else { started_idle_max });
+        ready(Ok(u64::try_from(before - m.len()).unwrap_or(u64::MAX)))
+    }
+
     fn lobby_get(
         &self,
         key: &str,

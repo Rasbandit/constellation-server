@@ -44,6 +44,14 @@ impl Db {
         on!(self, s => s.lobby_create(key, host, doc, open_max, idle_max).await)
     }
 
+    pub(crate) async fn lobby_sweep(
+        &self,
+        open_idle_max: Duration,
+        started_idle_max: Duration,
+    ) -> Result<u64, StoreError> {
+        on!(self, s => s.lobby_sweep(open_idle_max, started_idle_max).await)
+    }
+
     pub(crate) async fn lobby_get(&self, key: &str) -> Result<Option<StoredLobby>, StoreError> {
         on!(self, s => s.lobby_get(key).await)
     }

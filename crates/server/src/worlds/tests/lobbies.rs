@@ -780,3 +780,130 @@ async fn a_change_that_keeps_losing_gives_up_with_409() {
     assert_eq!((v["rev"].as_u64(), &v["seats"][0]["player"]), (Some(0), &Value::Null));
     assert_eq!(seat(&app, &l, 1, "claim", &bob, "").await.0, 200);
 }
+
+/// A generate still storing its files past `lobby_start_grace_secs` is not taken as lost: its
+/// world is reserved first, so a reader leaves the lobby started and a second generate is
+/// refused; the first then queues the one multiworld. Before the reservation the reader
+/// reopened the lobby and both generates queued a world.
+#[tokio::test]
+async fn a_slow_generate_is_not_reopened_and_makes_one_multiworld() {
+    let (w, app, [ann, bob, _]) = lobby_host("lobby-slow-generate").await;
+    let l = ready_lobby(&app, &ann, &bob).await;
+    let (entered, held) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    *w.lobby_hold.lock().unwrap() = Some((entered, wait));
+    let first = {
+        let (app, l, ann) = (app.clone(), l.clone(), ann.clone());
+        tokio::spawn(async move { on(&app, &l, "POST", "/generate", As::Account(&ann), "").await })
+    };
+    held.await.unwrap();
+    // Storing has taken longer than the grace.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let grace = Limits::DESIGN.lobby_start_grace_secs;
+    edit_stored(&w, &l.key, |d| d["started_at"] = json!(now.as_secs() - grace - 1)).await;
+    let view = read(&app, &l, &bob).await;
+    assert_eq!(view["state"], "started", "a generate in flight is not reopened: {view}");
+    let (status, v) = on(&app, &l, "POST", "/generate", As::Account(&ann), "").await;
+    assert_eq!(status, 409, "no second multiworld: {v}");
+    release.send(()).unwrap();
+    let (status, v) = first.await.unwrap();
+    assert_eq!(status, 200, "{v}");
+    let world = v["world"].as_str().unwrap().to_owned();
+    done(&w, &world).await;
+    assert_eq!(read(&app, &l, &ann).await["world"], json!(world));
+}
+
+/// A lobby opened again by a reader while its generate was storing files makes that generate
+/// stop before queueing: the lobby no longer names its world.
+#[tokio::test]
+async fn a_generate_whose_lobby_reopened_meanwhile_queues_nothing() {
+    let (w, app, [ann, bob, _]) = lobby_host("lobby-reopened-generate").await;
+    let l = ready_lobby(&app, &ann, &bob).await;
+    let (entered, held) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    *w.lobby_hold.lock().unwrap() = Some((entered, wait));
+    let first = {
+        let (app, l, ann) = (app.clone(), l.clone(), ann.clone());
+        tokio::spawn(async move { on(&app, &l, "POST", "/generate", As::Account(&ann), "").await })
+    };
+    held.await.unwrap();
+    edit_stored(&w, &l.key, |d| {
+        (d["state"], d["world"], d["started_at"]) = (json!("open"), Value::Null, Value::Null);
+    })
+    .await;
+    release.send(()).unwrap();
+    let (status, v) = first.await.unwrap();
+    assert_eq!(status, 409, "{v}");
+    assert!(says(&v, "changed while the multiworld was being prepared"), "{v}");
+    let view = read(&app, &l, &ann).await;
+    assert_eq!((view["state"].as_str(), &view["world"]), (Some("open"), &Value::Null));
+}
+
+/// The join routes are rate-limited per address like the other writes: a caller with no
+/// session gets 429 past the burst. Fails if the join routes lose the write limit.
+#[tokio::test]
+async fn join_route_writes_past_the_burst_get_429() {
+    let (_w, app, [ann, _, _]) = lobby_host("lobby-rate").await;
+    let l = made(&app, &ann, json!({"seats": [{}]})).await;
+    let mut first_429 = None;
+    for i in 0..400 {
+        let (status, _) = seat_as(&app, &l, 1, "claim", As::Guest(""), r#"{"name":"g"}"#).await;
+        assert!(matches!(status, 200 | 409 | 429), "{status}");
+        if status == 429 {
+            first_429 = Some(i);
+            break;
+        }
+    }
+    assert!(first_429.is_some(), "never limited");
+    // Reads are not writes.
+    assert_eq!(on(&app, &l, "GET", "", As::Guest(""), "").await.0, 200);
+}
+
+/// A lobby opened again after its generation failed still counts toward its host's cap of
+/// open lobbies: reopening is allowed (the players' seats are kept), and the host cannot make
+/// another until one is generated or expires.
+#[tokio::test]
+async fn a_reopened_lobby_counts_toward_the_hosts_cap() {
+    let (w, app, [ann, bob, _]) = lobby_host("lobby-reopen-cap").await;
+    let l = ready_lobby(&app, &ann, &bob).await;
+    let (status, v) = on(&app, &l, "POST", "/generate", As::Account(&ann), "").await;
+    assert_eq!(status, 200, "{v}");
+    let world = v["world"].as_str().unwrap().to_owned();
+    let max = Limits::DESIGN.lobby_open_per_account_max;
+    for _ in 0..max {
+        made(&app, &ann, json!({"seats": [{}]})).await;
+    }
+    let mut status = done(&w, &world).await;
+    (status["status"], status["error"]) = (json!("failed"), json!("boom"));
+    w.db().job_put(&world, log::JobState::Failed, &status.to_string()).await.unwrap();
+    assert_eq!(read(&app, &l, &ann).await["state"], "open", "reopened past the cap");
+    let one = json!({"seats": [{}]}).to_string();
+    let (status, v) = ask(&app, "POST", "/api/lobbies", &ann, &one).await;
+    assert_eq!(status, 409, "{v}");
+    assert!(says(&v, &format!("{max} open lobbies")), "{v}");
+}
+
+/// The sweep removes expired open lobbies and started ones past `lobby_started_keep_secs`,
+/// whoever hosts them, without waiting for that host's next create.
+#[tokio::test]
+async fn the_sweep_removes_expired_and_old_started_lobbies() {
+    let (w, app, [ann, bob, _]) = lobby_host("lobby-sweep").await;
+    let idle = made(&app, &ann, json!({"seats": [{}]})).await;
+    let fresh = made(&app, &ann, json!({"seats": [{}]})).await;
+    let started = ready_lobby(&app, &ann, &bob).await;
+    let (status, v) = on(&app, &started, "POST", "/generate", As::Account(&ann), "").await;
+    assert_eq!(status, 200, "{v}");
+    done(&w, v["world"].as_str().unwrap()).await;
+    let mem = mem_store(&w);
+    mem.age_lobby_for_tests(&idle.key, Duration::from_secs(Limits::DESIGN.lobby_idle_expiry_secs));
+    crate::lobbies::sweep(&w).await;
+    assert_eq!(w.db().lobby_get(&idle.key).await.unwrap(), None, "expired");
+    assert!(w.db().lobby_get(&fresh.key).await.unwrap().is_some());
+    assert!(w.db().lobby_get(&started.key).await.unwrap().is_some(), "kept for its players");
+    mem.age_lobby_for_tests(
+        &started.key,
+        Duration::from_secs(Limits::DESIGN.lobby_started_keep_secs),
+    );
+    crate::lobbies::sweep(&w).await;
+    assert_eq!(w.db().lobby_get(&started.key).await.unwrap(), None, "old started lobby");
+}

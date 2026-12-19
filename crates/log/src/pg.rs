@@ -2035,6 +2035,29 @@ impl crate::LobbyStore for PgLogStore {
         .await
     }
 
+    async fn lobby_sweep(
+        &self,
+        open_idle_max: core::time::Duration,
+        started_idle_max: core::time::Duration,
+    ) -> Result<u64, StoreError> {
+        let (open, started) = (secs(open_idle_max), secs(started_idle_max));
+        self.isolated(move |c| {
+            Box::pin(async move {
+                let done = sqlx::query(
+                    "DELETE FROM lobbies WHERE updated_at <= now() - make_interval(secs => \
+                     CASE WHEN open THEN $1 ELSE $2 END)",
+                )
+                .bind(open)
+                .bind(started)
+                .execute(&mut *c)
+                .await
+                .map_err(|e| db::<StoreError>(&e))?;
+                Ok(done.rows_affected())
+            })
+        })
+        .await
+    }
+
     async fn lobby_get(&self, key: &str) -> Result<Option<crate::StoredLobby>, StoreError> {
         let key = key.to_owned();
         let row: Option<(i64, String, i64)> = self
