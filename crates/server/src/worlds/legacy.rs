@@ -297,17 +297,19 @@ pub(super) async fn create_legacy_world(
     who: &Identity,
     slot: JobSlot,
 ) -> Reply {
-    let status = legacy_job(w, req, owner).await?;
+    let status = legacy_job(w, req, owner, None).await?;
     queue(w, status, slot).await
 }
 
-/// Queue a legacy world for `owner` (an account subject) from `req`, as `POST /api/worlds`
-/// does for one of its accounts: its world id. Too many queued is a 503.
+/// Queue a legacy world `id` (from [`Worlds::fresh_world_id`], so the caller can record it
+/// first) for `owner` (an account subject) from `req`, as `POST /api/worlds` does for one of
+/// its accounts. Too many queued is a 503.
 pub(crate) async fn start_legacy_world(
     w: &Arc<Worlds>,
     req: &Value,
     owner: &str,
-) -> Result<String, (StatusCode, String)> {
+    id: &str,
+) -> Result<(), (StatusCode, String)> {
     let busy = || {
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -315,17 +317,18 @@ pub(crate) async fn start_legacy_world(
         )
     };
     let slot = w.admit().ok_or_else(busy)?;
-    let status = legacy_job(w, req, Some(owner)).await?;
-    let id = status["id"].as_str().unwrap_or_default().to_owned();
+    let status = legacy_job(w, req, Some(owner), Some(id)).await?;
     queue(w, status, slot).await?;
-    Ok(id)
+    Ok(())
 }
 
-/// A legacy world's queued status, its job folder laid out with the chosen files.
+/// A legacy world's queued status, its job folder laid out with the chosen files; its id is
+/// `id` when given, else a new one.
 async fn legacy_job(
     w: &Arc<Worlds>,
     req: &Value,
     owner: Option<&str>,
+    id: Option<&str>,
 ) -> Result<Value, (StatusCode, String)> {
     let bad = |e: String| (StatusCode::BAD_REQUEST, e);
     let owner = Some(who.subject.as_str());
@@ -352,7 +355,7 @@ async fn legacy_job(
         return Err(bad("two apworlds have the same module name".to_owned()));
     }
     let (apworld_ids, yaml_ids) = (ids(&apworlds), ids(&yamls));
-    let id = new_world_id(w, &[&apworld_ids, &yaml_ids]);
+    let id = id.map_or_else(|| new_world_id(w, &[&apworld_ids, &yaml_ids]), str::to_owned);
     let world = w.dir.join("worlds").join(&id);
     if let Err(e) = prepare(w, &world, &apworlds, &yamls).await {
         drop(std::fs::remove_dir_all(&world));

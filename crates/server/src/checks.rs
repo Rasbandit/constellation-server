@@ -254,13 +254,13 @@ async fn checks(w: &Worlds, v: &GameVersion) -> Result<Outcome, StoreError> {
 }
 
 /// The scan's result when it could not run: one blocking flag that says why.
-pub(crate) fn unscanned(why: &str) -> Vec<Value> {
+fn unscanned(why: &str) -> Vec<Value> {
     let reason = format!("the scan could not run: {why}");
     vec![serde_json::json!({"file": "", "line": 0, "reason": reason, "blocks": true})]
 }
 
 /// How many flags block and the first few, as `file:line reason`; None when none does.
-pub(crate) fn blocked(flags: &[Value]) -> Option<String> {
+fn blocked(flags: &[Value]) -> Option<String> {
     const SHOWN: usize = 3;
     let serious: Vec<&Value> = flags.iter().filter(|f| f["blocks"] == true).collect();
     serious.first()?;

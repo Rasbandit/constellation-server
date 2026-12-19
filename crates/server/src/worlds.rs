@@ -279,16 +279,38 @@ impl core::fmt::Debug for Worlds {
 
 impl Worlds {
     /// A lobby's world for its players: where its generation is (`queued`, `running`, `done`,
-    /// `failed`), why it failed, and the room's key and address once it runs. Not the full
-    /// status, which stays its owner's (`GET /api/worlds/{id}`). None when it is not stored.
-    pub(crate) async fn lobby_world(&self, id: &str) -> Option<Value> {
-        let status = view::read_status(self, id).await.ok()?;
+    /// `failed`, `stalled`), why it failed, and the room's key and address once it runs. Not
+    /// the full status, which stays its owner's (`GET /api/worlds/{id}`). None when no such
+    /// world is stored.
+    ///
+    /// # Errors
+    /// The store failing, so a caller never takes a store outage for a missing world.
+    pub(crate) async fn lobby_world(
+        &self,
+        id: &str,
+    ) -> Result<Option<Value>, (StatusCode, String)> {
+        let status = match view::read_status(self, id).await {
+            Ok(status) => status,
+            Err((StatusCode::NOT_FOUND, _)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
         let mut out = json!({"status": status["status"], "error": status.get("error")});
         if let Some((_, key, address)) = publish::hosted(self, &status) {
             out["room_key"] = json!(key.as_str());
             out["address"] = json!(address);
         }
-        Some(out)
+        Ok(Some(out))
+    }
+
+    /// The account a request's session belongs to, for routes outside the gate (a lobby's
+    /// join routes, where a guest needs none).
+    pub(crate) async fn signed_in(&self, headers: &HeaderMap) -> Option<Identity> {
+        self.accounts.as_ref()?.identify(headers).await
+    }
+
+    /// A new world id, as `POST /api/worlds` draws one.
+    pub(crate) fn fresh_world_id(&self) -> String {
+        new_world_id(self, &[])
     }
 
     /// Whether the Archipelago generation paths are set (a sandbox runs `.apworld` code).
@@ -433,7 +455,7 @@ fn routes(state: Arc<Worlds>) -> Router {
         .merge(crate::room_admins::routes())
         .merge(crate::catalogue::routes())
         .merge(crate::site_admins::routes())
-        .merge(crate::lobbies::routes(&l))
+        .merge(crate::lobbies::routes())
         .route("/api/worlds", post(create_world))
         .route("/api/worlds/{id}", get(world_status))
         .route("/api/worlds/{id}/room", get(room_summary))
@@ -447,6 +469,12 @@ fn routes(state: Arc<Worlds>) -> Router {
         .route_layer(axum::middleware::from_fn_with_state(Arc::clone(&state), auth))
         // After the gate, so it is open: the web UI asks whether to offer sign-up.
         .route("/api/auth", get(auth_mode))
+        // A lobby's join routes: open, since a guest joins without an account (D-63); the
+        // invite secret admits a caller, and writes are still rate-limited by address.
+        .merge(
+            crate::lobbies::join_routes(&l)
+                .route_layer(axum::middleware::from_fn_with_state(Arc::clone(&state), limit_writes)),
+        )
         // The world requests are small JSON.
         .layer(capped(l.yaml_max_bytes))
         .with_state(state)

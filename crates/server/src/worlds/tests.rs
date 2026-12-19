@@ -1181,15 +1181,31 @@ fn room(n: u8) -> log::OwnedRoom {
 }
 
 async fn call(app: &Router, method: &str, path: &str, cookie: &str, body: &str) -> Response {
+    call_with(app, method, path, cookie, &[], body).await
+}
+
+/// The header a lobby's join routes take the invite secret in.
+const INVITE: &str = "x-invite-secret";
+
+/// [`call`] with more headers.
+async fn call_with(
+    app: &Router,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Response {
     use tower::ServiceExt;
-    let req = axum::http::Request::builder()
+    let mut req = axum::http::Request::builder()
         .method(method)
         .uri(path)
         .header(header::COOKIE, cookie)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(axum::body::Body::from(body.to_owned()))
-        .unwrap();
-    app.clone().oneshot(req).await.unwrap()
+        .header(header::CONTENT_TYPE, "application/json");
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    app.clone().oneshot(req.body(axum::body::Body::from(body.to_owned())).unwrap()).await.unwrap()
 }
 
 /// Accounts ann, bob and cy on a router, with ann's room 1 and bob's room 2, and room 3
@@ -1332,8 +1348,9 @@ enum Class {
     Catalogue,
     /// The server's admins only (#270): 403 for anyone else.
     Admin,
-    /// Lobbies: every account with the link reads one and claims a free seat; only a seat's
-    /// holder (or the host, to free it) changes a seat, and only the host generates.
+    /// Lobbies: making one is an account's own. Its join routes need no session (a guest
+    /// joins without an account, D-63) but answer 404 without the invite secret; with it, only
+    /// a seat's holder (or the host) changes a seat, and only the host locks or generates.
     Lobby,
 }
 
@@ -1366,15 +1383,17 @@ const ROUTES: &[(&str, &[&str], Class)] = &[
     ("/api/games/{game}/versions/{version}/approve", &["POST"], Class::Catalogue),
     ("/api/admins", &["GET"], Class::Admin),
     ("/api/admins/{name}", &["PUT", "DELETE"], Class::Admin),
-    ("/api/lobbies", &["POST"], Class::Lobby),
-    ("/api/lobbies/{id}", &["GET"], Class::Lobby),
-    ("/api/lobbies/{id}/seats/{n}/claim", &["POST"], Class::Lobby),
-    ("/api/lobbies/{id}/seats/{n}/leave", &["POST"], Class::Lobby),
-    ("/api/lobbies/{id}/seats/{n}/game", &["PUT"], Class::Lobby),
-    ("/api/lobbies/{id}/seats/{n}/options", &["GET", "PUT"], Class::Lobby),
-    ("/api/lobbies/{id}/seats/{n}/ready", &["POST"], Class::Lobby),
-    ("/api/lobbies/{id}/seats/{n}/unready", &["POST"], Class::Lobby),
-    ("/api/lobbies/{id}/generate", &["POST"], Class::Lobby),
+    ("/api/lobbies", &["POST"], Class::Own),
+    ("/api/lobbies/{key}", &["GET"], Class::Lobby),
+    ("/api/lobbies/{key}/seats/{n}/claim", &["POST"], Class::Lobby),
+    ("/api/lobbies/{key}/seats/{n}/leave", &["POST"], Class::Lobby),
+    ("/api/lobbies/{key}/seats/{n}/game", &["PUT"], Class::Lobby),
+    ("/api/lobbies/{key}/seats/{n}/options", &["GET", "PUT"], Class::Lobby),
+    ("/api/lobbies/{key}/seats/{n}/ready", &["POST"], Class::Lobby),
+    ("/api/lobbies/{key}/seats/{n}/unready", &["POST"], Class::Lobby),
+    ("/api/lobbies/{key}/lock", &["POST"], Class::Lobby),
+    ("/api/lobbies/{key}/unlock", &["POST"], Class::Lobby),
+    ("/api/lobbies/{key}/generate", &["POST"], Class::Lobby),
     ("/api", &["ANY"], Class::CatchAll),
     ("/api/", &["ANY"], Class::CatchAll),
     ("/api/{*rest}", &["ANY"], Class::CatchAll),
@@ -1538,21 +1557,29 @@ async fn another_account_walking_every_route_never_reaches_the_first_ones_data()
     let a_admins = admins_of(&app, &key, &ann).await;
     let a_world = json_of_call(&app, &format!("/api/worlds/{id}"), &ann).await;
     let a_game = ann_game(&w, &app, &ann).await;
-    // Ann's lobby of one seat, which she holds.
+    // Ann's lobby of one seat, which she holds. Bob has its key but not its invite secret.
     let r = call(&app, "POST", "/api/lobbies", &ann, r#"{"seats":[{}]}"#).await;
     assert_eq!(r.status(), StatusCode::CREATED);
-    let lobby = json_of(r).await["id"].as_str().unwrap().to_owned();
-    let r = call(&app, "POST", &format!("/api/lobbies/{lobby}/seats/1/claim"), &ann, "").await;
+    let made = json_of(r).await;
+    let lobby = made["key"].as_str().unwrap().to_owned();
+    let secret = made["invite_secret"].as_str().unwrap().to_owned();
+    let ann_reads = || {
+        let (app, ann, path, secret) =
+            (app.clone(), ann.clone(), format!("/api/lobbies/{lobby}"), secret.clone());
+        async move { json_of(call_with(&app, "GET", &path, &ann, &[(INVITE, &secret)], "").await).await }
+    };
+    let claim = format!("/api/lobbies/{lobby}/seats/1/claim");
+    let r = call_with(&app, "POST", &claim, &ann, &[(INVITE, &secret)], "").await;
     assert_eq!(r.status(), StatusCode::OK);
-    let a_lobby = json_of_call(&app, &format!("/api/lobbies/{lobby}"), &ann).await;
+    let a_lobby = ann_reads().await;
     for (template, methods, class) in ROUTES.iter().filter(|r| r.2 != Class::Public) {
         // `{name}` is the owner, and B himself (B tries to make himself an admin).
         for name in ["ann", "bob"] {
-            let target = if *class == Class::Lobby { &lobby } else { &id };
+            let target = if *class == Class::Lobby { &lobby } else { &key };
             let path = template
-                .replace("{id}", target)
+                .replace("{id}", &id)
                 .replace("{n}", "1")
-                .replace("{key}", &key)
+                .replace("{key}", target)
                 .replace("{name}", name)
                 .replace("{game}", "annsgame")
                 .replace("{version}", "1");
@@ -1574,11 +1601,12 @@ async fn another_account_walking_every_route_never_reaches_the_first_ones_data()
                     // Uploads are global until #127. Open routes are skipped above (B's
                     // own logout would end B's session).
                     // B reads ann's game, and changes nothing of it.
-                    Class::Catalogue | Class::Lobby if method != "GET" => {
+                    Class::Catalogue if method != "GET" => {
                         assert!(!status.is_success(), "{what}");
                     }
                     Class::Admin => assert_eq!(status, StatusCode::FORBIDDEN, "{what}"),
-                    Class::Lobby => {}
+                    // Without the invite secret a lobby is not there.
+                    Class::Lobby => assert_eq!(status, StatusCode::NOT_FOUND, "{what}"),
                     Class::Catalogue | Class::Global | Class::Public => {}
                 }
                 assert!(!body.contains("pw:ann"), "A's account id leaked: {what}");
@@ -1592,7 +1620,7 @@ async fn another_account_walking_every_route_never_reaches_the_first_ones_data()
     assert_eq!(admins_of(&app, &key, &ann).await, a_admins);
     assert_eq!(json_of_call(&app, &format!("/api/worlds/{id}"), &ann).await, a_world);
     assert_eq!(json_of_call(&app, "/api/games/annsgame", &ann).await, a_game);
-    assert_eq!(json_of_call(&app, &format!("/api/lobbies/{lobby}"), &ann).await, a_lobby);
+    assert_eq!(ann_reads().await, a_lobby);
 }
 
 /// A router whose catalogue checks run `fake` in place of the sandbox, with generator

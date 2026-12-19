@@ -1,68 +1,158 @@
-//! Lobbies (#262): a room before it is generated. Its host makes it with a number of seats,
-//! each open or fixed to a catalogue game, and rules for the open ones (which catalogue games,
-//! whether a player may upload an `.apworld`). Any signed-in account with its link reads it and
-//! claims a free seat; the seat's holder picks its game, sets its connection name and options
-//! and says it is ready; the host generates the room once every seat is ready.
+//! Lobbies (#262, design D-166): a room before it is generated. Its host, a signed-in account,
+//! makes it with a number of seats, each fixed to a catalogue game or a player's-choice seat,
+//! whose player picks a catalogue game (any, or one from the host's list). Anyone with its join
+//! link (`/j/{key}#{invite_secret}`, the key a room key's shape, the secret in the fragment)
+//! reads it and claims a free seat, signed in or as a guest (D-63: joining never needs an
+//! account). The seat's holder picks its game when the seat is player's-choice, sets its
+//! connection name and options and says it is ready; the host may edit a held seat's options
+//! and lock everyone else's, and generates the multiworld once every seat is ready.
+//!
+//! Who a caller is ([`Caller`]): the account of the session when there is one, else the guest
+//! whose key (`X-Guest-Key`, issued by the first claim) it sends. A seat's holder and the host
+//! are both recorded by that stable id (an account subject, or `guest:` and the hash of the
+//! guest key), never by a display name. The invite secret (`X-Invite-Secret`) admits a caller
+//! to every route but the host's create; without it a lobby is a 404.
 //!
 //! A lobby is one document in the store ([`log::LobbyStore`]), written whole over the revision
 //! it was read at: a change that lost to another reads the lobby again and is tried again, up
-//! to `lobby_write_tries` times. Work that waits (the store's catalogue, the sandbox) runs
-//! before a change, and the change checks again what it relied on.
+//! to `lobby_write_tries` times. Every answer carries that revision (`rev`), so a client drops
+//! an answer older than the one it shows. Work that waits (the store's catalogue, the sandbox)
+//! runs before a change, and the change checks again what it relied on. One account hosts at
+//! most `lobby_open_per_account_max` open lobbies; an open lobby unchanged for
+//! `lobby_idle_expiry_secs` is gone.
 //!
-//! A seat's game is a catalogue game pinned to its newest live version when picked, or an
-//! uploaded `.apworld` (code scan first, as for a catalogue version). Either way its option
-//! declarations are read in the sandbox (`ap_gen.py options`) and kept in memory by world file
-//! and generator version ([`Declared`]); option values are checked against them here.
+//! A seat's game is a catalogue game pinned to its newest live version when picked (uploading
+//! a world file in a lobby is deferred, D-166). Its option declarations are read in the
+//! sandbox (`ap_gen.py options`) and kept in memory by world file and generator version
+//! ([`Declared`]); option values are checked against them here.
 //!
-//! Generating writes one JSON player file per seat (JSON is YAML), stores each as
-//! `PUT /api/yamls` does, and queues the world as `POST /api/worlds` does, owned by the host.
+//! Generating records the world id it is about to queue with the lobby first, then writes one
+//! JSON player file per seat (JSON is YAML), stores each as `PUT /api/yamls` does, and queues
+//! the world under that id as `POST /api/worlds` does, owned by the host. A queue that fails
+//! opens the lobby again; when that write is lost too, or the process stops in between, a
+//! reader that finds no such world after `lobby_start_grace_secs` opens it again, as it does
+//! for a world whose generation failed, so the host can generate again.
 
 use crate::accounts::Identity;
 use crate::checks::Step;
+use crate::rooms::RoomKey;
 use crate::sandbox::Failure;
 use crate::worlds::{Worlds, json_reply};
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::StatusCode;
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post, put};
-use log::{GameVersion, StoreError};
+use log::{GameVersion, LobbyMade, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 type Fail = (StatusCode, String);
 type Reply = Result<Response, Fail>;
 
-pub(crate) fn routes(l: &config::Limits) -> Router<Arc<Worlds>> {
+/// The header carrying the invite secret, from the join link's fragment.
+const INVITE_HEADER: &str = "x-invite-secret";
+/// The header carrying a guest's key.
+const GUEST_HEADER: &str = "x-guest-key";
+/// The prefix of a guest's id.
+const GUEST: &str = "guest:";
+
+/// Making a lobby: an account's, so behind the session gate.
+pub(crate) fn routes() -> Router<Arc<Worlds>> {
+    Router::new().route("/api/lobbies", post(create))
+}
+
+/// A lobby's join routes: outside the session gate, each admitted by the invite secret.
+pub(crate) fn join_routes(l: &config::Limits) -> Router<Arc<Worlds>> {
     let cap = DefaultBodyLimit::max(l.lobby_options_max_bytes);
     Router::new()
-        .route("/api/lobbies", post(create))
-        .route("/api/lobbies/{id}", get(read))
-        .route("/api/lobbies/{id}/seats/{n}/claim", post(claim))
-        .route("/api/lobbies/{id}/seats/{n}/leave", post(leave))
-        .route("/api/lobbies/{id}/seats/{n}/game", put(pick_game))
+        .route("/api/lobbies/{key}", get(read))
+        .route("/api/lobbies/{key}/seats/{n}/claim", post(claim))
+        .route("/api/lobbies/{key}/seats/{n}/leave", post(leave))
+        .route("/api/lobbies/{key}/seats/{n}/game", put(pick_game))
         .route(
-            "/api/lobbies/{id}/seats/{n}/options",
+            "/api/lobbies/{key}/seats/{n}/options",
             get(read_options).merge(put(set_options).layer(cap)),
         )
-        .route("/api/lobbies/{id}/seats/{n}/ready", post(ready))
-        .route("/api/lobbies/{id}/seats/{n}/unready", post(unready))
-        .route("/api/lobbies/{id}/generate", post(generate))
+        .route("/api/lobbies/{key}/seats/{n}/ready", post(ready))
+        .route("/api/lobbies/{key}/seats/{n}/unready", post(unready))
+        .route("/api/lobbies/{key}/lock", post(lock))
+        .route("/api/lobbies/{key}/unlock", post(unlock))
+        .route("/api/lobbies/{key}/generate", post(generate))
+}
+
+/// Who calls a join route: the session's account, else a guest by its key, else nobody yet.
+#[derive(Debug, Clone)]
+pub(crate) enum Caller {
+    Account(Identity),
+    Guest { id: String },
+    Anonymous,
+}
+
+impl Caller {
+    /// The stable id seats and hosts are recorded by; None for an anonymous caller.
+    fn id(&self) -> Option<&str> {
+        match self {
+            Self::Account(who) => Some(&who.subject),
+            Self::Guest { id } => Some(id),
+            Self::Anonymous => None,
+        }
+    }
+}
+
+impl FromRequestParts<Arc<Worlds>> for Caller {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, w: &Arc<Worlds>) -> Result<Self, StatusCode> {
+        if let Some(who) = w.signed_in(&parts.headers).await {
+            return Ok(Self::Account(who));
+        }
+        let key = parts.headers.get(GUEST_HEADER).and_then(|v| v.to_str().ok());
+        Ok(key.and_then(guest_id).map_or(Self::Anonymous, |id| Self::Guest { id }))
+    }
+}
+
+/// A guest key: 256 random bits as 64 lowercase hex digits.
+fn valid_guest_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The id of the guest holding `key`: the key's hash, so the store never holds a usable key.
+fn guest_id(key: &str) -> Option<String> {
+    valid_guest_key(key).then(|| format!("{GUEST}{}", crate::hex(&Sha256::digest(key))))
+}
+
+/// `n` random bytes as lowercase hex.
+fn random_hex<const N: usize>() -> Result<String, Fail> {
+    let mut b = [0_u8; N];
+    getrandom::fill(&mut b).map_err(|e| internal(format!("no random source: {e}")))?;
+    Ok(crate::hex(&b))
 }
 
 /// A lobby as stored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Lobby {
-    /// The host's account name.
+    /// The host's account name, for display.
     host: String,
     /// The host's account subject: the world's owner. Never shown.
-    host_subject: String,
+    host_id: String,
+    /// The join link's secret: 128 random bits as 32 lowercase hex digits. Shown to the host.
+    invite_secret: String,
     state: LobbyState,
-    /// The world job's id, once generated.
+    /// The id of the world generating queued (or is queueing), once started.
     world: Option<String>,
+    /// When generating started, in seconds since the Unix epoch.
+    started_at: Option<u64>,
+    /// Why the last generate did not make a world, until the next one.
+    error: Option<String>,
+    /// Whether the host locked options: holders cannot change games or options, or unready.
+    options_locked: bool,
     rules: Rules,
     seats: Vec<Seat>,
 }
@@ -74,44 +164,40 @@ enum LobbyState {
     Started,
 }
 
-/// What an open seat may pick.
+/// What a player's-choice seat may pick.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Rules {
     /// The catalogue games allowed, by name; None: any with a live version.
     games: Option<Vec<String>>,
-    /// Whether a player may upload an `.apworld`.
-    uploads: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Seat {
-    /// The catalogue game the host fixed it to.
+    /// The catalogue game the host fixed it to; None: a player's-choice seat.
     fixed: Option<String>,
-    /// The holder's account name.
-    player: Option<String>,
+    holder: Option<Holder>,
     game: Option<SeatGame>,
     /// The game's name as the world registers it.
     game_name: Option<String>,
-    /// The connection (slot) name.
+    /// The connection name.
     name: String,
     options: Map<String, Value>,
     ready: bool,
 }
 
+/// Who holds a seat: a stable id (account subject or guest id; never shown) and a name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-enum SeatGame {
-    Catalogue { catalogue: String, version: String, apworld: String },
-    Upload { upload: String, file: String },
+struct Holder {
+    id: String,
+    name: String,
 }
 
-impl SeatGame {
-    /// The `.apworld` upload it is.
-    fn apworld(&self) -> &str {
-        match self {
-            Self::Catalogue { apworld, .. } | Self::Upload { upload: apworld, .. } => apworld,
-        }
-    }
+/// A catalogue game pinned to a version, and that version's world file (an upload id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SeatGame {
+    catalogue: String,
+    version: String,
+    apworld: String,
 }
 
 fn store_failed(e: &StoreError) -> Fail {
@@ -148,44 +234,103 @@ fn not_holder() -> Fail {
     forbidden("only the seat's holder may do that")
 }
 
-/// A new lobby id: 128 random bits as 32 lowercase hex digits.
-fn new_id() -> Result<String, Fail> {
-    let mut b = [0_u8; 16];
-    getrandom::fill(&mut b).map_err(|e| internal(format!("no random source: {e}")))?;
-    Ok(crate::hex(&b))
+fn not_host() -> Fail {
+    forbidden("only the host may do that")
 }
 
-fn valid_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+fn locked() -> Fail {
+    conflict("the host locked options")
 }
 
-/// Lobby `id` and the revision it was read at, or 404.
-async fn load(w: &Worlds, id: &str) -> Result<(u64, Lobby), Fail> {
-    if !valid_id(id) {
+/// Seconds since the Unix epoch.
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Lobby `key` and the revision it was read at, or 404 (also once an open lobby expired).
+async fn load(w: &Worlds, key: &str) -> Result<(u64, Lobby), Fail> {
+    if RoomKey::parse(key).map(|k| k.as_str() == key) != Ok(true) {
         return Err(no_lobby());
     }
-    let stored = w.db().lobby_get(id).await.map_err(|e| store_failed(&e))?.ok_or_else(no_lobby)?;
-    let lobby =
-        serde_json::from_str(&stored.doc).map_err(|e| internal(format!("lobby {id}: {e}")))?;
+    let stored = w.db().lobby_get(key).await.map_err(|e| store_failed(&e))?.ok_or_else(no_lobby)?;
+    let lobby: Lobby =
+        serde_json::from_str(&stored.doc).map_err(|e| internal(format!("lobby {key}: {e}")))?;
+    if lobby.state == LobbyState::Open && stored.idle_secs >= w.limits().lobby_idle_expiry_secs {
+        return Err(no_lobby());
+    }
     Ok((stored.rev, lobby))
 }
 
-/// Apply `f` to lobby `id` and write it over the revision it was read at; when another change
-/// landed in between, read it again and apply `f` again. The lobby as written.
+/// Whether `headers` carry `l`'s invite secret. Compared as hashes, so the time taken says
+/// nothing about how much of it matched.
+fn invited(l: &Lobby, headers: &HeaderMap) -> bool {
+    let given = headers.get(INVITE_HEADER).map_or(&[][..], |v| v.as_bytes());
+    Sha256::digest(given) == Sha256::digest(l.invite_secret.as_bytes())
+}
+
+/// [`load`] for a caller holding the invite secret; the same 404 for one who does not.
+async fn admitted(w: &Worlds, key: &str, headers: &HeaderMap) -> Result<(u64, Lobby), Fail> {
+    let (rev, lobby) = load(w, key).await?;
+    if invited(&lobby, headers) { Ok((rev, lobby)) } else { Err(no_lobby()) }
+}
+
+/// Apply `f` to lobby `key` and write it over the revision it was read at; when another change
+/// landed in between, read it again and apply `f` again. The lobby as written, and its
+/// revision.
 async fn change(
     w: &Worlds,
-    id: &str,
+    key: &str,
     mut f: impl FnMut(&mut Lobby) -> Result<(), Fail>,
-) -> Result<Lobby, Fail> {
+) -> Result<(u64, Lobby), Fail> {
     for _ in 0..w.limits().lobby_write_tries {
-        let (rev, mut lobby) = load(w, id).await?;
+        let (rev, mut lobby) = load(w, key).await?;
         f(&mut lobby)?;
         let doc = serde_json::to_string(&lobby).map_err(internal)?;
-        if w.db().lobby_put(id, rev, &doc).await.map_err(|e| store_failed(&e))? {
-            return Ok(lobby);
+        let open = lobby.state == LobbyState::Open;
+        if w.db().lobby_put(key, rev, &doc, open).await.map_err(|e| store_failed(&e))? {
+            return Ok((rev.saturating_add(1), lobby));
         }
     }
     Err(conflict("the lobby kept changing meanwhile; try again"))
+}
+
+/// The started lobby `l` with its world, or opened again when that world failed, or was not
+/// queued within `lobby_start_grace_secs` (a generate that stopped in between): then the host
+/// can generate again. Any other lobby as it is.
+async fn settled(w: &Worlds, key: &str, rev: u64, l: Lobby) -> Result<(u64, Lobby), Fail> {
+    let (LobbyState::Started, Some(world)) = (l.state, l.world.clone()) else {
+        return Ok((rev, l));
+    };
+    let why = match w.lobby_world(&world).await? {
+        Some(status) if status["status"] == "failed" => {
+            let error = status["error"].as_str().unwrap_or("the generation failed");
+            format!("generating failed: {error}")
+        }
+        Some(_) => return Ok((rev, l)),
+        None => {
+            let since = now_secs().saturating_sub(l.started_at.unwrap_or(0));
+            if since < w.limits().lobby_start_grace_secs {
+                return Ok((rev, l));
+            }
+            "the multiworld was never queued; generate again".to_owned()
+        }
+    };
+    tracing::warn!(lobby = key, world, why, "lobby opened again");
+    change(w, key, |l| {
+        reopen(l, &world, &why);
+        Ok(())
+    })
+    .await
+}
+
+/// Open `l` again for another generate, when it is still started with `world`.
+fn reopen(l: &mut Lobby, world: &str, why: &str) {
+    if l.state == LobbyState::Started && l.world.as_deref() == Some(world) {
+        l.state = LobbyState::Open;
+        l.world = None;
+        l.started_at = None;
+        l.error = Some(why.to_owned());
+    }
 }
 
 /// The seat numbered `n` (from 1), or 404.
@@ -207,18 +352,29 @@ fn open(l: &Lobby) -> Result<(), Fail> {
     if l.state == LobbyState::Open { Ok(()) } else { Err(started()) }
 }
 
-/// The seat `n`, open and held by `who`.
-fn held_by<'a>(l: &'a mut Lobby, n: usize, who: &Identity) -> Result<&'a mut Seat, Fail> {
+/// Whether `caller` is `l`'s host.
+fn is_host(l: &Lobby, caller: &Caller) -> bool {
+    caller.id() == Some(l.host_id.as_str())
+}
+
+/// Whether `caller` holds seat `s`.
+fn holds(s: &Seat, caller: &Caller) -> bool {
+    s.holder.as_ref().is_some_and(|h| caller.id() == Some(h.id.as_str()))
+}
+
+/// The seat `n`, open and held by `caller`.
+fn held_by<'a>(l: &'a mut Lobby, n: usize, caller: &Caller) -> Result<&'a mut Seat, Fail> {
     open(l)?;
     let s = seat_mut(l, n)?;
-    if s.player.as_deref() != Some(who.name.as_str()) {
+    if !holds(s, caller) {
         return Err(not_holder());
     }
     Ok(s)
 }
 
-/// What every lobby route answers.
-fn view(id: &str, l: &Lobby, who: &Identity) -> Value {
+/// What every lobby route answers: the lobby at revision `rev` as `caller` sees it. Only the
+/// host gets the invite secret.
+fn view(key: &str, rev: u64, l: &Lobby, caller: &Caller) -> Value {
     let seats: Vec<Value> = l
         .seats
         .iter()
@@ -227,8 +383,8 @@ fn view(id: &str, l: &Lobby, who: &Identity) -> Value {
             json!({
                 "n": i + 1,
                 "fixed": s.fixed,
-                "player": s.player,
-                "you": s.player.as_deref() == Some(who.name.as_str()),
+                "player": s.holder.as_ref().map(|h| &h.name),
+                "you": holds(s, caller),
                 "game": s.game,
                 "game_name": s.game_name,
                 "name": s.name,
@@ -237,19 +393,27 @@ fn view(id: &str, l: &Lobby, who: &Identity) -> Value {
             })
         })
         .collect();
-    json!({
-        "id": id,
+    let host = is_host(l, caller);
+    let mut out = json!({
+        "key": key,
+        "rev": rev,
         "host": l.host,
-        "you_host": l.host_subject == who.subject,
+        "you_host": host,
         "state": l.state,
         "world": l.world,
+        "error": l.error,
+        "options_locked": l.options_locked,
         "rules": l.rules,
         "seats": seats,
-    })
+    });
+    if host {
+        out["invite_secret"] = json!(l.invite_secret);
+    }
+    out
 }
 
-fn answer(id: &str, l: &Lobby, who: &Identity) -> Reply {
-    Ok(json_reply(StatusCode::OK, &view(id, l, who)))
+fn answer(key: &str, (rev, l): &(u64, Lobby), caller: &Caller) -> Reply {
+    Ok(json_reply(StatusCode::OK, &view(key, *rev, l, caller)))
 }
 
 /// Catalogue game `name`'s name as stored and its newest live version for the server's
@@ -270,11 +434,8 @@ async fn pinned(w: &Worlds, name: &str) -> Result<(String, SeatGame), Fail> {
     let (name, v) = newest_live(w, name)
         .await?
         .ok_or_else(|| bad(format!("{name:?} is no catalogue game with a live version")))?;
-    let game = SeatGame::Catalogue {
-        catalogue: name.clone(),
-        version: v.version,
-        apworld: crate::hex(&v.apworld),
-    };
+    let game =
+        SeatGame { catalogue: name.clone(), version: v.version, apworld: crate::hex(&v.apworld) };
     Ok((name, game))
 }
 
@@ -352,7 +513,7 @@ async fn declarations(w: &Worlds, apworld: &str) -> Result<Arc<Value>, Fail> {
 
 /// The name `game`'s world registers, from its option declarations.
 async fn game_name_of(w: &Worlds, game: &SeatGame) -> Result<String, Fail> {
-    let found = declarations(w, game.apworld()).await?;
+    let found = declarations(w, &game.apworld).await?;
     Ok(found["game"].as_str().unwrap_or_default().to_owned())
 }
 
@@ -370,37 +531,38 @@ fn connection_name(raw: &str, max: usize) -> Result<String, Fail> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NewSeat {
     #[serde(default)]
     fixed: Option<String>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NewRules {
     #[serde(default)]
     games: Option<Vec<String>>,
-    #[serde(default)]
-    uploads: bool,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NewLobby {
     seats: Vec<NewSeat>,
     #[serde(default)]
     rules: Option<NewRules>,
 }
 
-/// `POST /api/lobbies`: the caller makes a lobby and is its host (201, the view).
+/// `POST /api/lobbies`: the caller makes a lobby and is its host (201, the view with the
+/// invite secret). Past `lobby_open_per_account_max` open lobbies, 409.
 async fn create(State(w): State<Arc<Worlds>>, who: Identity, body: Bytes) -> Reply {
     let new: NewLobby = serde_json::from_slice(&body).map_err(|_| {
-        bad("expected {\"seats\": [{\"fixed\": null or a game}], \"rules\": {\"games\": null or [games], \"uploads\": bool}}")
+        bad("expected {\"seats\": [{\"fixed\": null or a game}], \"rules\": {\"games\": null or [games]}}")
     })?;
     let max = w.limits().lobby_seats_max;
     if new.seats.is_empty() || new.seats.len() > max {
         return Err(bad(format!("a lobby has 1 to {max} seats")));
     }
-    let rules = new.rules.unwrap_or(NewRules { games: None, uploads: false });
-    let games = match rules.games {
+    let games = match new.rules.and_then(|r| r.games) {
         None => None,
         Some(names) => {
             let mut listed: Vec<String> = Vec::with_capacity(names.len());
@@ -437,79 +599,148 @@ async fn create(State(w): State<Arc<Worlds>>, who: Identity, body: Bytes) -> Rep
         .collect();
     let lobby = Lobby {
         host: who.name.clone(),
-        host_subject: who.subject.clone(),
+        host_id: who.subject.clone(),
+        invite_secret: random_hex::<16>()?,
         state: LobbyState::Open,
         world: None,
-        rules: Rules { games, uploads: rules.uploads },
+        started_at: None,
+        error: None,
+        options_locked: false,
+        rules: Rules { games },
         seats,
     };
     let doc = serde_json::to_string(&lobby).map_err(internal)?;
-    // 128 random bits do not collide; a second draw covers a broken random source.
-    for _ in 0..2 {
-        let id = new_id()?;
-        if w.db().lobby_create(&id, &doc).await.map_err(|e| store_failed(&e))? {
-            tracing::info!(lobby = id, host = who.name, seats = lobby.seats.len(), "lobby made");
-            return Ok(json_reply(StatusCode::CREATED, &view(&id, &lobby, &who)));
+    let l = w.limits();
+    let (open_max, idle_max) =
+        (l.lobby_open_per_account_max, Duration::from_secs(l.lobby_idle_expiry_secs));
+    let caller = Caller::Account(who.clone());
+    // 50 random bits rarely collide; a few more draws cover the rest.
+    for _ in 0..4 {
+        let key = RoomKey::random().map_err(internal)?;
+        let key = key.as_str();
+        match w.db().lobby_create(key, &who.subject, &doc, open_max, idle_max).await {
+            Ok(LobbyMade::Made) => {
+                tracing::info!(
+                    lobby = key,
+                    host = who.name,
+                    seats = lobby.seats.len(),
+                    "lobby made"
+                );
+                return Ok(json_reply(StatusCode::CREATED, &view(key, 0, &lobby, &caller)));
+            }
+            Ok(LobbyMade::Taken) => {}
+            Ok(LobbyMade::Full) => {
+                return Err(conflict(format!(
+                    "you already host {open_max} open lobbies; generate or leave one first"
+                )));
+            }
+            Err(e) => return Err(store_failed(&e)),
         }
     }
-    Err(internal("two lobby ids drawn were both taken"))
+    Err(internal("four lobby keys drawn were all taken"))
 }
 
-/// `GET /api/lobbies/{id}`: the view, for any account.
-async fn read(State(w): State<Arc<Worlds>>, who: Identity, Path(id): Path<String>) -> Reply {
-    let (_, lobby) = load(&w, &id).await?;
-    let mut out = view(&id, &lobby, &who);
-    // Every player needs the room's address, not only the host who owns the world.
+/// `GET /api/lobbies/{key}`: the view, and the world's room once it runs. The room's address
+/// is no secret (a room key is a public address); the invite secret is what admits a caller.
+async fn read(
+    State(w): State<Arc<Worlds>>,
+    caller: Caller,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Reply {
+    let (rev, lobby) = admitted(&w, &key, &headers).await?;
+    let (rev, lobby) = settled(&w, &key, rev, lobby).await?;
+    let mut out = view(&key, rev, &lobby, &caller);
     if let Some(world) = &lobby.world {
-        out["room"] = w.lobby_world(world).await.unwrap_or(Value::Null);
+        out["room"] = w.lobby_world(world).await?.unwrap_or(Value::Null);
     }
     Ok(json_reply(StatusCode::OK, &out))
 }
 
-/// `POST /api/lobbies/{id}/seats/{n}/claim`: the caller takes a free seat; its connection
-/// name starts as the caller's account name.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Claim {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// `POST /api/lobbies/{key}/seats/{n}/claim` with `{"name": ...}`: the caller takes a free
+/// seat, one a caller, under that connection name (an account's name when it leaves it out; a
+/// guest must give one). A caller with no account and no guest key is a new guest: the answer
+/// carries its `guest_key`, which it sends as `X-Guest-Key` from then on.
 async fn claim(
     State(w): State<Arc<Worlds>>,
-    who: Identity,
-    Path((id, n)): Path<(String, usize)>,
+    caller: Caller,
+    headers: HeaderMap,
+    Path((key, n)): Path<(String, usize)>,
+    body: Bytes,
 ) -> Reply {
+    admitted(&w, &key, &headers).await?;
+    let asked: Claim = if body.is_empty() {
+        Claim::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|_| bad("expected {\"name\": text}"))?
+    };
     let max = w.limits().lobby_name_max_chars;
-    let lobby = change(&w, &id, |l| {
+    let name = match (&caller, asked.name) {
+        (_, Some(name)) => connection_name(&name, max)?,
+        (Caller::Account(who), None) => who.name.chars().take(max).collect(),
+        _ => return Err(bad("a guest gives a name: {\"name\": text}")),
+    };
+    let (caller, guest_key) = match caller {
+        Caller::Anonymous => {
+            let new_key = random_hex::<32>()?;
+            let id = guest_id(&new_key).ok_or_else(|| internal("a drawn guest key is invalid"))?;
+            (Caller::Guest { id }, Some(new_key))
+        }
+        known => (known, None),
+    };
+    let id = caller.id().unwrap_or_default().to_owned();
+    let display = match &caller {
+        Caller::Account(who) => who.name.clone(),
+        _ => name.clone(),
+    };
+    let lobby = change(&w, &key, |l| {
         open(l)?;
         seat(l, n)?;
-        if l.seats.iter().any(|s| s.player.as_deref() == Some(who.name.as_str())) {
+        if l.seats.iter().any(|s| holds(s, &caller)) {
             return Err(conflict("you already hold a seat in this lobby"));
         }
         let s = seat_mut(l, n)?;
-        if s.player.is_some() {
+        if s.holder.is_some() {
             return Err(conflict("the seat is taken"));
         }
-        s.player = Some(who.name.clone());
-        s.name = who.name.chars().take(max).collect();
+        s.holder = Some(Holder { id: id.clone(), name: display.clone() });
+        s.name.clone_from(&name);
         Ok(())
     })
     .await?;
-    answer(&id, &lobby, &who)
+    let mut out = view(&key, lobby.0, &lobby.1, &caller);
+    if let Some(k) = guest_key {
+        out["guest_key"] = json!(k);
+    }
+    Ok(json_reply(StatusCode::OK, &out))
 }
 
-/// `POST /api/lobbies/{id}/seats/{n}/leave`: the holder or the host frees a seat.
+/// `POST /api/lobbies/{key}/seats/{n}/leave`: the holder or the host frees a seat.
 async fn leave(
     State(w): State<Arc<Worlds>>,
-    who: Identity,
-    Path((id, n)): Path<(String, usize)>,
+    caller: Caller,
+    headers: HeaderMap,
+    Path((key, n)): Path<(String, usize)>,
 ) -> Reply {
-    let lobby = change(&w, &id, |l| {
+    admitted(&w, &key, &headers).await?;
+    let lobby = change(&w, &key, |l| {
         open(l)?;
-        let host = l.host_subject == who.subject;
+        let host = is_host(l, &caller);
         let s = seat_mut(l, n)?;
-        let holder = s.player.as_deref() == Some(who.name.as_str());
-        if !holder && !host {
+        if !holds(s, &caller) && !host {
             return Err(forbidden("only the seat's holder or the host may do that"));
         }
-        if s.player.is_none() {
+        if s.holder.is_none() {
             return Err(conflict("the seat is free"));
         }
-        s.player = None;
+        s.holder = None;
         s.name.clear();
         s.options.clear();
         s.ready = false;
@@ -520,148 +751,117 @@ async fn leave(
         Ok(())
     })
     .await?;
-    answer(&id, &lobby, &who)
+    answer(&key, &lobby, &caller)
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum Pick {
-    Catalogue { catalogue: String },
-    Upload { upload: String },
+#[serde(deny_unknown_fields)]
+struct Pick {
+    catalogue: String,
 }
 
-/// The seat may change its game: open, held by `who`, not fixed, not ready.
-fn may_pick<'a>(l: &'a mut Lobby, n: usize, who: &Identity) -> Result<&'a mut Seat, Fail> {
-    let s = held_by(l, n, who)?;
+/// The seat may change its game: open, held by `caller`, player's-choice, not ready, options
+/// not locked.
+fn may_pick<'a>(l: &'a mut Lobby, n: usize, caller: &Caller) -> Result<&'a mut Seat, Fail> {
+    let locked_now = l.options_locked;
+    let s = held_by(l, n, caller)?;
     if s.fixed.is_some() {
         return Err(conflict("the host fixed this seat's game"));
     }
     if s.ready {
         return Err(conflict("the seat is ready; unready it first"));
     }
+    if locked_now {
+        return Err(locked());
+    }
     Ok(s)
 }
 
-/// `PUT /api/lobbies/{id}/seats/{n}/game`: the holder picks a catalogue game (its newest live
-/// version) or an uploaded `.apworld` (scanned first); its options start empty.
+/// `PUT /api/lobbies/{key}/seats/{n}/game` with `{"catalogue": game}`: the holder of a
+/// player's-choice seat picks a catalogue game the rules allow (its newest live version); its
+/// options start empty.
 async fn pick_game(
     State(w): State<Arc<Worlds>>,
-    who: Identity,
-    Path((id, n)): Path<(String, usize)>,
+    caller: Caller,
+    headers: HeaderMap,
+    Path((key, n)): Path<(String, usize)>,
     body: Bytes,
 ) -> Reply {
-    let pick: Pick = serde_json::from_slice(&body)
-        .map_err(|_| bad("expected {\"catalogue\": game} or {\"upload\": apworld id}"))?;
-    let (_, mut before) = load(&w, &id).await?;
-    may_pick(&mut before, n, &who)?;
-    let rules = before.rules;
-    let game = match pick {
-        Pick::Catalogue { catalogue } => {
-            let allowed = rules.games.as_ref().is_none_or(|list| {
-                list.iter().any(|g| log::game_key(g) == log::game_key(&catalogue))
-            });
-            if !allowed {
-                return Err(forbidden(format!("the lobby's rules do not allow {catalogue:?}")));
-            }
-            pinned(&w, &catalogue).await?.1
-        }
-        Pick::Upload { upload } => {
-            if !rules.uploads {
-                return Err(forbidden("the lobby's rules do not allow uploads"));
-            }
-            uploaded(&w, &upload).await?
-        }
-    };
+    let (_, mut before) = admitted(&w, &key, &headers).await?;
+    let pick: Pick =
+        serde_json::from_slice(&body).map_err(|_| bad("expected {\"catalogue\": game}"))?;
+    may_pick(&mut before, n, &caller)?;
+    let allowed =
+        before.rules.games.as_ref().is_none_or(|list| {
+            list.iter().any(|g| log::game_key(g) == log::game_key(&pick.catalogue))
+        });
+    if !allowed {
+        return Err(forbidden(format!("the lobby's rules do not allow {:?}", pick.catalogue)));
+    }
+    let game = pinned(&w, &pick.catalogue).await?.1;
     let game_name = game_name_of(&w, &game).await?;
-    let lobby = change(&w, &id, |l| {
-        let s = may_pick(l, n, &who)?;
+    let lobby = change(&w, &key, |l| {
+        let s = may_pick(l, n, &caller)?;
         s.game = Some(game.clone());
         s.game_name = Some(game_name.clone());
         s.options.clear();
         Ok(())
     })
     .await?;
-    tracing::info!(lobby = id, seat = n, game = game_name, "lobby seat picked a game");
-    answer(&id, &lobby, &who)
+    tracing::info!(lobby = key, seat = n, game = game_name, "lobby seat picked a game");
+    answer(&key, &lobby, &caller)
 }
 
-/// An uploaded `.apworld` as a seat's game, once its code scan has no blocking flag (422
-/// listing them).
-async fn uploaded(w: &Worlds, upload: &str) -> Result<SeatGame, Fail> {
-    if !w.has_generation() {
-        return Err((StatusCode::SERVICE_UNAVAILABLE, crate::worlds::NO_GENERATION.to_owned()));
-    }
-    let id = upload.to_ascii_lowercase();
-    let record = match crate::manifests::key_of(&id) {
-        Some(_) => w.apworld_record(&id).await.map_err(internal)?,
-        None => None,
-    };
-    let record = record.ok_or_else(|| bad("no .apworld upload has that id"))?;
-    let bytes = w.apworld_file(&id).await.map_err(internal)?;
-    // A scan that cannot run is itself a blocking flag, as for a catalogue version.
-    let flags = match w.checks().step(w, &Step::Scan, &bytes).await {
-        Ok(out) => serde_json::from_slice::<Vec<Value>>(&out).unwrap_or_else(|_| {
-            crate::checks::unscanned("the scan printed something that is not a list")
-        }),
-        Err(e) => crate::checks::unscanned(&e.to_string()),
-    };
-    if let Some(why) = crate::checks::blocked(&flags) {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("the code scan refused this .apworld: {why}"),
-        ));
-    }
-    let file = record["name"].as_str().unwrap_or_default().to_owned();
-    Ok(SeatGame::Upload { upload: id, file })
-}
-
-/// `GET /api/lobbies/{id}/seats/{n}/options`: the seat's game and its option declarations,
-/// for any account; 409 before it has a game.
+/// `GET /api/lobbies/{key}/seats/{n}/options`: the seat's game and its option declarations;
+/// 409 before it has a game.
 async fn read_options(
     State(w): State<Arc<Worlds>>,
-    _who: Identity,
-    Path((id, n)): Path<(String, usize)>,
+    headers: HeaderMap,
+    Path((key, n)): Path<(String, usize)>,
 ) -> Reply {
-    let (_, lobby) = load(&w, &id).await?;
+    let (_, lobby) = admitted(&w, &key, &headers).await?;
     let game = seat(&lobby, n)?.game.clone().ok_or_else(|| conflict("the seat has no game yet"))?;
-    let found = declarations(&w, game.apworld()).await?;
+    let found = declarations(&w, &game.apworld).await?;
     Ok(json_reply(StatusCode::OK, &json!({"game": found["game"], "options": found["options"]})))
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SetOptions {
     name: String,
     #[serde(default)]
     options: Map<String, Value>,
 }
 
-/// `PUT /api/lobbies/{id}/seats/{n}/options` with `{"name": ..., "options": {...}}`: the holder
-/// sets the connection name and replaces the seat's option values with these, each checked
-/// against the declarations (400 naming the option); a value equal to the default is dropped.
-/// Before the seat has a game only the name may be set (empty options), else 409.
+/// `PUT /api/lobbies/{key}/seats/{n}/options` with `{"name": ..., "options": {...}}`: the
+/// holder (while options are not locked) or the host sets the connection name and replaces the
+/// seat's option values with these, each checked against the declarations (400 naming the
+/// option); a value equal to the default is dropped. Before the seat has a game only the name
+/// may be set (empty options), else 409.
 async fn set_options(
     State(w): State<Arc<Worlds>>,
-    who: Identity,
-    Path((id, n)): Path<(String, usize)>,
+    caller: Caller,
+    headers: HeaderMap,
+    Path((key, n)): Path<(String, usize)>,
     body: Bytes,
 ) -> Reply {
+    let (_, mut before) = admitted(&w, &key, &headers).await?;
     let set: SetOptions = serde_json::from_slice(&body)
         .map_err(|_| bad("expected {\"name\": text, \"options\": {option: value}}"))?;
     let name = connection_name(&set.name, w.limits().lobby_name_max_chars)?;
-    let (_, mut before) = load(&w, &id).await?;
-    let s = may_set(&mut before, n, &who)?;
+    let s = may_set(&mut before, n, &caller)?;
     let game = s.game.clone();
     let options = match &game {
         Some(game) => {
-            let found = declarations(&w, game.apworld()).await?;
+            let found = declarations(&w, &game.apworld).await?;
             let decls = found["options"].as_array().map_or(&[][..], Vec::as_slice);
             checked_options(decls, set.options)?
         }
         None if set.options.is_empty() => Map::new(),
         None => return Err(conflict("pick a game first")),
     };
-    let lobby = change(&w, &id, |l| {
-        let s = may_set(l, n, &who)?;
+    let lobby = change(&w, &key, |l| {
+        let s = may_set(l, n, &caller)?;
         if s.game != game {
             return Err(conflict("the seat's game changed meanwhile; try again"));
         }
@@ -670,14 +870,27 @@ async fn set_options(
         Ok(())
     })
     .await?;
-    answer(&id, &lobby, &who)
+    answer(&key, &lobby, &caller)
 }
 
-/// The seat may change its options: open, held by `who`, not ready.
-fn may_set<'a>(l: &'a mut Lobby, n: usize, who: &Identity) -> Result<&'a mut Seat, Fail> {
-    let s = held_by(l, n, who)?;
+/// The seat may change its options: open, held, not ready, and `caller` its holder while
+/// options are not locked, or the host (who may edit any held seat, locked or not).
+fn may_set<'a>(l: &'a mut Lobby, n: usize, caller: &Caller) -> Result<&'a mut Seat, Fail> {
+    open(l)?;
+    let (host, locked_now) = (is_host(l, caller), l.options_locked);
+    let s = seat_mut(l, n)?;
+    let holder = holds(s, caller);
+    if !holder && !host {
+        return Err(forbidden("only the seat's holder or the host may do that"));
+    }
+    if s.holder.is_none() {
+        return Err(conflict("the seat is free"));
+    }
     if s.ready {
         return Err(conflict("the seat is ready; unready it first"));
+    }
+    if locked_now && !host {
+        return Err(locked());
     }
     Ok(s)
 }
@@ -775,14 +988,16 @@ fn check_value(decl: &Value, v: &Value) -> Result<(), String> {
     }
 }
 
-/// `POST /api/lobbies/{id}/seats/{n}/ready`: the holder is ready; 409 without a game.
+/// `POST /api/lobbies/{key}/seats/{n}/ready`: the holder is ready; 409 without a game.
 async fn ready(
     State(w): State<Arc<Worlds>>,
-    who: Identity,
-    Path((id, n)): Path<(String, usize)>,
+    caller: Caller,
+    headers: HeaderMap,
+    Path((key, n)): Path<(String, usize)>,
 ) -> Reply {
-    let lobby = change(&w, &id, |l| {
-        let s = held_by(l, n, &who)?;
+    admitted(&w, &key, &headers).await?;
+    let lobby = change(&w, &key, |l| {
+        let s = held_by(l, n, &caller)?;
         if s.game.is_none() {
             return Err(conflict("the seat has no game yet"));
         }
@@ -790,21 +1005,73 @@ async fn ready(
         Ok(())
     })
     .await?;
-    answer(&id, &lobby, &who)
+    answer(&key, &lobby, &caller)
 }
 
-/// `POST /api/lobbies/{id}/seats/{n}/unready`: the holder is not ready any more.
+/// `POST /api/lobbies/{key}/seats/{n}/unready`: the holder is not ready any more; 409 while
+/// the host has options locked.
 async fn unready(
     State(w): State<Arc<Worlds>>,
-    who: Identity,
-    Path((id, n)): Path<(String, usize)>,
+    caller: Caller,
+    headers: HeaderMap,
+    Path((key, n)): Path<(String, usize)>,
 ) -> Reply {
-    let lobby = change(&w, &id, |l| {
-        held_by(l, n, &who)?.ready = false;
+    admitted(&w, &key, &headers).await?;
+    let lobby = change(&w, &key, |l| {
+        let locked_now = l.options_locked;
+        let s = held_by(l, n, &caller)?;
+        if locked_now {
+            return Err(locked());
+        }
+        s.ready = false;
         Ok(())
     })
     .await?;
-    answer(&id, &lobby, &who)
+    answer(&key, &lobby, &caller)
+}
+
+/// `POST /api/lobbies/{key}/lock`: the host locks options.
+async fn lock(
+    State(w): State<Arc<Worlds>>,
+    caller: Caller,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Reply {
+    admitted(&w, &key, &headers).await?;
+    let lobby = change(&w, &key, |l| {
+        open(l)?;
+        if !is_host(l, &caller) {
+            return Err(not_host());
+        }
+        l.options_locked = true;
+        Ok(())
+    })
+    .await?;
+    answer(&key, &lobby, &caller)
+}
+
+/// `POST /api/lobbies/{key}/unlock`: the host unlocks options, which makes every seat not
+/// ready (doc 09 section 4.8: unlocking revokes ready).
+async fn unlock(
+    State(w): State<Arc<Worlds>>,
+    caller: Caller,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Reply {
+    admitted(&w, &key, &headers).await?;
+    let lobby = change(&w, &key, |l| {
+        open(l)?;
+        if !is_host(l, &caller) {
+            return Err(not_host());
+        }
+        l.options_locked = false;
+        for s in &mut l.seats {
+            s.ready = false;
+        }
+        Ok(())
+    })
+    .await?;
+    answer(&key, &lobby, &caller)
 }
 
 /// Whether every seat is held, has a game and is ready; 409 naming the first that is not.
@@ -812,7 +1079,7 @@ fn all_ready(l: &Lobby) -> Result<(), Fail> {
     open(l)?;
     for (i, s) in l.seats.iter().enumerate() {
         let n = i + 1;
-        if s.player.is_none() {
+        if s.holder.is_none() {
             return Err(conflict(format!("seat {n} is free")));
         }
         if s.game.is_none() {
@@ -827,23 +1094,11 @@ fn all_ready(l: &Lobby) -> Result<(), Fail> {
 
 /// The world's `POST /api/worlds` request and the player files, one per seat, as
 /// `(name, JSON)`: `{"name": ..., "game": ..., <game>: {options}}`.
-fn world_request(id: &str, l: &Lobby) -> (Value, Vec<(String, Vec<u8>)>) {
-    let (mut games, mut catalogue_files, mut uploads) = (Vec::new(), BTreeSet::new(), Vec::new());
-    for s in &l.seats {
-        if let Some(SeatGame::Catalogue { catalogue, apworld, .. }) = &s.game {
-            if !games.contains(catalogue) {
-                games.push(catalogue.clone());
-            }
-            catalogue_files.insert(apworld.clone());
-        }
-    }
-    for s in &l.seats {
-        // An upload of a catalogue version's very file comes with its game already.
-        if let Some(SeatGame::Upload { upload, .. }) = &s.game
-            && !catalogue_files.contains(upload)
-            && !uploads.contains(upload)
-        {
-            uploads.push(upload.clone());
+fn world_request(key: &str, l: &Lobby) -> (Value, Vec<(String, Vec<u8>)>) {
+    let mut games: Vec<String> = Vec::new();
+    for g in l.seats.iter().filter_map(|s| s.game.as_ref()) {
+        if !games.contains(&g.catalogue) {
+            games.push(g.catalogue.clone());
         }
     }
     let files = l
@@ -857,37 +1112,40 @@ fn world_request(id: &str, l: &Lobby) -> (Value, Vec<(String, Vec<u8>)>) {
             doc.insert("game".to_owned(), json!(game));
             doc.insert(game, Value::Object(s.options.clone()));
             let n = i + 1;
-            (format!("lobby-{id}-seat-{n}.yaml"), Value::Object(doc).to_string().into_bytes())
+            (format!("lobby-{key}-seat-{n}.yaml"), Value::Object(doc).to_string().into_bytes())
         })
         .collect();
-    (json!({"games": games, "apworlds": uploads}), files)
+    (json!({"games": games}), files)
 }
 
-/// `POST /api/lobbies/{id}/generate`: the host generates the room once every seat is ready.
-async fn generate(State(w): State<Arc<Worlds>>, who: Identity, Path(id): Path<String>) -> Reply {
-    let (_, before) = load(&w, &id).await?;
-    if before.host_subject != who.subject {
-        return Err(forbidden("only the host may generate the room"));
+/// `POST /api/lobbies/{key}/generate`: the host generates the multiworld once every seat is
+/// ready.
+async fn generate(
+    State(w): State<Arc<Worlds>>,
+    caller: Caller,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Reply {
+    let (rev, before) = admitted(&w, &key, &headers).await?;
+    let (_, before) = settled(&w, &key, rev, before).await?;
+    if !is_host(&before, &caller) {
+        return Err(forbidden("only the host may generate the multiworld"));
     }
     all_ready(&before)?;
     // Each catalogue game's pinned version must still be its newest live one.
     let mut stale: BTreeMap<String, Option<String>> = BTreeMap::new();
-    for s in &before.seats {
-        if let Some(SeatGame::Catalogue { catalogue, version, .. }) = &s.game
-            && !stale.contains_key(catalogue)
-        {
-            let now = newest_live(&w, catalogue).await?.map(|(_, v)| v.version);
-            if now.as_deref() != Some(version.as_str()) {
-                stale.insert(catalogue.clone(), now);
+    for g in before.seats.iter().filter_map(|s| s.game.as_ref()) {
+        if !stale.contains_key(&g.catalogue) {
+            let now = newest_live(&w, &g.catalogue).await?.map(|(_, v)| v.version);
+            if now.as_deref() != Some(g.version.as_str()) {
+                stale.insert(g.catalogue.clone(), now);
             }
         }
     }
     if !stale.is_empty() {
-        let pinned_to = |s: &Seat| match &s.game {
-            Some(SeatGame::Catalogue { catalogue, .. }) => stale.contains_key(catalogue),
-            _ => false,
-        };
-        change(&w, &id, |l| {
+        let pinned_to =
+            |s: &Seat| s.game.as_ref().is_some_and(|g| stale.contains_key(&g.catalogue));
+        change(&w, &key, |l| {
             for s in l.seats.iter_mut().filter(|s| pinned_to(s)) {
                 s.ready = false;
             }
@@ -906,13 +1164,13 @@ async fn generate(State(w): State<Arc<Worlds>>, who: Identity, Path(id): Path<St
             named.join("; ")
         )));
     }
-    // One game, one world file: two seats of one game must use the same .apworld.
+    // One game, one world file: two seats of one game must use the same one.
     let mut files: BTreeMap<&str, &str> = BTreeMap::new();
     for s in &before.seats {
         let (Some(game), Some(name)) = (&s.game, &s.game_name) else { continue };
-        if *files.entry(name.as_str()).or_insert(game.apworld()) != game.apworld() {
+        if *files.entry(name.as_str()).or_insert(&game.apworld) != game.apworld {
             return Err(conflict(format!(
-                "two seats play {name:?} from different .apworld files; pick the same one"
+                "two seats play {name:?} from different world files; pick the same one"
             )));
         }
     }
@@ -922,37 +1180,45 @@ async fn generate(State(w): State<Arc<Worlds>>, who: Identity, Path(id): Path<St
             return Err(conflict(format!("two seats use the connection name {:?}", s.name)));
         }
     }
-    // Claimed first, so a second generate cannot start a second world.
-    change(&w, &id, |l| {
+    // The world id is recorded before the world is queued, so a second generate cannot start
+    // a second world, and a reader can tell a generate that stopped in between ([`settled`]).
+    let world = w.fresh_world_id();
+    let at = now_secs();
+    let lobby = change(&w, &key, |l| {
         all_ready(l)?;
         if l.seats != before.seats {
             return Err(conflict("the lobby changed meanwhile; try again"));
         }
         l.state = LobbyState::Started;
+        l.world = Some(world.clone());
+        l.started_at = Some(at);
+        l.error = None;
         Ok(())
     })
     .await?;
-    let started = start_world(&w, &id, &before).await;
-    let lobby = change(&w, &id, |l| {
-        match &started {
-            Ok(world) => l.world = Some(world.clone()),
-            Err(_) => l.state = LobbyState::Open,
+    if let Err(e) = start_world(&w, &key, &before, &world).await {
+        let opened = change(&w, &key, |l| {
+            reopen(l, &world, &e.1);
+            Ok(())
+        })
+        .await;
+        if let Err(again) = opened {
+            // A reader opens it once the grace has passed ([`settled`]).
+            tracing::error!(lobby = key, world, error = again.1, "opening the lobby again failed");
         }
-        Ok(())
-    })
-    .await?;
-    let world = started?;
-    tracing::info!(lobby = id, world, seats = lobby.seats.len(), "lobby generated");
-    answer(&id, &lobby, &who)
+        return Err(e);
+    }
+    tracing::info!(lobby = key, world, seats = lobby.1.seats.len(), "lobby generated");
+    answer(&key, &lobby, &caller)
 }
 
-/// Store each seat's player file and queue the world for the host: its world id.
-async fn start_world(w: &Arc<Worlds>, id: &str, l: &Lobby) -> Result<String, Fail> {
-    let (mut req, files) = world_request(id, l);
+/// Store each seat's player file and queue world `world` for the host.
+async fn start_world(w: &Arc<Worlds>, key: &str, l: &Lobby, world: &str) -> Result<(), Fail> {
+    let (mut req, files) = world_request(key, l);
     let mut yamls = Vec::with_capacity(files.len());
     for (name, body) in files {
         yamls.push(json!(crate::worlds::store_player_file(w, &name, &body).await?));
     }
     req["yamls"] = Value::Array(yamls);
-    crate::worlds::start_legacy_world(w, &req, &l.host_subject).await
+    crate::worlds::start_legacy_world(w, &req, &l.host_id, world).await
 }
