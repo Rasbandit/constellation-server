@@ -1,6 +1,7 @@
 import { markSignedOut } from './account';
 import { liveVersion, type Game, type GameList, type GamePage } from './catalogue';
-import { rememberGuestKey, storedGuestKey, type Lobby, type LobbyRef, type NewLobby, type SeatOptions, type WorldStatus } from './lobby';
+import { getGuestKey } from '../lib/guestKey';
+import { rememberGuestKey, type Lobby, type LobbyRef, type NewLobby, type SeatOptions, type WorldStatus } from './lobby';
 import { toHint, toRoom, type RoomView } from './roomView';
 import { toApWorld, toManifest, toPlayers, type ApWorldRecord, type ManifestRecord, type YamlRecord } from './uploads';
 import type {
@@ -60,14 +61,13 @@ async function call<T>(method: string, path: string, opts: { body?: unknown; raw
 const enc = encodeURIComponent;
 
 /** A lobby call: the invite secret, and the guest key when this browser has one; a new guest key is kept. */
-function lobbyCall<T>(r: LobbyRef, method: string, path: string, body?: unknown): Promise<T> {
+async function lobbyCall<T>(r: LobbyRef, method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { 'X-Invite-Secret': r.secret };
-  const guest = storedGuestKey();
+  const guest = await getGuestKey();
   if (guest) headers['X-Guest-Key'] = guest;
-  return call<T>(method, `/api/lobbies/${enc(r.key)}${path}`, { body, headers }).then((out) => {
-    if (out && typeof out === 'object') rememberGuestKey(out);
-    return out;
-  });
+  const out = await call<T>(method, `/api/lobbies/${enc(r.key)}${path}`, { body, headers });
+  if (out && typeof out === 'object') await rememberGuestKey(out);
+  return out;
 }
 
 // Set by vite.config.ts when the dev server proxies /api/worlds to the server's admin API.

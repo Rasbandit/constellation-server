@@ -1,8 +1,10 @@
+import 'fake-indexeddb/auto';
 import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HostBox, LobbyView, OptionsForm, SeatForm, SeatTable, WorldState } from '../pages/LobbyPage';
 import { RulesForm, SeatRows } from '../pages/NewLobby';
+import { getGuestKey } from '../lib/guestKey';
 import { api, liveGames } from './client';
 import {
   allowedGames,
@@ -10,7 +12,6 @@ import {
   joinPath,
   newestLobby,
   secretFromHash,
-  storedGuestKey,
   draftProblems,
   draftToRequest,
   formValues,
@@ -277,16 +278,18 @@ describe('the lobby api calls', () => {
     ]);
   });
 
-  it('keeps the guest key a claim hands out and sends it on every later call', async () => {
-    const store = new Map<string, string>();
-    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
+  it('keeps the guest key a claim hands out in IndexedDB and sends it on every later call', async () => {
+    const used: string[] = [];
+    const local = { getItem: (k: string) => (used.push(k), null), setItem: (k: string) => void used.push(k) };
+    vi.stubGlobal('localStorage', local);
     const calls = server({ ...lobby([seat(1)]), guest_key: 'g-123' }, lobby([seat(1)]));
-    expect(storedGuestKey()).toBeNull();
+    expect(await getGuestKey()).toBeNull();
     await api.lobby.claim(ref, 1, 'Kes');
-    expect(storedGuestKey()).toBe('g-123');
+    expect(await getGuestKey()).toBe('g-123');
     await api.lobby.get(ref);
     expect(calls[0].headers).toEqual(secret);
     expect(calls[1].headers).toEqual({ ...secret, 'X-Guest-Key': 'g-123' });
+    expect(used).toEqual([]);
   });
 
   it('builds the join link with the secret in the fragment and reads it back', () => {

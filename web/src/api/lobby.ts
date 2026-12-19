@@ -1,4 +1,5 @@
 import type { Game } from './catalogue';
+import { setGuestKey } from '../lib/guestKey';
 
 // Lobbies (`/api/lobbies`): the host sets up seats, players claim one each (an account or a guest
 // with a link), pick their own game from the catalogue, set its options and say they are ready;
@@ -85,16 +86,9 @@ export function newestLobby(current: Lobby | undefined, incoming: Lobby): Lobby 
   return current && current.key === incoming.key && incoming.rev < current.rev ? current : incoming;
 }
 
-const GUEST_KEY = 'constellation.guestKey';
-
-/** The guest key this browser was given (sent as `X-Guest-Key`), if any. */
-export function storedGuestKey(): string | null {
-  return typeof localStorage === 'undefined' ? null : localStorage.getItem(GUEST_KEY);
-}
-
-/** Keeps the guest key a response carries, so later calls are the same guest. */
-export function rememberGuestKey(l: { guest_key?: string }): void {
-  if (l.guest_key && typeof localStorage !== 'undefined') localStorage.setItem(GUEST_KEY, l.guest_key);
+/** Keeps the guest key a response carries (in IndexedDB), so later calls are the same guest. */
+export async function rememberGuestKey(l: { guest_key?: string }): Promise<void> {
+  if (l.guest_key) await setGuestKey(l.guest_key);
 }
 
 export const SEATS_MAX = 30;
