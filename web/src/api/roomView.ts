@@ -93,7 +93,7 @@ export function toHint(h: HintView): Hint {
     receiving: h.receiver,
     item: h.item_name ?? `item ${h.item}`,
     flag: flagOf(h.flags),
-    location: h.location_name ?? `location ${h.location}`,
+    location: h.location_name ?? `check ${h.location}`,
     entrance: h.entrance || undefined,
     status: hintStatus(h),
   };

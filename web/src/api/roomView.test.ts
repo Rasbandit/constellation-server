@@ -43,7 +43,7 @@ describe('toHint', () => {
     expect(toHint({ ...hint, status: 99 }).status).toBe('unspecified');
     expect(toHint({ ...hint, item_name: null, location_name: null, entrance: 'Cave' })).toMatchObject({
       item: 'item 126',
-      location: 'location 1',
+      location: 'check 1',
       entrance: 'Cave',
     });
   });
