@@ -1117,6 +1117,20 @@ mod pg_only {
             .execute(&mut *other)
             .await
             .unwrap();
+        // The demotion runs on one of this store's own connections. Take the pids of all of them
+        // (the pool holds four, one is `other`), so only a wait from this test's pool counts and
+        // a parallel test's wait on the same database-wide lock cannot satisfy the check below.
+        let mut held = Vec::new();
+        for _ in 0..3 {
+            held.push(s.pool_for_tests().acquire().await.unwrap());
+        }
+        let mut pids: Vec<i32> = Vec::new();
+        for c in &mut held {
+            pids.push(
+                sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut **c).await.unwrap(),
+            );
+        }
+        drop(held);
         let demoting = {
             let (s, ann) = (Arc::clone(&s), ann.clone());
             tokio::spawn(async move { s.user_demote_admin(&ann, false).await })
@@ -1124,8 +1138,12 @@ mod pg_only {
         let waiting = async {
             loop {
                 let n: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                     AND pid = ANY($1) \
+                     AND ((classid::bigint << 32) | objid::bigint) = \
+                         hashtext('constellation-admin-role')::bigint",
                 )
+                .bind(&pids)
                 .fetch_one(s.pool_for_tests())
                 .await
                 .unwrap();
