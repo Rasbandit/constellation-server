@@ -75,7 +75,7 @@ impl CompatRoom {
         })
     }
 
-    /// A hint event as the host sees it: `kind` and `seq`, the slot that wrote it, and the
+    /// A hint event as the host sees it, or `None` when the world places nothing at the check: `kind` and `seq`, the slot that wrote it, and the
     /// hint with its new status. `found` is what the status says; a check finds the hint later
     /// with a `checked` event, not a hint event.
     fn hint_event(
@@ -85,8 +85,16 @@ impl CompatRoom {
         finding: SlotNo,
         location: i64,
         status: u8,
-    ) -> Value {
-        let (receiver, item) = self.target(finding.0, location).unwrap_or_default();
+    ) -> Option<Value> {
+        let Some((receiver, item)) = self.target(finding.0, location) else {
+            tracing::warn!(
+                finding = finding.0,
+                location,
+                seq = e.seq.0,
+                "hint event for a check the world does not place; not shown"
+            );
+            return None;
+        };
         let h = Hint {
             finding,
             location,
@@ -100,7 +108,7 @@ impl CompatRoom {
         v["seq"] = json!(e.seq.0);
         v["slot"] = json!(e.slot.map(|s| s.0));
         v["name"] = json!(self.player(e.slot.map(|s| s.0)));
-        v
+        Some(v)
     }
 
     /// The room now: its seed, and per slot its name, game, whether a session is on it, checked
@@ -209,12 +217,12 @@ impl CompatRoom {
                 json!({"kind": "goal", "seq": e.seq.0, "slot": slot, "name": self.player(slot)})
             }
             EventKind::HintAdded { finding, location, status, paid } => {
-                let mut v = self.hint_event("hint", e, *finding, *location, *status);
+                let mut v = self.hint_event("hint", e, *finding, *location, *status)?;
                 v["paid"] = json!(paid);
                 v
             }
             EventKind::HintStatus { finding, location, status } => {
-                self.hint_event("hint_status", e, *finding, *location, *status)
+                self.hint_event("hint_status", e, *finding, *location, *status)?
             }
             EventKind::KvSet { .. } => return None,
         })

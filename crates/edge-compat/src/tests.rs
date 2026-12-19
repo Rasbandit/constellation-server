@@ -1815,6 +1815,45 @@ async fn durable_events_are_described_with_names_and_data_writes_are_hidden() {
     );
 }
 
+/// A hint event for a check the world does not place has no receiver or item to show, so it is
+/// skipped (and logged), not shown as player 0. Fails with `unwrap_or_default`: it shows 0.
+#[tokio::test]
+async fn a_hint_event_for_an_unplaced_check_is_skipped() {
+    let room = room();
+    let e = proto::Event {
+        seq: proto::Seq(1),
+        slot: Some(proto::SlotNo(1)),
+        kind: proto::EventKind::HintAdded {
+            finding: proto::SlotNo(1),
+            location: 999_999,
+            status: 0,
+            paid: false,
+        },
+    };
+    assert_eq!(room.describe_event(&e), None);
+}
+
+/// A hint added for a check that is already checked: the event carries FOUND (the core sets it),
+/// so the event says found, like the summary.
+#[tokio::test]
+async fn a_hint_added_for_a_checked_check_shows_found() {
+    let room = room();
+    let mut a = joined(&room, "A").await;
+    check(&mut a, &[100]).await;
+    let e = proto::Event {
+        seq: proto::Seq(9),
+        slot: Some(proto::SlotNo(1)),
+        kind: proto::EventKind::HintAdded {
+            finding: proto::SlotNo(1),
+            location: 100,
+            status: proto::hint_status::FOUND,
+            paid: false,
+        },
+    };
+    let v = room.describe_event(&e).unwrap();
+    assert_eq!((&v["status"], &v["found"], &v["receiver"]), (&json!(40), &json!(true), &json!(2)));
+}
+
 #[tokio::test]
 async fn joins_chat_and_leaves_are_described_from_the_live_stream() {
     let room = room();
