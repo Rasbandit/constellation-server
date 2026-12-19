@@ -79,6 +79,18 @@ fn worlds(root: &Path, limits: Limits) -> Worlds {
     in_tests(open(&root.join("data"), Some(paths), limits).unwrap(), limits)
 }
 
+/// Make `names` the server's admins and build the accounts as `router` does: the names are
+/// reserved, so only a sign-up carrying the returned secret (`x-admin-signup`) can take one.
+fn with_admins(w: &mut Worlds, names: &[&str]) -> String {
+    let secret = "s".repeat(32);
+    w.set_admins(names.iter().map(|n| (*n).to_owned()));
+    let auth = PasswordAuth::new(w.store.clone(), w.limits, None)
+        .with_server_admins(w.server_admins().clone())
+        .with_bootstrap(Some(secret.clone()));
+    w.accounts = Some(Arc::new(auth));
+    secret
+}
+
 /// `w` as the unit tests run it.
 fn in_tests(mut w: Worlds, limits: Limits) -> Worlds {
     // The unit tests are not the server's executable: the jobs run in this process.
@@ -1930,10 +1942,11 @@ async fn approval_is_refused_when_a_newer_version_than_the_reviewed_one_exists()
     let mut w = worlds(&temp("catalogue-approve-version"), limits);
     w.generator = Some("gen-1".to_owned());
     w.catalogue_checks.fake = Some(fake);
-    w.set_admins(["root".to_owned()]);
+    let secret = with_admins(&mut w, &["root"]);
     let w = Arc::new(w);
     let app = routes(Arc::clone(&w));
-    let [ann, root] = [signed_up(&app, "ann").await, signed_up(&app, "root").await];
+    let ann = signed_up(&app, "ann").await;
+    let root = signed_up_with(&app, "root", &[("x-admin-signup", &secret)]).await;
     call(&app, "POST", "/api/games", &ann, r#"{"name":"ww"}"#).await;
     for n in ["1", "2"] {
         let up =
@@ -1958,14 +1971,7 @@ async fn approval_is_refused_when_a_newer_version_than_the_reviewed_one_exists()
 async fn admins_are_managed_by_admins_on_the_site() {
     let limits = Limits { signup_burst: 10, ..Limits::DESIGN };
     let mut w = worlds(&temp("site-admins"), limits);
-    w.set_admins(["root".to_owned()]);
-    // `router` hands the names to the accounts; the unit tests made theirs before.
-    let names = w.server_admins().clone();
-    let secret = "s".repeat(32);
-    let auth = PasswordAuth::new(w.store.clone(), limits, None)
-        .with_server_admins(names)
-        .with_bootstrap(Some(secret.clone()));
-    w.accounts = Some(Arc::new(auth));
+    let secret = with_admins(&mut w, &["root"]);
     let w = Arc::new(w);
     let app = routes(Arc::clone(&w));
     let root = signed_up_with(&app, "root", &[("x-admin-signup", &secret)]).await;
@@ -2026,11 +2032,11 @@ async fn a_new_game_is_listed_only_once_an_admin_approves_it() {
     let mut w = worlds(&temp("catalogue-review"), limits);
     w.generator = Some("gen-1".to_owned());
     w.catalogue_checks.fake = Some(fake);
-    w.set_admins(["root".to_owned()]);
+    let secret = with_admins(&mut w, &["root"]);
     let w = Arc::new(w);
     let app = routes(Arc::clone(&w));
-    let [ann, bob, root] =
-        [signed_up(&app, "ann").await, signed_up(&app, "bob").await, signed_up(&app, "root").await];
+    let [ann, bob] = [signed_up(&app, "ann").await, signed_up(&app, "bob").await];
+    let root = signed_up_with(&app, "root", &[("x-admin-signup", &secret)]).await;
     let r = call(&app, "POST", "/api/games", &ann, r#"{"name":"ww"}"#).await;
     let made = json_of(r).await;
     assert_eq!((&made["approved"], &made["review_flags"]), (&json!(false), &json!([])));
@@ -2681,11 +2687,12 @@ fn a_json_player_name_is_trimmed_for_the_record_and_the_slot() {
 #[tokio::test]
 async fn admin_names_are_split_into_those_with_accounts_and_those_without() {
     let mut w = worlds(&temp("admin-accounts"), Limits { signup_burst: 10, ..Limits::DESIGN });
-    w.set_admins(["root".to_owned(), "zed".to_owned(), "amy".to_owned()]);
+    let secret = with_admins(&mut w, &["root", "zed", "amy"]);
     let w = Arc::new(w);
     let app = routes(Arc::clone(&w));
-    signed_up(&app, "root").await;
-    signed_up(&app, "amy").await;
+    for name in ["root", "amy"] {
+        signed_up_with(&app, name, &[("x-admin-signup", &secret)]).await;
+    }
     let (held, free) = w.admin_accounts().await;
     assert_eq!(held, ["amy", "root"]);
     assert_eq!(free, ["zed"]);
@@ -2696,7 +2703,7 @@ async fn admin_names_are_split_into_those_with_accounts_and_those_without() {
 #[tokio::test]
 async fn a_configured_admin_name_without_an_account_is_no_backup_admin() {
     let mut w = worlds(&temp("site-admins-ghost"), Limits { signup_burst: 10, ..Limits::DESIGN });
-    w.set_admins(["ghost".to_owned()]);
+    let secret = with_admins(&mut w, &["ghost"]);
     let w = Arc::new(w);
     let app = routes(Arc::clone(&w));
     let ann = signed_up(&app, "ann").await;
@@ -2704,7 +2711,7 @@ async fn a_configured_admin_name_without_an_account_is_no_backup_admin() {
     let r = call(&app, "DELETE", "/api/admins/ann", &ann, "").await;
     assert_eq!(r.status(), StatusCode::CONFLICT, "ghost has no account");
     // Once the configured name has an account, it stands in.
-    signed_up(&app, "ghost").await;
+    signed_up_with(&app, "ghost", &[("x-admin-signup", &secret)]).await;
     let r = call(&app, "DELETE", "/api/admins/ann", &ann, "").await;
     assert_eq!(r.status(), StatusCode::OK);
 }
