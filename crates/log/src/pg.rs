@@ -1527,10 +1527,7 @@ impl crate::AccountStore for PgLogStore {
                 let mut tx = c.begin().await.map_err(err)?;
                 // Demotions take turns on one lock. Each statement after it reads afresh
                 // (READ COMMITTED), so it counts the admins the one before left.
-                sqlx::query("SELECT pg_advisory_xact_lock(hashtext('constellation-admin-role'))")
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(err)?;
+
                 let demoted = sqlx::query(
                     "UPDATE users SET role = 'user' WHERE name = $1 AND role = 'admin' \
                      AND ($2 OR EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND name <> $1))",
