@@ -501,7 +501,8 @@ async fn auth(State(w): State<Arc<Worlds>>, mut req: Request, next: Next) -> Res
 
 /// A client address may upload and request generations `admin_write_burst` times in a burst,
 /// then `admin_write_refill_milli_per_sec` per second; past it, 429 until its allowance refills.
-/// Runs behind the session check, so only a signed-in account is counted.
+/// Runs behind the session check, and on a lobby's join routes, which a guest reaches
+/// without one.
 async fn limit_writes(State(w): State<Arc<Worlds>>, req: Request, next: Next) -> Response {
     if !matches!(*req.method(), Method::PUT | Method::POST) {
         return next.run(req).await;

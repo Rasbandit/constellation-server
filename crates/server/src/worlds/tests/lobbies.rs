@@ -270,8 +270,8 @@ async fn a_guest_claims_and_plays_a_seat_by_its_key_and_is_matched_by_id_not_nam
 }
 
 /// A player's-choice seat's holder picks a catalogue game the rules allow (pinned to its
-/// newest live version); a fixed or ready seat and other callers cannot, and there is no
-/// upload path (deferred, D-166).
+/// newest live version) and the host may use; a fixed or ready seat and other callers cannot,
+/// and there is no upload path (deferred, D-166).
 #[tokio::test]
 async fn a_seat_picks_its_game_under_the_rules() {
     let (w, app, [ann, bob, cyd]) = lobby_host("lobby-games").await;
@@ -301,6 +301,16 @@ async fn a_seat_picks_its_game_under_the_rules() {
     assert_eq!(seat(&app, &l, 1, "claim", &bob, "").await.0, 200);
     let (status, v) = seat(&app, &l, 1, "game", &bob, r#"{"catalogue":"zz"}"#).await;
     assert_eq!(status, 400, "zz has no live version: {v}");
+
+    // `ww` is not approved yet: only its owner ann may use it, so in bob's lobby nobody can,
+    // as the multiworld is generated as its host.
+    let fixed = json!({"seats": [{"fixed": "ww"}]}).to_string();
+    let (status, v) = ask(&app, "POST", "/api/lobbies", &bob, &fixed).await;
+    assert_eq!(status, 400, "{v}");
+    let bobs = made(&app, &bob, json!({"seats": [{}]})).await;
+    assert_eq!(seat(&app, &bobs, 1, "claim", &ann, "").await.0, 200);
+    let (status, v) = seat(&app, &bobs, 1, "game", &ann, r#"{"catalogue":"ww"}"#).await;
+    assert_eq!(status, 400, "not the host's to use: {v}");
 }
 
 /// The options route shows a seat's declarations once it has a game; its holder sets values

@@ -157,6 +157,13 @@ struct Lobby {
     seats: Vec<Seat>,
 }
 
+impl Lobby {
+    /// The host's account, as the world is generated for it.
+    fn host(&self) -> Identity {
+        Identity { subject: self.host_id.clone(), name: self.host.clone() }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum LobbyState {
@@ -417,12 +424,17 @@ fn answer(key: &str, (rev, l): &(u64, Lobby), caller: &Caller) -> Reply {
 }
 
 /// Catalogue game `name`'s name as stored and its newest live version for the server's
-/// generator; None when there is no such game, or it has no such version.
-async fn newest_live(w: &Worlds, name: &str) -> Result<Option<(String, GameVersion)>, Fail> {
+/// generator; None when there is no such game the host `host` may use (an approved one, or
+/// one it owns or reviews: the multiworld is generated as the host), or it has no such
+/// version.
+async fn newest_live(
+    w: &Worlds,
+    host: &Identity,
+    name: &str,
+) -> Result<Option<(String, GameVersion)>, Fail> {
     let db = w.db();
-    let Some(game) = db.game_get(name).await.map_err(|e| store_failed(&e))? else {
-        return Ok(None);
-    };
+    let game = crate::catalogue::visible_game(w, host, name).await;
+    let Some(game) = game.map_err(|e| store_failed(&e))? else { return Ok(None) };
     let Some(generator) = w.generator() else { return Ok(None) };
     let live = db.version_latest_live(&game.name, generator).await.map_err(|e| store_failed(&e))?;
     Ok(live.map(|v| (game.name, v)))
@@ -430,8 +442,8 @@ async fn newest_live(w: &Worlds, name: &str) -> Result<Option<(String, GameVersi
 
 /// Catalogue game `name` pinned to its newest live version, with its name as stored; or 400
 /// naming it.
-async fn pinned(w: &Worlds, name: &str) -> Result<(String, SeatGame), Fail> {
-    let (name, v) = newest_live(w, name)
+async fn pinned(w: &Worlds, host: &Identity, name: &str) -> Result<(String, SeatGame), Fail> {
+    let (name, v) = newest_live(w, host, name)
         .await?
         .ok_or_else(|| bad(format!("{name:?} is no catalogue game with a live version")))?;
     let game =
@@ -567,7 +579,7 @@ async fn create(State(w): State<Arc<Worlds>>, who: Identity, body: Bytes) -> Rep
         Some(names) => {
             let mut listed: Vec<String> = Vec::with_capacity(names.len());
             for name in names {
-                let (catalogue, _) = pinned(&w, &name).await?;
+                let (catalogue, _) = pinned(&w, &who, &name).await?;
                 if !listed.iter().any(|g| log::game_key(g) == log::game_key(&catalogue)) {
                     listed.push(catalogue);
                 }
@@ -581,7 +593,7 @@ async fn create(State(w): State<Arc<Worlds>>, who: Identity, body: Bytes) -> Rep
         if let Some(name) = &s.fixed
             && !fixed.contains_key(&log::game_key(name))
         {
-            let (catalogue, game) = pinned(&w, name).await?;
+            let (catalogue, game) = pinned(&w, &who, name).await?;
             let game_name = game_name_of(&w, &game).await?;
             let seat = Seat {
                 fixed: Some(catalogue),
@@ -798,7 +810,7 @@ async fn pick_game(
     if !allowed {
         return Err(forbidden(format!("the lobby's rules do not allow {:?}", pick.catalogue)));
     }
-    let game = pinned(&w, &pick.catalogue).await?.1;
+    let game = pinned(&w, &before.host(), &pick.catalogue).await?.1;
     let game_name = game_name_of(&w, &game).await?;
     let lobby = change(&w, &key, |l| {
         let s = may_pick(l, n, &caller)?;
@@ -1132,11 +1144,12 @@ async fn generate(
         return Err(forbidden("only the host may generate the multiworld"));
     }
     all_ready(&before)?;
+    let host = before.host();
     // Each catalogue game's pinned version must still be its newest live one.
     let mut stale: BTreeMap<String, Option<String>> = BTreeMap::new();
     for g in before.seats.iter().filter_map(|s| s.game.as_ref()) {
         if !stale.contains_key(&g.catalogue) {
-            let now = newest_live(&w, &g.catalogue).await?.map(|(_, v)| v.version);
+            let now = newest_live(&w, &host, &g.catalogue).await?.map(|(_, v)| v.version);
             if now.as_deref() != Some(g.version.as_str()) {
                 stale.insert(g.catalogue.clone(), now);
             }
@@ -1220,5 +1233,5 @@ async fn start_world(w: &Arc<Worlds>, key: &str, l: &Lobby, world: &str) -> Resu
         yamls.push(json!(crate::worlds::store_player_file(w, &name, &body).await?));
     }
     req["yamls"] = Value::Array(yamls);
-    crate::worlds::start_legacy_world(w, &req, &l.host_id, world).await
+    crate::worlds::start_legacy_world(w, &req, &l.host(), world).await
 }

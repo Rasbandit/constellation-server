@@ -297,17 +297,17 @@ pub(super) async fn create_legacy_world(
     who: &Identity,
     slot: JobSlot,
 ) -> Reply {
-    let status = legacy_job(w, req, owner, None).await?;
+    let status = legacy_job(w, req, who, None).await?;
     queue(w, status, slot).await
 }
 
 /// Queue a legacy world `id` (from [`Worlds::fresh_world_id`], so the caller can record it
-/// first) for `owner` (an account subject) from `req`, as `POST /api/worlds` does for one of
-/// its accounts. Too many queued is a 503.
+/// first) for account `who` from `req`, as `POST /api/worlds` does for one of its accounts.
+/// Too many queued is a 503.
 pub(crate) async fn start_legacy_world(
     w: &Arc<Worlds>,
     req: &Value,
-    owner: &str,
+    who: &Identity,
     id: &str,
 ) -> Result<(), (StatusCode, String)> {
     let busy = || {
@@ -317,17 +317,17 @@ pub(crate) async fn start_legacy_world(
         )
     };
     let slot = w.admit().ok_or_else(busy)?;
-    let status = legacy_job(w, req, Some(owner), Some(id)).await?;
+    let status = legacy_job(w, req, who, Some(id)).await?;
     queue(w, status, slot).await?;
     Ok(())
 }
 
-/// A legacy world's queued status, its job folder laid out with the chosen files; its id is
-/// `id` when given, else a new one.
+/// A legacy world's queued status for `who`, its job folder laid out with the chosen files;
+/// its id is `id` when given, else a new one.
 async fn legacy_job(
     w: &Arc<Worlds>,
     req: &Value,
-    owner: Option<&str>,
+    who: &Identity,
     id: Option<&str>,
 ) -> Result<Value, (StatusCode, String)> {
     let bad = |e: String| (StatusCode::BAD_REQUEST, e);

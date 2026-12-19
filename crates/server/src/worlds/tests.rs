@@ -1551,7 +1551,10 @@ fn no_route_escapes_the_cross_account_walk() {
 /// everything afterwards. Fails if any scoped route skips the role check.
 #[tokio::test]
 async fn another_account_walking_every_route_never_reaches_the_first_ones_data() {
-    let (w, app, [ann, bob, _], id, key) = hosted_for_ann("walk", Limits::DESIGN).await;
+    // B writes to every write route; a burst that covers them all keeps the answers the
+    // routes' own, not 429.
+    let (w, app, [ann, bob, _], id, key) =
+        hosted_for_ann("walk", Limits { admin_write_burst: 1000, ..Limits::DESIGN }).await;
     let a_rooms = call(&app, "GET", "/api/rooms", &ann, "").await;
     let a_rooms = json_of(a_rooms).await;
     let a_admins = admins_of(&app, &key, &ann).await;
