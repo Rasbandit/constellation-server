@@ -28,7 +28,8 @@
 //!
 //! Generating records the world id it is about to queue with the lobby first, then writes one
 //! JSON player file per seat (JSON is YAML), stores each as `PUT /api/yamls` does, and queues
-//! the world under that id as `POST /api/worlds` does, owned by the host. A queue that fails
+//! the world under that id as `POST /api/worlds` does, owned by the host; its room is listed
+//! under the lobby's key (doc 09 section 4.2), so the join link stays the room's address. A queue that fails
 //! opens the lobby again; when that write is lost too, or the process stops in between, a
 //! reader that finds no such world after `lobby_start_grace_secs` opens it again, as it does
 //! for a world whose generation failed, so the host can generate again.
