@@ -14,7 +14,7 @@
 --
 -- Additive only. Rolling back to a binary without this migration:
 -- DROP TABLE lobbies;
--- DELETE FROM _sqlx_migrations WHERE version = 14;
+-- DELETE FROM _sqlx_migrations WHERE version = 15;
 CREATE TABLE lobbies (
     id         text COLLATE "C" PRIMARY KEY CHECK (id ~ '^[a-z2-7]{10}$'),
     rev        bigint NOT NULL CHECK (rev >= 0),
