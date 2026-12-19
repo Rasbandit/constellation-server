@@ -76,13 +76,13 @@ export function LobbyPage() {
   if (lobby.error && !lobby.data) {
     const missing = lobby.error instanceof HttpError && lobby.error.status === 404;
     return (
-      <div className="center-msg">
+      <section className="center-msg">
         <h1>{missing ? 'No such lobby' : 'Could not load the lobby'}</h1>
         <p className="muted">{missing ? 'Check the whole link you were given, including everything after the #.' : lobby.error.message}</p>
         <Link to="/" className="btn">
           Home
         </Link>
-      </div>
+      </section>
     );
   }
   if (!lobby.data) return <Empty>Loading…</Empty>;
@@ -98,23 +98,21 @@ export function LobbyView({ lobby, games, act, guest = false }: { lobby: Lobby; 
   const [editing, setEditing] = useState<number>();
   const free = lobby.seats.some((s) => s.player === null);
   return (
-    <div className="lobby">
-      <div className="page-head">
-        <div>
-          <h1>Lobby</h1>
-          <p className="muted">
-            Hosted by {lobby.host}. {lobby.state === 'open' ? 'Each player takes a seat, picks a game and says when they are ready.' : 'The host made the multiworld.'}
-          </p>
-        </div>
-      </div>
+    <>
+      <header className="lobby-head">
+        <h1>Lobby</h1>
+        <p className="muted">
+          Hosted by {lobby.host}. {lobby.state === 'open' ? 'Each player takes a seat, picks a game and says when they are ready.' : 'The host made the multiworld.'}
+        </p>
+      </header>
       {lobby.error && lobby.state === 'open' && (
         <p className="callout error" role="alert">
           <strong>The last generate failed.</strong> {lobby.error}
         </p>
       )}
       {lobby.state === 'started' && lobby.world && <WorldState world={lobby.world} room={lobby.room} host={lobby.you_host} />}
-      <div className="create-grid">
-        <div>
+      <section className="create-grid">
+        <section>
           {lobby.state === 'open' && !mine && (
             <p className="callout" role="note">
               {free ? 'Take a free seat to join.' : 'Every seat is taken. The host can free one.'}
@@ -124,14 +122,14 @@ export function LobbyView({ lobby, games, act, guest = false }: { lobby: Lobby; 
             <SeatTable lobby={lobby} act={act} guest={guest} onEdit={setEditing} />
           </Card>
           {lobby.state === 'open' && <SeatEditor lobby={lobby} mine={mine} editing={editing} onEdit={setEditing} games={games} act={act} />}
-        </div>
-        <div className="stack">
+        </section>
+        <aside className="stack">
           {lobby.state === 'open' && lobby.you_host && lobby.invite_secret && <ShareBox lobbyKey={lobby.key} secret={lobby.invite_secret} />}
           {lobby.you_host && lobby.state === 'open' && <HostBox lobby={lobby} act={act} />}
           {lobby.state === 'open' && <RulesNote lobby={lobby} />}
-        </div>
-      </div>
-    </div>
+        </aside>
+      </section>
+    </>
   );
 }
 
@@ -142,10 +140,10 @@ export function ShareBox({ lobbyKey, secret }: { lobbyKey: string; secret: strin
   return (
     <Card title="Invite players">
       <p className="muted small">Send this link to the people you play with. Anyone who has it can join, with or without an account.</p>
-      <div className="share-line">
+      <p className="share-line">
         <input className="grow" readOnly value={link} aria-label="Lobby link" onFocus={(e) => e.target.select()} />
         <CopyButton text={link} />
-      </div>
+      </p>
     </Card>
   );
 }
@@ -179,7 +177,7 @@ export function SeatTable({ lobby, act, guest = false, onEdit }: { lobby: Lobby;
           <span className="muted small">Shown to the other players, and the name your game connects with. Up to {NAME_MAX} characters.</span>
         </label>
       )}
-      <div className="table-wrap">
+      <section className="table-wrap">
       <table className="table lobby-seats">
         <thead>
           <tr>
@@ -206,7 +204,7 @@ export function SeatTable({ lobby, act, guest = false, onEdit }: { lobby: Lobby;
                     {s.player}
                     {s.you && <span className="you">you</span>}
                     {s.player === lobby.host && <span className="muted small"> (host)</span>}
-                    {s.name && s.name !== s.player && <div className="muted small">plays as {s.name}</div>}
+                    {s.name && s.name !== s.player && <p className="muted small">plays as {s.name}</p>}
                   </>
                 )}
               </td>
@@ -238,7 +236,7 @@ export function SeatTable({ lobby, act, guest = false, onEdit }: { lobby: Lobby;
           ))}
         </tbody>
       </table>
-    </div>
+      </section>
     </>
   );
 }
@@ -291,7 +289,7 @@ export function WorldState({ world, room, host }: { world: string; room: LobbyRo
   const phase = worldPhase(room);
   if (phase === 'ready')
     return (
-      <div className="callout ok lobby-world">
+      <section className="callout ok lobby-world">
         <p>
           <strong>The room is ready.</strong> Connect your game to <code>{room?.address}</code>
         </p>
@@ -300,7 +298,7 @@ export function WorldState({ world, room, host }: { world: string; room: LobbyRo
             Go to the room
           </Link>
         )}
-      </div>
+      </section>
     );
   if (phase === 'failed')
     return (
@@ -422,7 +420,7 @@ export function SeatForm({
         {decls && <OptionsForm decls={decls} values={form} onChange={(key, v) => setForm((f) => ({ ...f, [key]: v }))} />}
       </fieldset>
       {problem && !locked && <p className="error-text small">{problem}</p>}
-      <div className="lobby-foot">
+      <footer className="lobby-foot">
         {!locked && (
           <button type="button" className="btn" disabled={busy || !dirty || blocked !== null} onClick={() => void run([save])}>
             {dirty ? 'Save' : 'Saved'}
@@ -445,7 +443,7 @@ export function SeatForm({
             Ready
           </button>
         )}
-      </div>
+      </footer>
       {!seat.game && !locked && <p className="muted small">Pick a game, then say you are ready.</p>}
       {blocked && !problem && !locked && <p className="error-text small">{blocked}</p>}
     </Card>
@@ -488,7 +486,7 @@ export function GamePicker({ lobby, seat, games, act, canPick = true }: { lobby:
 
   if (label && !changing)
     return (
-      <div className="field">
+      <section className="field">
         <span>Game</span>
         <p className="lobby-picked">
           <strong>{label}</strong>
@@ -499,12 +497,12 @@ export function GamePicker({ lobby, seat, games, act, canPick = true }: { lobby:
           )}
         </p>
         {!seat.ready && <span className="muted small">Changing the game clears its options.</span>}
-      </div>
+      </section>
     );
 
   const shown = searchGames(allowedGames(games ?? [], lobby.rules), query);
   return (
-    <div className="field lobby-picker">
+    <section className="field lobby-picker">
       <span>Pick your game</span>
       <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name" aria-label="Search games by name" />
       {!games ? (
@@ -531,7 +529,7 @@ export function GamePicker({ lobby, seat, games, act, canPick = true }: { lobby:
           Keep {label}
         </button>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -550,7 +548,7 @@ export function OptionsForm({
   const { simple, more } = splitDecls(decls);
   if (decls.length === 0) return <p className="muted small">This game has no options to set.</p>;
   return (
-    <div className="options">
+    <>
       {simple.map((d) => (
         <OptionField key={d.key} decl={d} value={values[d.key]} onChange={(v) => onChange(d.key, v)} />
       ))}
@@ -564,7 +562,7 @@ export function OptionsForm({
           ))}
         </details>
       )}
-    </div>
+    </>
   );
 }
 
@@ -576,13 +574,13 @@ export function OptionField({ decl: d, value, onChange }: { decl: OptionDecl; va
 
   if (d.kind === 'toggle')
     return (
-      <div className="field">
+      <section className="field">
         <label className="check">
           <input type="checkbox" checked={value === true} onChange={(e) => onChange(e.target.checked)} />
           <strong>{d.label}</strong>
         </label>
         {help}
-      </div>
+      </section>
     );
 
   if ((d.kind === 'set' || d.kind === 'list') && d.valid) {
@@ -590,18 +588,20 @@ export function OptionField({ decl: d, value, onChange }: { decl: OptionDecl; va
     return (
       <fieldset className="field plain">
         <legend className="opt-label">{d.label}</legend>
-        <div className="game-checks">
+        <ul className="game-checks">
           {d.valid.map((v) => (
-            <label key={v} className="check">
-              <input
-                type="checkbox"
-                checked={on.includes(v)}
-                onChange={(e) => onChange(e.target.checked ? [...on, v] : on.filter((x) => x !== v))}
-              />
-              {v}
-            </label>
+            <li key={v}>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={on.includes(v)}
+                  onChange={(e) => onChange(e.target.checked ? [...on, v] : on.filter((x) => x !== v))}
+                />
+                {v}
+              </label>
+            </li>
           ))}
-        </div>
+        </ul>
         {help}
       </fieldset>
     );
@@ -624,7 +624,7 @@ export function OptionField({ decl: d, value, onChange }: { decl: OptionDecl; va
       break;
     case 'text_choice':
       input = (
-        <div className="opt-pair">
+        <span className="opt-pair">
           <select id={id} value={d.choices.includes(text) ? text : ''} onChange={(e) => e.target.value && onChange(e.target.value)}>
             <option value="">Your own value</option>
             {d.choices.map((c) => (
@@ -634,7 +634,7 @@ export function OptionField({ decl: d, value, onChange }: { decl: OptionDecl; va
             ))}
           </select>
           <input value={text} onChange={(e) => onChange(e.target.value)} aria-label={`${d.label}, your own value`} />
-        </div>
+        </span>
       );
       break;
     case 'range':
@@ -643,7 +643,7 @@ export function OptionField({ decl: d, value, onChange }: { decl: OptionDecl; va
     case 'named_range': {
       const named = Object.entries(d.names).find(([, n]) => String(n) === text.trim())?.[0] ?? '';
       input = (
-        <div className="opt-pair">
+        <span className="opt-pair">
           <input
             id={id}
             type="number"
@@ -661,7 +661,7 @@ export function OptionField({ decl: d, value, onChange }: { decl: OptionDecl; va
               </option>
             ))}
           </select>
-        </div>
+        </span>
       );
       break;
     }
@@ -690,7 +690,7 @@ export function OptionField({ decl: d, value, onChange }: { decl: OptionDecl; va
             ? 'This one cannot be changed here; the game uses this value.'
             : null;
   return (
-    <div className="field">
+    <section className="field">
       <label htmlFor={id} className="opt-label">
         {d.label}
       </label>
@@ -698,6 +698,6 @@ export function OptionField({ decl: d, value, onChange }: { decl: OptionDecl; va
       {note && <span className="muted small">{note}</span>}
       {help}
       {err}
-    </div>
+    </section>
   );
 }

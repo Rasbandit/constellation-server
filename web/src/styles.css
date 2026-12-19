@@ -120,6 +120,7 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 .menu p { margin: 0 0 8px; }
 .topnav a:hover { text-decoration: none; color: var(--text); }
 .page { max-width: 1240px; margin: 0 auto; padding: 24px 16px 64px; }
+.lobby-head { margin-bottom: 20px; }
 .page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
 .title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -179,7 +180,7 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 .callout.warn { background: var(--warn-soft); }
 .callout.error { background: var(--danger-soft); color: var(--danger); margin: 12px 0 0; }
 .callout ul { margin: 0; padding-left: 18px; }
-.share-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.share-line { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* Progress */
 .progress { position: relative; height: 18px; background: var(--surface-2); border-radius: 99px; overflow: hidden; min-width: 110px; }
@@ -388,8 +389,9 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 /* ---- Lobbies ------------------------------------------------------------------------------- */
 .seat-setup { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .seat-setup li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.lobby-rules { display: grid; gap: 8px; justify-items: start; }
-.game-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px 12px; padding: 4px 0 4px 2px; width: 100%; }
+fieldset.seg, fieldset.lobby-rules { border: 0; margin: 0; min-width: 0; }
+.lobby-rules { padding: 0; display: grid; gap: 8px; justify-items: start; }
+.game-checks { list-style: none; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px 12px; padding: 4px 0 4px 2px; width: 100%; }
 .lobby-reasons { margin: 0 0 12px; padding-left: 18px; color: var(--muted); }
 .lobby-world { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .lobby-picked { display: flex; align-items: center; gap: 8px; margin: 0; }

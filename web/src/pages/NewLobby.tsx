@@ -35,20 +35,20 @@ export function NewLobby() {
   };
 
   return (
-    <div className="lobby-new">
-      <div className="page-head">
-        <div>
+    <>
+      <header className="page-head">
+        <hgroup>
           <h1>Start a lobby</h1>
           <p className="muted">
             Each player joins with the link, takes a seat and picks their own game. When everyone is ready, you make the room.
           </p>
-        </div>
+        </hgroup>
         <Link to="/create" className="btn btn-ghost">
           Make a room from files instead
         </Link>
-      </div>
-      <div className="create-grid">
-        <div>
+      </header>
+      <section className="create-grid">
+        <section>
           <Card title="Seats">
             <label className="field field-narrow">
               <span>How many players</span>
@@ -70,7 +70,7 @@ export function NewLobby() {
           <Card title="Player's-choice seats">
             <RulesForm draft={draft} games={games.data} onChange={setDraft} />
           </Card>
-        </div>
+        </section>
         <Card title="Ready to start?" className="sticky">
           {problems.length > 0 ? (
             <ul className="lobby-reasons small">
@@ -85,8 +85,8 @@ export function NewLobby() {
             Create lobby
           </button>
         </Card>
-      </div>
-    </div>
+      </section>
+    </>
   );
 }
 
@@ -99,14 +99,14 @@ export function SeatRows({ draft, games, onChange }: { draft: LobbyDraft; games:
       {draft.seats.map((s, i) => (
         <li key={i}>
           <span className="slot-no">{i + 1}</span>
-          <div className="seg" role="group" aria-label={`Seat ${i + 1}`}>
+          <fieldset className="seg" aria-label={`Seat ${i + 1}`}>
             <button type="button" className={s.fixed ? '' : 'on'} aria-pressed={!s.fixed} onClick={() => set(i, { fixed: false })}>
               Player's choice
             </button>
             <button type="button" className={s.fixed ? 'on' : ''} aria-pressed={s.fixed} onClick={() => set(i, { fixed: true })}>
               Fixed
             </button>
-          </div>
+          </fieldset>
           {s.fixed && (
             <select aria-label={`Game for seat ${i + 1}`} value={s.game} onChange={(e) => set(i, { game: e.target.value })}>
               <option value="">{games ? 'Pick a game' : 'Loading games…'}</option>
@@ -129,7 +129,7 @@ export function RulesForm({ draft, games, onChange }: { draft: LobbyDraft; games
   const toggle = (name: string, on: boolean) =>
     onChange({ ...draft, games: on ? [...draft.games, name] : draft.games.filter((g) => g !== name) });
   return (
-    <div className="lobby-rules">
+    <fieldset className="lobby-rules" aria-label="Which games players may pick">
       <label className="check">
         <input type="radio" name="limit" checked={draft.limit === 'any'} onChange={() => onChange({ ...draft, limit: 'any' })} />
         Any game in the catalogue
@@ -139,17 +139,21 @@ export function RulesForm({ draft, games, onChange }: { draft: LobbyDraft; games
         Only these games
       </label>
       {draft.limit === 'list' && (
-        <div className="game-checks">
+        <>
           {(games ?? []).length === 0 && <p className="muted small">{games ? 'No game has a live version yet.' : 'Loading games…'}</p>}
-          {(games ?? []).map((g) => (
-            <label key={g.name} className="check">
-              <input type="checkbox" checked={draft.games.includes(g.name)} onChange={(e) => toggle(g.name, e.target.checked)} />
-              {g.name}
-            </label>
-          ))}
-        </div>
+          <ul className="game-checks">
+            {(games ?? []).map((g) => (
+              <li key={g.name}>
+                <label className="check">
+                  <input type="checkbox" checked={draft.games.includes(g.name)} onChange={(e) => toggle(g.name, e.target.checked)} />
+                  {g.name}
+                </label>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
-    </div>
+    </fieldset>
   );
 }
 
