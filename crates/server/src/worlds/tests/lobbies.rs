@@ -859,9 +859,9 @@ async fn join_route_writes_past_the_burst_get_429() {
     assert_eq!(on(&app, &l, "GET", "", As::Guest(""), "").await.0, 200);
 }
 
-/// A lobby opened again after its generation failed still counts toward its host's cap of
-/// open lobbies: reopening is allowed (the players' seats are kept), and the host cannot make
-/// another until one is generated or expires.
+/// A lobby opened again after its generation failed counts toward its host's cap of open
+/// lobbies: reopening is always allowed (the players' seats are kept, even past the cap), and
+/// it counts, so the host cannot make another until one is generated or expires.
 #[tokio::test]
 async fn a_reopened_lobby_counts_toward_the_hosts_cap() {
     let (w, app, [ann, bob, _]) = lobby_host("lobby-reopen-cap").await;
@@ -869,14 +869,16 @@ async fn a_reopened_lobby_counts_toward_the_hosts_cap() {
     let (status, v) = on(&app, &l, "POST", "/generate", As::Account(&ann), "").await;
     assert_eq!(status, 200, "{v}");
     let world = v["world"].as_str().unwrap().to_owned();
+    // One under the cap while the lobby is started.
     let max = Limits::DESIGN.lobby_open_per_account_max;
-    for _ in 0..max {
+    for _ in 0..max - 1 {
         made(&app, &ann, json!({"seats": [{}]})).await;
     }
     let mut status = done(&w, &world).await;
     (status["status"], status["error"]) = (json!("failed"), json!("boom"));
     w.db().job_put(&world, log::JobState::Failed, &status.to_string()).await.unwrap();
-    assert_eq!(read(&app, &l, &ann).await["state"], "open", "reopened past the cap");
+    assert_eq!(read(&app, &l, &ann).await["state"], "open", "reopened");
+    // The reopened lobby is the one that fills the cap.
     let one = json!({"seats": [{}]}).to_string();
     let (status, v) = ask(&app, "POST", "/api/lobbies", &ann, &one).await;
     assert_eq!(status, 409, "{v}");
