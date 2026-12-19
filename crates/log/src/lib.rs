@@ -1065,40 +1065,62 @@ pub struct StoredLobby {
     pub rev: u64,
     /// The lobby, as JSON text; the store never reads inside it.
     pub doc: String,
+    /// Seconds since it was made or last written.
+    pub idle_secs: u64,
+}
+
+/// How [`LobbyStore::lobby_create`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LobbyMade {
+    /// Stored at revision 0.
+    Made,
+    /// Another lobby has that key.
+    Taken,
+    /// The host already has its cap of open lobbies.
+    Full,
 }
 
 /// Lobbies: one document each, written whole and only over the revision the writer read, so
-/// two writes over one read leave one and the other reads again.
+/// two writes over one read leave one and the other reads again. Each records its host
+/// (an account subject) and whether it is open, so a host's open lobbies can be capped and
+/// idle ones expired.
 pub trait LobbyStore: Send + Sync + 'static {
-    /// Store a new lobby `id` at revision 0; false when that id is taken.
+    /// Store a new open lobby `key` of `host` at revision 0. First the host's open lobbies
+    /// idle for `idle_max` or longer are removed; then, when `open_max` or more remain open,
+    /// nothing is stored ([`LobbyMade::Full`]).
     ///
     /// # Errors
     /// The store failing.
     fn lobby_create(
         &self,
-        id: &str,
+        key: &str,
+        host: &str,
         doc: &str,
-    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+        open_max: usize,
+        idle_max: core::time::Duration,
+    ) -> impl Future<Output = Result<LobbyMade, StoreError>> + Send;
 
-    /// Lobby `id`, if stored.
+    /// Lobby `key`, if stored.
     ///
     /// # Errors
     /// The store failing.
     fn lobby_get(
         &self,
-        id: &str,
+        key: &str,
     ) -> impl Future<Output = Result<Option<StoredLobby>, StoreError>> + Send;
 
-    /// Replace lobby `id` with `doc` when its revision is still `rev`, which then goes up by
-    /// one; false (nothing written) when it is not, or there is no such lobby.
+    /// Replace lobby `key` with `doc` (still `open` or not) when its revision is still `rev`,
+    /// which then goes up by one; false (nothing written) when it is not, or there is no such
+    /// lobby.
     ///
     /// # Errors
     /// The store failing.
     fn lobby_put(
         &self,
-        id: &str,
+        key: &str,
         rev: u64,
         doc: &str,
+        open: bool,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send;
 }
 

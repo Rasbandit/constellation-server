@@ -210,7 +210,7 @@ pub struct Limits {
     pub catalogue_check_concurrency: usize,
     /// Most seats one lobby has (design value, issue 262).
     pub lobby_seats_max: usize,
-    /// Longest connection (slot) name a lobby seat takes, in characters (design value: the
+    /// Longest connection name a lobby seat takes, in characters (design value: the
     /// generator's own cap on a player name).
     pub lobby_name_max_chars: usize,
     /// Largest body of a lobby seat's options, in bytes (design value).
@@ -221,6 +221,14 @@ pub struct Limits {
     /// Times a lobby change reads the lobby again when another change landed in between
     /// (design value: each retry follows a change that succeeded).
     pub lobby_write_tries: usize,
+    /// Most open (not yet generated) lobbies one account hosts at once (design value).
+    pub lobby_open_per_account_max: usize,
+    /// Seconds an open lobby may go unchanged before it expires (design value: a week).
+    pub lobby_idle_expiry_secs: u64,
+    /// Seconds a lobby's generate may take to queue its world before a reader that finds no
+    /// world takes it as lost and opens the lobby again for a retry (design value: queueing
+    /// copies the chosen files, a few seconds).
+    pub lobby_start_grace_secs: u64,
     /// Times a package publish reads the name's versions and checks its ids against them
     /// when another version was published in between (design value: each retry follows a
     /// publish that succeeded, so more than a few in a row means a flood).
@@ -441,6 +449,9 @@ impl Limits {
         lobby_options_max_bytes: 64 * 1024,
         lobby_options_cache_max: 256,
         lobby_write_tries: 8,
+        lobby_open_per_account_max: 5,
+        lobby_idle_expiry_secs: 7 * 24 * 60 * 60,
+        lobby_start_grace_secs: 60,
         package_publish_tries: 3,
         manifest_check_concurrency: 2,
         fill_memory_bytes: 1024 * 1024 * 1024,
@@ -508,8 +519,8 @@ impl Limits {
         if self.lobby_seats_max == 0 || self.lobby_name_max_chars == 0 {
             return Err("lobby_seats_max and lobby_name_max_chars must be at least 1");
         }
-        if self.lobby_write_tries == 0 {
-            return Err("lobby_write_tries must be at least 1");
+        if self.lobby_write_tries == 0 || self.lobby_open_per_account_max == 0 {
+            return Err("lobby_write_tries and lobby_open_per_account_max must be at least 1");
         }
         if self.fill_worker_jobs == 0 {
             return Err("fill_worker_jobs must be at least 1");

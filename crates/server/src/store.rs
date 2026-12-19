@@ -3,9 +3,9 @@
 
 use log::{
     AccountStore, BlobKey, BlobStore, CatalogueStore, Game, GameVersion, JobState, JobStore,
-    LobbyStore, ManifestRecord, ManifestStore, MemLogStore, NewVersion, OwnedRoom, OwnerRemoved,
-    PackagePut, PackageStore, PackageVersion, PgLogStore, StoreError, StoredLobby, UploadKind,
-    UploadRecord, UploadStore, VersionAdded, VersionState,
+    LobbyMade, LobbyStore, ManifestRecord, ManifestStore, MemLogStore, NewVersion, OwnedRoom,
+    OwnerRemoved, PackagePut, PackageStore, PackageVersion, PgLogStore, StoreError, StoredLobby,
+    UploadKind, UploadRecord, UploadStore, VersionAdded, VersionState,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,21 +33,29 @@ impl Db {
         matches!(self, Self::Pg(_))
     }
 
-    pub(crate) async fn lobby_create(&self, id: &str, doc: &str) -> Result<bool, StoreError> {
-        on!(self, s => s.lobby_create(id, doc).await)
+    pub(crate) async fn lobby_create(
+        &self,
+        key: &str,
+        host: &str,
+        doc: &str,
+        open_max: usize,
+        idle_max: Duration,
+    ) -> Result<LobbyMade, StoreError> {
+        on!(self, s => s.lobby_create(key, host, doc, open_max, idle_max).await)
     }
 
-    pub(crate) async fn lobby_get(&self, id: &str) -> Result<Option<StoredLobby>, StoreError> {
-        on!(self, s => s.lobby_get(id).await)
+    pub(crate) async fn lobby_get(&self, key: &str) -> Result<Option<StoredLobby>, StoreError> {
+        on!(self, s => s.lobby_get(key).await)
     }
 
     pub(crate) async fn lobby_put(
         &self,
-        id: &str,
+        key: &str,
         rev: u64,
         doc: &str,
+        open: bool,
     ) -> Result<bool, StoreError> {
-        on!(self, s => s.lobby_put(id, rev, doc).await)
+        on!(self, s => s.lobby_put(key, rev, doc, open).await)
     }
 
     pub(crate) async fn upload_put(&self, r: &UploadRecord, b: &[u8]) -> Result<(), StoreError> {
