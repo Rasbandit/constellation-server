@@ -229,7 +229,7 @@ describe('starting a lobby', () => {
   });
 
   it('shows a game picker only for fixed seats, and the list only when limited', () => {
-    const games = [{ name: 'Starfall Keep', description: '', created_by: 'x' }];
+    const games = [{ name: 'Starfall Keep', description: '', created_by: 'x', approved: true, review_flags: [] }];
     const d = draft({ seats: [{ fixed: true, game: '' }, { fixed: false, game: '' }] });
     expect(html(<SeatRows draft={d} games={games} onChange={() => undefined} />).match(/<select/g)).toHaveLength(1);
     expect(html(<RulesForm draft={d} games={games} onChange={() => undefined} />)).not.toContain('Starfall Keep');
