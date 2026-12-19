@@ -14,7 +14,7 @@ bun --bun run test   # vitest: readiness rules and the stub API
 bun --bun run build  # type-check and bundle
 ```
 
-The seeded rooms use the admin key `demo-admin`. The stub hands every room's admin key to the home page so you can open each admin view. The seeded lobby is `/lobby/5eed10bb7c0f4a2e9d3c6b1a8f7e6d5c`: you host it, two demo players sit in it and seat 3 is free.
+The seeded rooms use the admin key `demo-admin`. The stub hands every room's admin key to the home page so you can open each admin view. The seeded lobby is `/j/seedlobby2#seeded-invite-secret`: you host it, two demo players sit in it and seat 3 is free. The stub caller is the account `you`; a request with an `X-Guest-Key` header the stub did not issue acts as a new guest (the claim needs a name and answers with `guest_key`).
 
 ## Pages
 
@@ -22,8 +22,8 @@ The seeded rooms use the admin key `demo-admin`. The stub hands every room's adm
 |---|---|---|
 | `/` | everyone | Create or join a room; active and closed rooms with who is online and who is done |
 | `/create` | host | Room name and rules, player YAMLs (or a player with game defaults), APWorlds. A checklist shows what blocks generation: missing APWorlds per game, duplicate world versions, unreadable YAMLs, empty, padded, overlong or duplicate connection names. Connection names are editable inline. |
-| `/lobby/new` | host | Start a lobby: how many seats, each one open (the player picks) or fixed to a catalogue game, and what open seats may pick (any catalogue game or a list, and whether players may upload their own `.apworld`). |
-| `/lobby/:id` | players | The lobby link. Players claim a seat, pick their game (catalogue search or an upload), set the connection name and the game's options (simple ones first, the rest under "More options"), and say they are ready. The host generates once every seat is held, has a game and is ready; the page then waits for the room and links to it. Read again every 3 s while open. |
+| `/lobby/new` | host (signed in) | Start a lobby: how many seats, each one the player's choice or fixed to a catalogue game, and what player's-choice seats may pick (any catalogue game or a list). You land on the join link. |
+| `/j/:key#secret` | anyone with the link | The join link; the invite secret is in the URL fragment and goes in `X-Invite-Secret`. Accounts and guests (who give a display name; the server's `guest_key` is kept in localStorage and sent as `X-Guest-Key`) claim a seat, pick a game from the catalogue, set the connection name and the game's options (simple ones first, the rest under "More options"), and say they are ready. The host can lock and unlock options, edit a held seat's options and generate once every seat is held, has a game and is ready. Read again every 3 s while open; an answer with a lower `rev` than the one shown is ignored. |
 | `/rooms/:id` | players | Connect details (server, player name, password) with copy buttons; "I am" picks your player (kept in this browser) and personalises the page: your progress, items sent to you highlighted, hints split into "you are looking for" and "in your world for others", and hint status you can set. Live feed with filters; chat. |
 | `/rooms/:id/admin` | host | Room stats, pause, resume, close (with confirmation). Per player: send item (autocomplete from the game's item list), give a free hint, rename, set player password, release, collect, disconnect (each destructive action asks twice). Editable rules with a save bar, broadcast, and a log of every host action. |
 
@@ -50,13 +50,14 @@ Types are in `src/api/types.ts`. Names follow CWP v1 (`crates/proto/schema/cwp-v
 | PUT | `/api/apworlds?name=<file>` | raw `.apworld` | 201 (200 if already stored) `{id, name, bytes, module, game, world_version, ...}` |
 | PUT | `/api/yamls?name=<file>` | raw `.yaml` | 201 (200 if already stored) `{id, name, bytes, players: [{name, game}]}` |
 | PUT | `/api/manifests?name=<file>` | raw `.json` manifest | 201 (200 if already stored) `{id, name, bytes, game, version, items, locations}` |
-| POST | `/api/lobbies` | `{ seats: [{ fixed }], rules: { games, uploads } }` | 201, the lobby view (`src/api/lobby.ts`) |
-| GET | `/api/lobbies/:id` | | the lobby view |
-| POST | `/api/lobbies/:id/seats/:n/claim`, `/leave`, `/ready`, `/unready` | | the lobby view |
-| PUT | `/api/lobbies/:id/seats/:n/game` | `{ catalogue }` or `{ upload }` | the lobby view |
-| GET | `/api/lobbies/:id/seats/:n/options` | | `{ game, options: [declaration] }` |
-| PUT | `/api/lobbies/:id/seats/:n/options` | `{ name, options }` | the lobby view |
-| POST | `/api/lobbies/:id/generate` | | the lobby view, `state: "started"` and `world` set |
+| POST | `/api/lobbies` | `{ seats: [{ fixed }], rules: { games } }` (signed in) | 201, the lobby view (`src/api/lobby.ts`) with `invite_secret` |
+| GET | `/api/lobbies/:key` | header `X-Invite-Secret` (every route below too; missing or wrong is 404) | the lobby view |
+| POST | `/api/lobbies/:key/seats/:n/claim` | `{ name }` (required for guests) | the lobby view, plus `guest_key` for a new guest |
+| POST | `/api/lobbies/:key/seats/:n/leave`, `/ready`, `/unready`, `/api/lobbies/:key/lock`, `/unlock` | | the lobby view |
+| PUT | `/api/lobbies/:key/seats/:n/game` | `{ catalogue }` | the lobby view |
+| GET | `/api/lobbies/:key/seats/:n/options` | | `{ game, options: [declaration] }` |
+| PUT | `/api/lobbies/:key/seats/:n/options` | `{ name, options }` | the lobby view |
+| POST | `/api/lobbies/:key/generate` | | the lobby view, `state: "started"` and `world` set |
 | GET | `/api/worlds/:id` | | the world job's status (stub: only for rooms a lobby made) |
 | GET | `/api/rooms` | | `RoomSummary[]` |
 | POST | `/api/rooms/check` | `CreateRoomRequest` | readiness checks |

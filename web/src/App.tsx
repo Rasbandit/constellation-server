@@ -57,7 +57,7 @@ export function App() {
           <Route path="/signup" element={<AuthPage mode="signup" />} />
           <Route path="/create" element={<RequireSession><CreateRoom /></RequireSession>} />
           <Route path="/lobby/new" element={<RequireSession><NewLobby /></RequireSession>} />
-          <Route path="/lobby/:id" element={<RequireSession><LobbyPage /></RequireSession>} />
+          <Route path="/j/:key" element={<LobbyPage />} />
           <Route path="/games" element={<RequireSession><Games /></RequireSession>} />
           <Route path="/games/:name" element={<RequireSession><GamePage /></RequireSession>} />
           <Route path="/admins" element={<RequireSession><Admins /></RequireSession>} />

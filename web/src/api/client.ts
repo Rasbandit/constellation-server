@@ -1,6 +1,6 @@
 import { markSignedOut } from './account';
 import { liveVersion, type Game, type GameList, type GamePage } from './catalogue';
-import type { Lobby, NewLobby, SeatOptions, WorldStatus } from './lobby';
+import { rememberGuestKey, storedGuestKey, type Lobby, type LobbyRef, type NewLobby, type SeatOptions, type WorldStatus } from './lobby';
 import { toHint, toRoom, type RoomView } from './roomView';
 import { toApWorld, toManifest, toPlayers, type ApWorldRecord, type ManifestRecord, type YamlRecord } from './uploads';
 import type {
@@ -58,6 +58,17 @@ async function call<T>(method: string, path: string, opts: { body?: unknown; raw
 }
 
 const enc = encodeURIComponent;
+
+/** A lobby call: the invite secret, and the guest key when this browser has one; a new guest key is kept. */
+function lobbyCall<T>(r: LobbyRef, method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { 'X-Invite-Secret': r.secret };
+  const guest = storedGuestKey();
+  if (guest) headers['X-Guest-Key'] = guest;
+  return call<T>(method, `/api/lobbies/${enc(r.key)}${path}`, { body, headers }).then((out) => {
+    if (out && typeof out === 'object') rememberGuestKey(out);
+    return out;
+  });
+}
 
 // Set by vite.config.ts when the dev server proxies /api/worlds to the server's admin API.
 declare const __CONSTELLATION_ADMIN_API__: boolean | undefined;
@@ -192,20 +203,21 @@ export const api = {
     addOwner: (game: string, name: string) => call<GamePage>('PUT', `/api/games/${enc(game)}/owners/${enc(name)}`),
     removeOwner: (game: string, name: string) => call<GamePage>('DELETE', `/api/games/${enc(game)}/owners/${enc(name)}`),
   },
-  /** Lobbies: seats each player claims, with their own game and options (issue #262). */
+  /** Lobbies: seats each player claims, with their own game and options. */
   lobby: {
     create: (req: NewLobby) => call<Lobby>('POST', '/api/lobbies', { body: req }),
-    get: (id: string) => call<Lobby>('GET', `/api/lobbies/${enc(id)}`),
-    claim: (id: string, n: number) => call<Lobby>('POST', `/api/lobbies/${enc(id)}/seats/${n}/claim`),
-    leave: (id: string, n: number) => call<Lobby>('POST', `/api/lobbies/${enc(id)}/seats/${n}/leave`),
-    setGame: (id: string, n: number, game: { catalogue: string } | { upload: string }) =>
-      call<Lobby>('PUT', `/api/lobbies/${enc(id)}/seats/${n}/game`, { body: game }),
-    options: (id: string, n: number) => call<SeatOptions>('GET', `/api/lobbies/${enc(id)}/seats/${n}/options`),
-    saveOptions: (id: string, n: number, name: string, options: Record<string, unknown>) =>
-      call<Lobby>('PUT', `/api/lobbies/${enc(id)}/seats/${n}/options`, { body: { name, options } }),
-    ready: (id: string, n: number) => call<Lobby>('POST', `/api/lobbies/${enc(id)}/seats/${n}/ready`),
-    unready: (id: string, n: number) => call<Lobby>('POST', `/api/lobbies/${enc(id)}/seats/${n}/unready`),
-    generate: (id: string) => call<Lobby>('POST', `/api/lobbies/${enc(id)}/generate`),
+    get: (r: LobbyRef) => lobbyCall<Lobby>(r, 'GET', ''),
+    claim: (r: LobbyRef, n: number, name?: string) => lobbyCall<Lobby>(r, 'POST', `/seats/${n}/claim`, name === undefined ? undefined : { name }),
+    leave: (r: LobbyRef, n: number) => lobbyCall<Lobby>(r, 'POST', `/seats/${n}/leave`),
+    setGame: (r: LobbyRef, n: number, catalogue: string) => lobbyCall<Lobby>(r, 'PUT', `/seats/${n}/game`, { catalogue }),
+    options: (r: LobbyRef, n: number) => lobbyCall<SeatOptions>(r, 'GET', `/seats/${n}/options`),
+    saveOptions: (r: LobbyRef, n: number, name: string, options: Record<string, unknown>) =>
+      lobbyCall<Lobby>(r, 'PUT', `/seats/${n}/options`, { name, options }),
+    ready: (r: LobbyRef, n: number) => lobbyCall<Lobby>(r, 'POST', `/seats/${n}/ready`),
+    unready: (r: LobbyRef, n: number) => lobbyCall<Lobby>(r, 'POST', `/seats/${n}/unready`),
+    lock: (r: LobbyRef) => lobbyCall<Lobby>(r, 'POST', '/lock'),
+    unlock: (r: LobbyRef) => lobbyCall<Lobby>(r, 'POST', '/unlock'),
+    generate: (r: LobbyRef) => lobbyCall<Lobby>(r, 'POST', '/generate'),
   },
   /** A world job's status (`GET /api/worlds/:id`); the stub answers it for rooms it made from a lobby. */
   world: (id: string) => call<WorldStatus>('GET', `/api/worlds/${enc(id)}`),

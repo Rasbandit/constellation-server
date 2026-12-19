@@ -7,6 +7,10 @@ import { api, liveGames } from './client';
 import {
   allowedGames,
   canClaim,
+  joinPath,
+  newestLobby,
+  secretFromHash,
+  storedGuestKey,
   draftProblems,
   draftToRequest,
   formValues,
@@ -28,9 +32,10 @@ import {
 afterEach(() => vi.unstubAllGlobals());
 
 function server(...replies: unknown[]) {
-  const calls: { method: string; path: string; body?: unknown }[] = [];
+  const calls: { method: string; path: string; body?: unknown; headers: Record<string, string> }[] = [];
   vi.stubGlobal('fetch', async (path: string, init: RequestInit = {}) => {
-    calls.push({ method: init.method ?? 'GET', path, body: init.body ? JSON.parse(String(init.body)) : undefined });
+    const { 'Content-Type': _type, ...headers } = (init.headers ?? {}) as Record<string, string>;
+    calls.push({ method: init.method ?? 'GET', path, body: init.body ? JSON.parse(String(init.body)) : undefined, headers });
     return new Response(JSON.stringify(replies.shift() ?? {}), { status: 200 });
   });
   return calls;
@@ -133,16 +138,37 @@ const seat = (n: number, extra: Partial<Seat> = {}): Seat => ({
 });
 const sk = { catalogue: 'Starfall Keep', version: '1.2.0', apworld: 'a1' };
 const lobby = (seats: Seat[], extra: Partial<Lobby> = {}): Lobby => ({
-  id: 'abc',
+  key: 'abcde23456',
+  rev: 1,
   host: 'you',
   you_host: true,
   state: 'open',
   world: null,
-  rules: { games: null, uploads: true },
+  error: null,
+  options_locked: false,
+  rules: { games: null },
   seats,
   ...extra,
 });
 const readySeat = (n: number, player: string) => seat(n, { player, game: sk, game_name: 'Starfall Keep', name: player, ready: true });
+
+describe('stale lobby answers', () => {
+  const at = (rev: number, extra: Partial<Lobby> = {}) => lobby([seat(1)], { rev, ...extra });
+
+  it('ignores an older answer that arrives after a newer one', () => {
+    const claimed = at(5, { seats: [seat(1, { player: 'you', you: true })] });
+    const slowPoll = at(4);
+    expect(newestLobby(claimed, slowPoll)).toBe(claimed);
+  });
+
+  it('takes a newer or equal rev, the first answer, and any answer for another lobby', () => {
+    const shown = at(5);
+    expect(newestLobby(shown, at(6))).toEqual(at(6));
+    expect(newestLobby(shown, at(5, { error: 'x' })).error).toBe('x');
+    expect(newestLobby(undefined, at(1))).toEqual(at(1));
+    expect(newestLobby(shown, { ...at(1), key: 'zzzzz22222' }).key).toBe('zzzzz22222');
+  });
+});
 
 describe('the lobby view', () => {
   it('lets you claim a free seat only while you hold none and the lobby is open', () => {
@@ -161,16 +187,15 @@ describe('the lobby view', () => {
     expect(generateBlockers(lobby([readySeat(1, 'a')], { state: 'started' }))).toHaveLength(1);
   });
 
-  it('names a seat game by catalogue version or by the uploaded file', () => {
+  it('names a seat game by catalogue and version', () => {
     expect(seatGameLabel(seat(1, { game: sk }))).toBe('Starfall Keep 1.2.0');
-    expect(seatGameLabel(seat(1, { game: { upload: 'u', file: 'mine.apworld' }, game_name: 'Mine' }))).toBe('Mine (mine.apworld)');
     expect(seatGameLabel(seat(1))).toBeNull();
   });
 
   it('filters catalogue games by the lobby rules, ignoring case', () => {
     const games = ['Starfall Keep', 'Tidewater Farm'].map((name) => ({ name }));
-    expect(allowedGames(games, { games: null, uploads: true })).toHaveLength(2);
-    expect(allowedGames(games, { games: ['starfall keep'], uploads: false }).map((g) => g.name)).toEqual(['Starfall Keep']);
+    expect(allowedGames(games, { games: null })).toHaveLength(2);
+    expect(allowedGames(games, { games: ['starfall keep'] }).map((g) => g.name)).toEqual(['Starfall Keep']);
   });
 
   it('knows when a started lobby’s room is up', () => {
@@ -182,7 +207,7 @@ describe('the lobby view', () => {
 });
 
 describe('starting a lobby', () => {
-  const draft = (extra: Partial<LobbyDraft> = {}): LobbyDraft => ({ ...resizeDraft({ seats: [], limit: 'any', games: [], uploads: true }, 2), ...extra });
+  const draft = (extra: Partial<LobbyDraft> = {}): LobbyDraft => ({ ...resizeDraft({ seats: [], limit: 'any', games: [] }, 2), ...extra });
 
   it('grows and shrinks the seats, within 1 to 30', () => {
     const d = draft({ seats: [{ fixed: true, game: 'A' }, { fixed: false, game: '' }] });
@@ -198,9 +223,9 @@ describe('starting a lobby', () => {
   });
 
   it('builds the request the server takes', () => {
-    const d = draft({ seats: [{ fixed: true, game: 'A' }, { fixed: false, game: 'ignored' }], limit: 'list', games: ['B'], uploads: false });
-    expect(draftToRequest(d)).toEqual({ seats: [{ fixed: 'A' }, { fixed: null }], rules: { games: ['B'], uploads: false } });
-    expect(draftToRequest(draft()).rules).toEqual({ games: null, uploads: true });
+    const d = draft({ seats: [{ fixed: true, game: 'A' }, { fixed: false, game: 'ignored' }], limit: 'list', games: ['B'] });
+    expect(draftToRequest(d)).toEqual({ seats: [{ fixed: 'A' }, { fixed: null }], rules: { games: ['B'] } });
+    expect(draftToRequest(draft()).rules).toEqual({ games: null });
   });
 
   it('shows a game picker only for fixed seats, and the list only when limited', () => {
@@ -213,35 +238,61 @@ describe('starting a lobby', () => {
 });
 
 describe('the lobby api calls', () => {
-  it('calls every lobby route with the right method, path and body', async () => {
+  const ref = { key: 'abcde23456', secret: 'sh' };
+  const at = '/api/lobbies/abcde23456';
+  const secret = { 'X-Invite-Secret': 'sh' };
+
+  it('calls every lobby route with the right method, path, body and invite secret', async () => {
     const calls = server();
-    const id = 'ab12';
-    await api.lobby.create({ seats: [{ fixed: null }], rules: { games: null, uploads: true } });
-    await api.lobby.get(id);
-    await api.lobby.claim(id, 2);
-    await api.lobby.leave(id, 2);
-    await api.lobby.setGame(id, 2, { catalogue: 'Starfall Keep' });
-    await api.lobby.setGame(id, 2, { upload: 'u1' });
-    await api.lobby.options(id, 2);
-    await api.lobby.saveOptions(id, 2, 'Kes', { goal: 'b' });
-    await api.lobby.ready(id, 2);
-    await api.lobby.unready(id, 2);
-    await api.lobby.generate(id);
+    await api.lobby.create({ seats: [{ fixed: null }], rules: { games: null } });
+    await api.lobby.get(ref);
+    await api.lobby.claim(ref, 2);
+    await api.lobby.claim(ref, 2, 'Kes');
+    await api.lobby.leave(ref, 2);
+    await api.lobby.setGame(ref, 2, 'Starfall Keep');
+    await api.lobby.options(ref, 2);
+    await api.lobby.saveOptions(ref, 2, 'Kes', { goal: 'b' });
+    await api.lobby.ready(ref, 2);
+    await api.lobby.unready(ref, 2);
+    await api.lobby.lock(ref);
+    await api.lobby.unlock(ref);
+    await api.lobby.generate(ref);
     await api.world('w1');
+    const route = (method: string, path: string, body?: unknown) => ({ method, path: at + path, body, headers: secret });
     expect(calls).toEqual([
-      { method: 'POST', path: '/api/lobbies', body: { seats: [{ fixed: null }], rules: { games: null, uploads: true } } },
-      { method: 'GET', path: '/api/lobbies/ab12', body: undefined },
-      { method: 'POST', path: '/api/lobbies/ab12/seats/2/claim', body: undefined },
-      { method: 'POST', path: '/api/lobbies/ab12/seats/2/leave', body: undefined },
-      { method: 'PUT', path: '/api/lobbies/ab12/seats/2/game', body: { catalogue: 'Starfall Keep' } },
-      { method: 'PUT', path: '/api/lobbies/ab12/seats/2/game', body: { upload: 'u1' } },
-      { method: 'GET', path: '/api/lobbies/ab12/seats/2/options', body: undefined },
-      { method: 'PUT', path: '/api/lobbies/ab12/seats/2/options', body: { name: 'Kes', options: { goal: 'b' } } },
-      { method: 'POST', path: '/api/lobbies/ab12/seats/2/ready', body: undefined },
-      { method: 'POST', path: '/api/lobbies/ab12/seats/2/unready', body: undefined },
-      { method: 'POST', path: '/api/lobbies/ab12/generate', body: undefined },
-      { method: 'GET', path: '/api/worlds/w1', body: undefined },
+      { method: 'POST', path: '/api/lobbies', body: { seats: [{ fixed: null }], rules: { games: null } }, headers: {} },
+      route('GET', ''),
+      route('POST', '/seats/2/claim'),
+      route('POST', '/seats/2/claim', { name: 'Kes' }),
+      route('POST', '/seats/2/leave'),
+      route('PUT', '/seats/2/game', { catalogue: 'Starfall Keep' }),
+      route('GET', '/seats/2/options'),
+      route('PUT', '/seats/2/options', { name: 'Kes', options: { goal: 'b' } }),
+      route('POST', '/seats/2/ready'),
+      route('POST', '/seats/2/unready'),
+      route('POST', '/lock'),
+      route('POST', '/unlock'),
+      route('POST', '/generate'),
+      { method: 'GET', path: '/api/worlds/w1', body: undefined, headers: {} },
     ]);
+  });
+
+  it('keeps the guest key a claim hands out and sends it on every later call', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
+    const calls = server({ ...lobby([seat(1)]), guest_key: 'g-123' }, lobby([seat(1)]));
+    expect(storedGuestKey()).toBeNull();
+    await api.lobby.claim(ref, 1, 'Kes');
+    expect(storedGuestKey()).toBe('g-123');
+    await api.lobby.get(ref);
+    expect(calls[0].headers).toEqual(secret);
+    expect(calls[1].headers).toEqual({ ...secret, 'X-Guest-Key': 'g-123' });
+  });
+
+  it('builds the join link with the secret in the fragment and reads it back', () => {
+    expect(joinPath('abcde23456', 'sh')).toBe('/j/abcde23456#sh');
+    expect(secretFromHash('#sh')).toBe('sh');
+    expect(secretFromHash('')).toBe('');
   });
 
   it('lists only catalogue games with a live version', async () => {
@@ -308,6 +359,28 @@ describe('the lobby page', () => {
     expect(out).toMatch(/<button[^>]*disabled[^>]*>Generate/);
     expect(out).toContain('Seat 2 has no player yet.');
     expect(html(<HostBox lobby={lobby([readySeat(1, 'a')])} act={act} />)).not.toMatch(/<button[^>]*disabled[^>]*>Generate/);
+  });
+
+  it('lets the host lock and unlock the options', () => {
+    expect(html(<HostBox lobby={lobby([readySeat(1, 'a')])} act={act} />)).toContain('>Lock options<');
+    expect(html(<HostBox lobby={lobby([readySeat(1, 'a')], { options_locked: true })} act={act} />)).toContain('>Unlock options<');
+  });
+
+  it('asks a guest for a name before they claim, and an account for none', () => {
+    const l = lobby([seat(1)], { you_host: false });
+    expect(html(<SeatTable lobby={l} act={act} guest />)).toContain('Your name');
+    expect(html(<SeatTable lobby={l} act={act} />)).not.toContain('Your name');
+  });
+
+  it('lets a holder edit nothing while locked, but the host can edit a held seat', () => {
+    const mine = seat(1, { player: 'you', you: true, name: 'you', game: sk, game_name: 'Starfall Keep' });
+    const locked = lobby([mine], { options_locked: true, you_host: false });
+    expect(html(<SeatForm lobby={locked} seat={mine} games={[]} decls={[toggle]} act={act} />)).toMatch(/<fieldset[^>]*disabled/);
+    const theirs = seat(2, { player: 'kes', name: 'kes', game: sk, game_name: 'Starfall Keep' });
+    const hostView = lobby([mine, theirs], { options_locked: true });
+    const out = html(<SeatForm lobby={hostView} seat={theirs} games={[]} decls={[toggle]} act={act} />);
+    expect(out).not.toMatch(/<fieldset[^>]*disabled/);
+    expect(out).not.toContain('>Ready<');
   });
 
   it('shows only the host the Generate box', () => {

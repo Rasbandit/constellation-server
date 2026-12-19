@@ -4,16 +4,23 @@ import { openEventStream } from '../api/sse';
 import { applyEvent, FEED_LINES, type RoomEvent } from '../api/roomView';
 import type { FeedItem, Hint, Room } from '../api/types';
 
-/** Loads a value once and on demand; keeps the last good value while reloading. */
-export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
+/**
+ * Loads a value once and on demand; keeps the last good value while reloading. `keep` picks
+ * what to show when a value arrives (from a reload or `setData`), given the one shown now:
+ * a view that carries a revision uses it to drop a slow, older answer.
+ */
+export function useLoad<T>(load: () => Promise<T>, deps: unknown[], keep: (current: T | undefined, incoming: T) => T = (_, incoming) => incoming) {
   const [data, setData] = useState<T | undefined>();
   const [error, setError] = useState<Error | undefined>();
   const loadRef = useRef(load);
   loadRef.current = load;
+  const keepRef = useRef(keep);
+  keepRef.current = keep;
+  const put = useCallback((d: T) => setData((cur) => keepRef.current(cur, d)), []);
   const reload = useCallback(() => {
     loadRef.current().then(
       (d) => {
-        setData(d);
+        put(d);
         setError(undefined);
       },
       (e: Error) => setError(e),
@@ -21,7 +28,7 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   useEffect(reload, [reload]);
-  return { data, error, reload, setData };
+  return { data, error, reload, setData: put };
 }
 
 /** `closed`: the browser gave up on the stream (the server refused it); a reload starts over. */

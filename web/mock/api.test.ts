@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CreateRoomRequest, Room, RoomSummary } from '../src/api/types';
 import { handle } from './plugin';
 import { DEMO_ADMIN_KEY, GENERATE_MS } from './store';
-import { SEEDED_LOBBY } from './lobbies';
+import { SEEDED_LOBBY, SEEDED_SECRET } from './lobbies';
 import type { Lobby, SeatOptions } from '../src/api/lobby';
 
 let server: Server;
@@ -145,8 +145,8 @@ describe('stub catalogue', () => {
 });
 
 describe('stub lobbies', () => {
-  const lobbyCall = async (method: string, path: string, body?: unknown) => {
-    const res = await json(method, path, body);
+  const lobbyCall = async (method: string, path: string, body?: unknown, headers: Record<string, string> = { 'X-Invite-Secret': SEEDED_SECRET }) => {
+    const res = await json(method, path, body, headers);
     return { status: res.status, body: await res.json() };
   };
 
@@ -154,60 +154,95 @@ describe('stub lobbies', () => {
     const { status, body } = await lobbyCall('GET', `/api/lobbies/${SEEDED_LOBBY}`);
     expect(status).toBe(200);
     const l = body as Lobby;
-    expect(l).toMatchObject({ host: 'you', you_host: true, state: 'open', world: null });
+    expect(l).toMatchObject({ key: SEEDED_LOBBY, rev: 1, host: 'you', you_host: true, state: 'open', world: null, options_locked: false, invite_secret: SEEDED_SECRET });
     expect(l.seats.map((s) => s.player)).toEqual(['kestrel', 'juniper', null]);
-    expect((await lobbyCall('GET', '/api/lobbies/nope')).status).toBe(404);
+  });
+
+  it('answers 404 for a missing or wrong invite secret and an unknown key', async () => {
+    expect((await lobbyCall('GET', `/api/lobbies/${SEEDED_LOBBY}`, undefined, {})).status).toBe(404);
+    expect((await lobbyCall('GET', `/api/lobbies/${SEEDED_LOBBY}`, undefined, { 'X-Invite-Secret': 'nope' })).status).toBe(404);
+    expect((await lobbyCall('GET', '/api/lobbies/nope', undefined)).status).toBe(404);
   });
 
   it('runs a lobby from creation to a generated room', async () => {
-    const made = await lobbyCall('POST', '/api/lobbies', { seats: [{ fixed: null }, { fixed: 'Tidewater Farm' }], rules: { games: ['Starfall Keep'], uploads: false } });
+    const made = await lobbyCall('POST', '/api/lobbies', { seats: [{ fixed: null }, { fixed: 'Tidewater Farm' }], rules: { games: ['Starfall Keep'] } }, {});
     expect(made.status).toBe(201);
     let l = made.body as Lobby;
-    expect(l.id).toMatch(/^[0-9a-f]{32}$/);
+    expect(l.key).toMatch(/^[a-z2-7]{10}$/);
+    expect(l.invite_secret).toBeTruthy();
     expect(l.seats[1]).toMatchObject({ fixed: 'Tidewater Farm', game: { catalogue: 'Tidewater Farm', version: '0.1.0' } });
-    const at = `/api/lobbies/${l.id}`;
+    const at = `/api/lobbies/${l.key}`;
+    const h = { 'X-Invite-Secret': l.invite_secret! };
+    const call = (method: string, path: string, body?: unknown) => lobbyCall(method, at + path, body, h);
 
-    expect((await lobbyCall('POST', `${at}/generate`)).status).toBe(409);
-    expect((await lobbyCall('GET', `${at}/seats/1/options`)).status).toBe(409);
-    l = (await lobbyCall('POST', `${at}/seats/1/claim`)).body;
+    expect((await call('POST', '/generate')).status).toBe(409);
+    expect((await call('GET', '/seats/1/options')).status).toBe(409);
+    l = (await call('POST', '/seats/1/claim')).body;
     expect(l.seats[0]).toMatchObject({ player: 'you', you: true, name: 'you' });
-    expect((await lobbyCall('POST', `${at}/seats/2/claim`)).status).toBe(409);
+    const claimedRev = l.rev;
+    expect((await call('POST', '/seats/2/claim')).status).toBe(409);
 
-    expect((await lobbyCall('PUT', `${at}/seats/1/game`, { catalogue: 'Tidewater Farm' })).status).toBe(403);
-    expect((await lobbyCall('PUT', `${at}/seats/1/game`, { upload: 'x' })).status).toBe(403);
-    l = (await lobbyCall('PUT', `${at}/seats/1/game`, { catalogue: 'Starfall Keep' })).body;
+    expect((await call('PUT', '/seats/1/game', { catalogue: 'Tidewater Farm' })).status).toBe(403);
+    l = (await call('PUT', '/seats/1/game', { catalogue: 'Starfall Keep' })).body;
+    expect(l.rev).toBeGreaterThan(claimedRev);
     expect(l.seats[0]).toMatchObject({ game: { catalogue: 'Starfall Keep', version: '1.2.0' }, game_name: 'Starfall Keep' });
 
-    const opts = (await lobbyCall('GET', `${at}/seats/1/options`)).body as SeatOptions;
+    const opts = (await call('GET', '/seats/1/options')).body as SeatOptions;
     expect(new Set(opts.options.map((o) => o.kind))).toEqual(
       new Set(['toggle', 'choice', 'text_choice', 'range', 'named_range', 'set', 'list', 'dict', 'text', 'other']),
     );
-    expect((await lobbyCall('PUT', `${at}/seats/1/options`, { name: 'Kes', options: { star_count: 99 } })).status).toBe(400);
-    expect((await lobbyCall('PUT', `${at}/seats/1/options`, { name: 'Kes', options: { nope: 1 } })).status).toBe(400);
-    l = (await lobbyCall('PUT', `${at}/seats/1/options`, { name: 'Kes', options: { goal: 'both', death_link: false } })).body;
+    expect((await call('PUT', '/seats/1/options', { name: 'Kes', options: { star_count: 99 } })).status).toBe(400);
+    expect((await call('PUT', '/seats/1/options', { name: 'Kes', options: { nope: 1 } })).status).toBe(400);
+    l = (await call('PUT', '/seats/1/options', { name: 'Kes', options: { goal: 'both', death_link: false } })).body;
     expect(l.seats[0]).toMatchObject({ name: 'Kes', options: { goal: 'both' } });
 
-    l = (await lobbyCall('POST', `${at}/seats/1/ready`)).body;
+    l = (await call('POST', '/seats/1/ready')).body;
     expect(l.seats[0].ready).toBe(true);
-    expect((await lobbyCall('PUT', `${at}/seats/1/options`, { name: 'Kes', options: {} })).status).toBe(409);
-    l = (await lobbyCall('POST', `${at}/seats/1/unready`)).body;
+    expect((await call('PUT', '/seats/1/options', { name: 'Kes', options: {} })).status).toBe(409);
+    expect(((await call('POST', '/lock')).body as Lobby).options_locked).toBe(true);
+    l = (await call('POST', '/unlock')).body;
+    expect(l).toMatchObject({ options_locked: false });
     expect(l.seats[0].ready).toBe(false);
-    l = (await lobbyCall('POST', `${at}/seats/1/leave`)).body;
+    l = (await call('POST', '/seats/1/leave')).body;
     expect(l.seats[0]).toMatchObject({ player: null, game: null, options: {} });
   });
 
-  it('generates a room the world route reports on', async () => {
+  it('lets a guest claim with a name and get a guest key, and locks options', async () => {
+    const h = { 'X-Invite-Secret': SEEDED_SECRET };
     const at = `/api/lobbies/${SEEDED_LOBBY}`;
-    await lobbyCall('POST', `${at}/seats/3/claim`);
-    await lobbyCall('PUT', `${at}/seats/3/game`, { catalogue: 'Tidewater Farm' });
-    await lobbyCall('POST', `${at}/seats/3/ready`);
-    const g = await lobbyCall('POST', `${at}/generate`);
+    const noName = await lobbyCall('POST', `${at}/seats/3/claim`, {}, { ...h, 'X-Guest-Key': 'unknown' });
+    expect(noName.status).toBe(400);
+    const claimed = await lobbyCall('POST', `${at}/seats/3/claim`, { name: 'Wren' }, { ...h, 'X-Guest-Key': 'unknown' });
+    const l = claimed.body as Lobby;
+    expect(l.guest_key).toBeTruthy();
+    expect(l.seats[2]).toMatchObject({ player: 'Wren', you: true, name: 'Wren' });
+    expect(l.invite_secret).toBeUndefined();
+    const guest = { ...h, 'X-Guest-Key': l.guest_key! };
+    await lobbyCall('PUT', `${at}/seats/3/game`, { catalogue: 'Tidewater Farm' }, guest);
+    expect((await lobbyCall('POST', `${at}/lock`, undefined, guest)).status).toBe(403);
+    const locked = (await lobbyCall('POST', `${at}/lock`)).body as Lobby;
+    expect(locked.options_locked).toBe(true);
+    expect((await lobbyCall('PUT', `${at}/seats/3/options`, { name: 'Wren', options: {} }, guest)).status).toBe(409);
+    expect((await lobbyCall('PUT', `${at}/seats/3/options`, { name: 'Wren', options: { goal: 'both' } })).status).toBe(200);
+    await lobbyCall('POST', `${at}/seats/3/ready`, undefined, guest);
+    expect((await lobbyCall('POST', `${at}/seats/3/unready`, undefined, guest)).status).toBe(409);
+    await lobbyCall('POST', `${at}/seats/3/leave`, undefined, guest);
+    await lobbyCall('POST', `${at}/unlock`);
+  });
+
+  it('generates a room the world route reports on', async () => {
+    const made = (await lobbyCall('POST', '/api/lobbies', { seats: [{ fixed: 'Tidewater Farm' }], rules: { games: null } }, {})).body as Lobby;
+    const at = `/api/lobbies/${made.key}`;
+    const h = { 'X-Invite-Secret': made.invite_secret! };
+    await lobbyCall('POST', `${at}/seats/1/claim`, undefined, h);
+    await lobbyCall('POST', `${at}/seats/1/ready`, undefined, h);
+    const g = await lobbyCall('POST', `${at}/generate`, undefined, h);
     expect(g.status).toBe(200);
     const l = g.body as Lobby;
     expect(l.state).toBe('started');
     const w = await lobbyCall('GET', `/api/worlds/${l.world}`);
     expect(w.body).toMatchObject({ id: l.world, status: 'running' });
-    expect((await lobbyCall('GET', `/api/rooms/${l.world}`)).body.slotList.map((s: { name: string }) => s.name)).toEqual(['Kestrel', 'Juniper', 'you']);
-    expect((await lobbyCall('POST', `${at}/seats/3/unready`)).status).toBe(409);
+    expect((await lobbyCall('GET', `/api/rooms/${l.world}`)).body.slotList.map((x: { name: string }) => x.name)).toEqual(['you']);
+    expect((await lobbyCall('POST', `${at}/seats/1/unready`, undefined, h)).status).toBe(409);
   });
 });

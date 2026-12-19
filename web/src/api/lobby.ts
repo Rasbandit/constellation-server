@@ -1,18 +1,22 @@
 import type { Game } from './catalogue';
 
-// Lobbies (`/api/lobbies`, issue #262): the host sets up seats, players claim one each, pick
-// their own game (from the catalogue or an uploaded .apworld), set its options and say they are
-// ready; then the host generates the room. Every lobby route answers with the lobby view.
+// Lobbies (`/api/lobbies`): the host sets up seats, players claim one each (an account or a guest
+// with a link), pick their own game from the catalogue, set its options and say they are ready;
+// then the host generates the multiworld. Every lobby route answers with the lobby view.
 
-/** A seat's game: a catalogue game pinned to a version, or the player's own upload. */
-export type SeatGame = { catalogue: string; version: string; apworld: string } | { upload: string; file: string };
+/** A seat's game: a catalogue game pinned to a version. */
+export interface SeatGame {
+  catalogue: string;
+  version: string;
+  apworld: string;
+}
 
 export interface Seat {
   /** 1-based. */
   n: number;
-  /** The catalogue game the host fixed for this seat; null for an open seat (the player picks). */
+  /** The catalogue game the host fixed for this seat; null for a player's-choice seat. */
   fixed: string | null;
-  /** The account holding the seat. */
+  /** The display name of whoever holds the seat. */
   player: string | null;
   /** The caller holds it. */
   you: boolean;
@@ -26,35 +30,77 @@ export interface Seat {
   ready: boolean;
 }
 
-/** What open seats may pick: `games` null is any catalogue game with a live version. */
+/** What player's-choice seats may pick: `games` null is any catalogue game with a live version. */
 export interface LobbyRules {
   games: string[] | null;
-  uploads: boolean;
 }
 
 export interface Lobby {
-  id: string;
+  /** The lobby's address: 10 characters, a to z and 2 to 7. */
+  key: string;
+  /** Goes up by one on every change; a response older than the one shown is ignored. */
+  rev: number;
   host: string;
   you_host: boolean;
   state: 'open' | 'started';
   /** After generate: the world job; the host's room page is `/rooms/:id`. */
   world: string | null;
-  /** After generate, for every player: where the room is (`GET /api/lobbies/:id` only). */
+  /** Why the last generate failed, or null. */
+  error: string | null;
+  /** The host locked the options: players cannot change them or unready. */
+  options_locked: boolean;
+  /** After generate, for every player: where the room is. */
   room?: LobbyRoom | null;
   rules: LobbyRules;
   seats: Seat[];
+  /** Only the host gets it. */
+  invite_secret?: string;
+  /** Only when the caller is a guest without a valid guest key. */
+  guest_key?: string;
 }
 
-/** `POST /api/lobbies`. */
+/** `POST /api/lobbies` (signed-in accounts only). */
 export interface NewLobby {
   seats: { fixed: string | null }[];
   rules: LobbyRules;
 }
 
+/** What every lobby call needs: the lobby's key and the invite secret from the link's fragment. */
+export interface LobbyRef {
+  key: string;
+  secret: string;
+}
+
+/** The join link: the secret rides in the fragment, which the browser never sends. */
+export const joinPath = (key: string, secret: string) => `/j/${key}#${secret}`;
+
+/** The invite secret in a location hash (`#abc` gives `abc`). */
+export const secretFromHash = (hash: string) => (hash.startsWith('#') ? hash.slice(1) : hash);
+
+/**
+ * The lobby to show after a response: the incoming one, unless it is older than the one shown
+ * (a slow poll must not undo a newer claim). An equal rev is fine.
+ */
+export function newestLobby(current: Lobby | undefined, incoming: Lobby): Lobby {
+  return current && current.key === incoming.key && incoming.rev < current.rev ? current : incoming;
+}
+
+const GUEST_KEY = 'constellation.guestKey';
+
+/** The guest key this browser was given (sent as `X-Guest-Key`), if any. */
+export function storedGuestKey(): string | null {
+  return typeof localStorage === 'undefined' ? null : localStorage.getItem(GUEST_KEY);
+}
+
+/** Keeps the guest key a response carries, so later calls are the same guest. */
+export function rememberGuestKey(l: { guest_key?: string }): void {
+  if (l.guest_key && typeof localStorage !== 'undefined') localStorage.setItem(GUEST_KEY, l.guest_key);
+}
+
 export const SEATS_MAX = 30;
 export const NAME_MAX = 16;
 
-// ---- Option declarations (`GET /api/lobbies/:id/seats/:n/options`) -------------------------
+// ---- Option declarations (`GET /api/lobbies/:key/seats/:n/options`) -------------------------
 
 interface DeclBase {
   key: string;
@@ -239,22 +285,19 @@ export function canClaim(l: Lobby, s: Seat): boolean {
   return l.state === 'open' && s.player === null && !yourSeat(l);
 }
 
-/** A seat's game in a few words: "Starfall Keep 1.2.0", or the uploaded file's name. */
+/** A seat's game in a few words: "Starfall Keep 1.2.0". */
 export function seatGameLabel(s: Seat): string | null {
-  if (!s.game) return null;
-  if ('catalogue' in s.game) return `${s.game.catalogue} ${s.game.version}`;
-  return s.game_name ? `${s.game_name} (${s.game.file})` : s.game.file;
+  return s.game ? `${s.game.catalogue} ${s.game.version}` : null;
 }
 
 /** A key that changes when a seat's game does. */
 export function seatGameKey(s: Seat): string {
-  if (!s.game) return '';
-  return 'catalogue' in s.game ? `c:${s.game.catalogue}:${s.game.version}` : `u:${s.game.upload}`;
+  return s.game ? `${s.game.catalogue}:${s.game.version}` : '';
 }
 
 /** What stops the host from generating, in plain words; empty when it can. */
 export function generateBlockers(l: Lobby): string[] {
-  if (l.state !== 'open') return ['The room was already made.'];
+  if (l.state !== 'open') return ['The multiworld was already made.'];
   const list = (ns: number[]) => (ns.length === 1 ? `Seat ${ns[0]}` : `Seats ${ns.slice(0, -1).join(', ')} and ${ns[ns.length - 1]}`);
   const out: string[] = [];
   const free = l.seats.filter((s) => s.player === null).map((s) => s.n);
@@ -266,7 +309,7 @@ export function generateBlockers(l: Lobby): string[] {
   return out;
 }
 
-/** Catalogue games an open seat may pick under the lobby's rules (names match ignoring case). */
+/** Catalogue games a player's-choice seat may pick under the lobby's rules (names match ignoring case). */
 export function allowedGames<G extends Pick<Game, 'name'>>(games: G[], rules: LobbyRules): G[] {
   if (rules.games === null) return games;
   const ok = new Set(rules.games.map((g) => g.toLowerCase()));
@@ -275,13 +318,12 @@ export function allowedGames<G extends Pick<Game, 'name'>>(games: G[], rules: Lo
 
 // ---- Starting a lobby ----------------------------------------------------------------------
 
-/** The new-lobby form: each seat open, or fixed to a catalogue game (`''` until one is picked). */
+/** The new-lobby form: each seat player's-choice, or fixed to a catalogue game (`''` until one is picked). */
 export interface LobbyDraft {
   seats: { fixed: boolean; game: string }[];
   /** `any`: any catalogue game with a live version; `list`: only `games`. */
   limit: 'any' | 'list';
   games: string[];
-  uploads: boolean;
 }
 
 /** The draft with `count` seats, keeping the seats it had. */
@@ -296,7 +338,7 @@ export function resizeDraft(d: LobbyDraft, count: number): LobbyDraft {
 export function draftProblems(d: LobbyDraft): string[] {
   const out: string[] = [];
   const unpicked = d.seats.flatMap((s, i) => (s.fixed && !s.game ? [i + 1] : []));
-  if (unpicked.length) out.push(`Pick a game for seat ${unpicked.join(', ')}, or make it open.`);
+  if (unpicked.length) out.push(`Pick a game for seat ${unpicked.join(', ')}, or let the player choose.`);
   if (d.limit === 'list' && d.seats.some((s) => !s.fixed) && d.games.length === 0) out.push('Pick at least one game the players may choose from.');
   return out;
 }
@@ -304,7 +346,7 @@ export function draftProblems(d: LobbyDraft): string[] {
 export function draftToRequest(d: LobbyDraft): NewLobby {
   return {
     seats: d.seats.map((s) => ({ fixed: s.fixed ? s.game : null })),
-    rules: { games: d.limit === 'list' ? [...d.games] : null, uploads: d.uploads },
+    rules: { games: d.limit === 'list' ? [...d.games] : null },
   };
 }
 

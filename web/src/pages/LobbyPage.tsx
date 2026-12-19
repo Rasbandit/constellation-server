@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { api, HttpError, liveGames } from '../api/client';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { Link, useLocation, useParams } from 'react-router-dom';
+import { loadAccount, useAccount } from '../api/account';
+import { api, HttpError, liveGames, liveRooms } from '../api/client';
 import { searchGames, type Game } from '../api/catalogue';
 import {
   allowedGames,
@@ -8,9 +9,12 @@ import {
   formValues,
   fromForm,
   generateBlockers,
+  joinPath,
   nameProblem,
   NAME_MAX,
+  newestLobby,
   optionsToSave,
+  secretFromHash,
   seatGameKey,
   seatGameLabel,
   splitDecls,
@@ -18,11 +22,12 @@ import {
   yourSeat,
   type FormValue,
   type Lobby,
+  type LobbyRef,
   type OptionDecl,
   type Seat,
   type LobbyRoom,
 } from '../api/lobby';
-import { Card, CopyButton, Dropzone, Empty, useToast } from '../components/ui';
+import { Card, CopyButton, Empty, useToast } from '../components/ui';
 import { useLoad } from '../lib/live';
 
 /** How often an open lobby is read again, so other players' changes show. */
@@ -31,10 +36,21 @@ const LOBBY_POLL_MS = 3000;
 /** Runs a lobby action and shows the lobby it answers with; a refusal becomes a toast. */
 type Act = (go: () => Promise<Lobby>) => Promise<boolean>;
 
+/** The invite secret every lobby call sends; the page gets it from the link's fragment. */
+const InviteSecret = createContext('');
+const useLobbyRef = (lobby: Pick<Lobby, 'key'>): LobbyRef => ({ key: lobby.key, secret: useContext(InviteSecret) });
+
 export function LobbyPage() {
-  const { id = '' } = useParams();
+  const { key = '' } = useParams();
+  const secret = secretFromHash(useLocation().hash);
   const toast = useToast();
-  const lobby = useLoad<Lobby>(() => api.lobby.get(id), [id]);
+  const account = useAccount();
+  useEffect(() => {
+    if (liveRooms && !account.known) void loadAccount();
+  }, [account.known]);
+  // Without a session a visitor is a guest: the stub (not live) always has an account.
+  const guest = liveRooms && account.known && !account.name;
+  const lobby = useLoad<Lobby>(() => api.lobby.get({ key, secret }), [key, secret], newestLobby);
   const games = useLoad<Game[]>(() => liveGames(), []);
   // Keep reading while the lobby is open, and after the start until its room runs or fails.
   const open = lobby.data?.state === 'open' || (lobby.data?.state === 'started' && worldPhase(lobby.data.room) === 'waiting');
@@ -62,7 +78,7 @@ export function LobbyPage() {
     return (
       <div className="center-msg">
         <h1>{missing ? 'No such lobby' : 'Could not load the lobby'}</h1>
-        <p className="muted">{missing ? 'Check the link you were given.' : lobby.error.message}</p>
+        <p className="muted">{missing ? 'Check the whole link you were given, including everything after the #.' : lobby.error.message}</p>
         <Link to="/" className="btn">
           Home
         </Link>
@@ -70,11 +86,16 @@ export function LobbyPage() {
     );
   }
   if (!lobby.data) return <Empty>Loading…</Empty>;
-  return <LobbyView lobby={lobby.data} games={games.data} act={act} />;
+  return (
+    <InviteSecret.Provider value={secret}>
+      <LobbyView lobby={lobby.data} games={games.data} act={act} guest={guest} />
+    </InviteSecret.Provider>
+  );
 }
 
-export function LobbyView({ lobby, games, act }: { lobby: Lobby; games: Game[] | undefined; act: Act }) {
+export function LobbyView({ lobby, games, act, guest = false }: { lobby: Lobby; games: Game[] | undefined; act: Act; guest?: boolean }) {
   const mine = yourSeat(lobby);
+  const [editing, setEditing] = useState<number>();
   const free = lobby.seats.some((s) => s.player === null);
   return (
     <div className="lobby">
@@ -82,10 +103,15 @@ export function LobbyView({ lobby, games, act }: { lobby: Lobby; games: Game[] |
         <div>
           <h1>Lobby</h1>
           <p className="muted">
-            Hosted by {lobby.host}. {lobby.state === 'open' ? 'Each player takes a seat, picks a game and says when they are ready.' : 'The host started the room.'}
+            Hosted by {lobby.host}. {lobby.state === 'open' ? 'Each player takes a seat, picks a game and says when they are ready.' : 'The host made the multiworld.'}
           </p>
         </div>
       </div>
+      {lobby.error && lobby.state === 'open' && (
+        <p className="callout error" role="alert">
+          <strong>The last generate failed.</strong> {lobby.error}
+        </p>
+      )}
       {lobby.state === 'started' && lobby.world && <WorldState world={lobby.world} room={lobby.room} host={lobby.you_host} />}
       <div className="create-grid">
         <div>
@@ -95,12 +121,12 @@ export function LobbyView({ lobby, games, act }: { lobby: Lobby; games: Game[] |
             </p>
           )}
           <Card title="Seats">
-            <SeatTable lobby={lobby} act={act} />
+            <SeatTable lobby={lobby} act={act} guest={guest} onEdit={setEditing} />
           </Card>
-          {mine && lobby.state === 'open' && <YourSeat lobby={lobby} seat={mine} games={games} act={act} />}
+          {lobby.state === 'open' && <SeatEditor lobby={lobby} mine={mine} editing={editing} onEdit={setEditing} games={games} act={act} />}
         </div>
         <div className="stack">
-          {lobby.state === 'open' && <ShareBox id={lobby.id} />}
+          {lobby.state === 'open' && lobby.you_host && lobby.invite_secret && <ShareBox lobbyKey={lobby.key} secret={lobby.invite_secret} />}
           {lobby.you_host && lobby.state === 'open' && <HostBox lobby={lobby} act={act} />}
           {lobby.state === 'open' && <RulesNote lobby={lobby} />}
         </div>
@@ -111,11 +137,11 @@ export function LobbyView({ lobby, games, act }: { lobby: Lobby; games: Game[] |
 
 const origin = () => (typeof window === 'undefined' ? '' : window.location.origin);
 
-export function ShareBox({ id }: { id: string }) {
-  const link = `${origin()}/lobby/${id}`;
+export function ShareBox({ lobbyKey, secret }: { lobbyKey: string; secret: string }) {
+  const link = `${origin()}${joinPath(lobbyKey, secret)}`;
   return (
     <Card title="Invite players">
-      <p className="muted small">Send this link to the people you play with.</p>
+      <p className="muted small">Send this link to the people you play with. Anyone who has it can join, with or without an account.</p>
       <div className="share-line">
         <input className="grow" readOnly value={link} aria-label="Lobby link" onFocus={(e) => e.target.select()} />
         <CopyButton text={link} />
@@ -128,22 +154,32 @@ function RulesNote({ lobby }: { lobby: Lobby }) {
   if (!lobby.seats.some((s) => s.fixed === null)) return null;
   const games = lobby.rules.games;
   return (
-    <Card title="Open seats">
+    <Card title="Player's-choice seats">
       <p className="small">{games === null ? 'Players may pick any game in the catalogue.' : `Players may pick from: ${games.join(', ')}.`}</p>
-      <p className="small muted">{lobby.rules.uploads ? 'They may also upload their own game file.' : 'Uploading your own game file is off.'}</p>
     </Card>
   );
 }
 
-export function SeatTable({ lobby, act }: { lobby: Lobby; act: Act }) {
+export function SeatTable({ lobby, act, guest = false, onEdit }: { lobby: Lobby; act: Act; guest?: boolean; onEdit?: (n: number) => void }) {
+  const ref = useLobbyRef(lobby);
   const [busy, setBusy] = useState(false);
+  const [guestName, setGuestName] = useState('');
+  const nameError = guest ? nameProblem(guestName) : null;
   const run = (go: () => Promise<Lobby>) => {
     setBusy(true);
     void act(go).finally(() => setBusy(false));
   };
   const open = lobby.state === 'open';
   return (
-    <div className="table-wrap">
+    <>
+      {guest && open && !yourSeat(lobby) && (
+        <label className="field field-narrow">
+          <span>Your name</span>
+          <input value={guestName} maxLength={NAME_MAX} onChange={(e) => setGuestName(e.target.value)} />
+          <span className="muted small">Shown to the other players, and the name your game connects with. Up to {NAME_MAX} characters.</span>
+        </label>
+      )}
+      <div className="table-wrap">
       <table className="table lobby-seats">
         <thead>
           <tr>
@@ -161,7 +197,7 @@ export function SeatTable({ lobby, act }: { lobby: Lobby; act: Act }) {
               <td>
                 <span className="slot-no">{s.n}</span>
               </td>
-              <td>{s.fixed ?? <span className="muted">Open</span>}</td>
+              <td>{s.fixed ?? <span className="muted">Player's choice</span>}</td>
               <td>
                 {s.player === null ? (
                   <span className="muted">Free</span>
@@ -178,18 +214,23 @@ export function SeatTable({ lobby, act }: { lobby: Lobby; act: Act }) {
               <td>{s.ready ? <span className="pill pill-ready">✓ Ready</span> : s.player ? <span className="muted small">Not ready</span> : null}</td>
               <td className="col-actions">
                 {canClaim(lobby, s) && (
-                  <button type="button" className="btn btn-primary btn-small" disabled={busy} onClick={() => run(() => api.lobby.claim(lobby.id, s.n))}>
+                  <button type="button" className="btn btn-primary btn-small" disabled={busy || nameError !== null} onClick={() => run(() => api.lobby.claim(ref, s.n, guest ? guestName : undefined))}>
                     Claim
                   </button>
                 )}
                 {open && s.you && (
-                  <button type="button" className="btn btn-ghost btn-small" disabled={busy} onClick={() => run(() => api.lobby.leave(lobby.id, s.n))}>
+                  <button type="button" className="btn btn-ghost btn-small" disabled={busy} onClick={() => run(() => api.lobby.leave(ref, s.n))}>
                     Leave seat
                   </button>
                 )}
                 {open && lobby.you_host && !s.you && s.player !== null && (
-                  <button type="button" className="btn btn-ghost btn-small" disabled={busy} onClick={() => run(() => api.lobby.leave(lobby.id, s.n))}>
+                  <button type="button" className="btn btn-ghost btn-small" disabled={busy} onClick={() => run(() => api.lobby.leave(ref, s.n))}>
                     Free seat
+                  </button>
+                )}
+                {open && onEdit && lobby.you_host && !s.you && s.player !== null && !s.ready && (
+                  <button type="button" className="btn btn-ghost btn-small" onClick={() => onEdit(s.n)}>
+                    Edit options
                   </button>
                 )}
               </td>
@@ -198,14 +239,20 @@ export function SeatTable({ lobby, act }: { lobby: Lobby; act: Act }) {
         </tbody>
       </table>
     </div>
+    </>
   );
 }
 
 export function HostBox({ lobby, act }: { lobby: Lobby; act: Act }) {
+  const ref = useLobbyRef(lobby);
   const [busy, setBusy] = useState(false);
+  const run = (go: () => Promise<Lobby>) => {
+    setBusy(true);
+    void act(go).finally(() => setBusy(false));
+  };
   const blockers = generateBlockers(lobby);
   return (
-    <Card title="Make the room">
+    <Card title="Make the multiworld">
       {blockers.length > 0 ? (
         <ul className="lobby-reasons small">
           {blockers.map((b) => (
@@ -219,12 +266,17 @@ export function HostBox({ lobby, act }: { lobby: Lobby; act: Act }) {
         type="button"
         className="btn btn-primary btn-block"
         disabled={busy || blockers.length > 0}
-        onClick={() => {
-          setBusy(true);
-          void act(() => api.lobby.generate(lobby.id)).finally(() => setBusy(false));
-        }}
+        onClick={() => run(() => api.lobby.generate(ref))}
       >
         Generate
+      </button>
+      <p className="small muted">
+        {lobby.options_locked
+          ? 'Options are locked: players cannot change them or unready. You can still edit any seat that is not ready.'
+          : 'Lock the options to stop players changing them or unreadying.'}
+      </p>
+      <button type="button" className="btn btn-block" disabled={busy} onClick={() => run(() => (lobby.options_locked ? api.lobby.unlock(ref) : api.lobby.lock(ref)))}>
+        {lobby.options_locked ? 'Unlock options' : 'Lock options'}
       </button>
     </Card>
   );
@@ -268,21 +320,39 @@ export function WorldState({ world, room, host }: { world: string; room: LobbyRo
 
 // ---- Your seat ---------------------------------------------------------------------------------
 
-/** Your seat: its game, connection name and options, loaded for the game it has. */
+/** The seat being edited: yours, or (for the host) another player's seat chosen in the table. */
+function SeatEditor({ lobby, mine, editing, onEdit, games, act }: { lobby: Lobby; mine: Seat | undefined; editing: number | undefined; onEdit: (n: number | undefined) => void; games: Game[] | undefined; act: Act }) {
+  const other = lobby.you_host ? lobby.seats.find((s) => s.n === editing && s.player !== null && !s.you && !s.ready) : undefined;
+  const seat = other ?? mine;
+  return (
+    <>
+      {other && mine && (
+        <button type="button" className="btn btn-ghost btn-small" onClick={() => onEdit(undefined)}>
+          Back to my seat
+        </button>
+      )}
+      {seat && <YourSeat lobby={lobby} seat={seat} games={games} act={act} />}
+    </>
+  );
+}
+
+/** A seat's game, connection name and options, loaded for the game it has. */
 function YourSeat({ lobby, seat, games, act }: { lobby: Lobby; seat: Seat; games: Game[] | undefined; act: Act }) {
+  const ref = useLobbyRef(lobby);
   const gameKey = seatGameKey(seat);
   const [decls, setDecls] = useState<{ key: string; list?: OptionDecl[]; error?: string }>({ key: '' });
   useEffect(() => {
     if (!gameKey) return;
     let stop = false;
-    api.lobby.options(lobby.id, seat.n).then(
+    api.lobby.options(ref, seat.n).then(
       (o) => !stop && setDecls({ key: gameKey, list: o.options }),
       (e: Error) => !stop && setDecls({ key: gameKey, error: e.message }),
     );
     return () => {
       stop = true;
     };
-  }, [lobby.id, seat.n, gameKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ref.key, ref.secret, seat.n, gameKey]);
   const current = decls.key === gameKey ? decls : { key: gameKey };
   return (
     <SeatForm
@@ -314,10 +384,13 @@ export function SeatForm({
   act: Act;
 }) {
   const toast = useToast();
+  const ref = useLobbyRef(lobby);
   const [name, setName] = useState(seat.name);
   const [form, setForm] = useState<Record<string, FormValue>>(() => formValues(decls ?? [], seat.options));
   const [busy, setBusy] = useState(false);
-  const locked = seat.ready || lobby.state !== 'open';
+  // Holders edit while unlocked and not ready; the host may edit any held seat that is not ready.
+  const locked = seat.ready || lobby.state !== 'open' || (lobby.options_locked && !lobby.you_host);
+  const mineSeat = seat.you;
   const saved = useMemo(() => optionsToSave(decls ?? [], form), [decls, form]);
   const dirty = name !== seat.name || !sameOptions(saved.options, seat.options);
   const problem = nameProblem(name);
@@ -330,14 +403,15 @@ export function SeatForm({
       setBusy(false);
     }
   };
-  const save = () => api.lobby.saveOptions(lobby.id, seat.n, name, saved.options);
+  const save = () => api.lobby.saveOptions(ref, seat.n, name, saved.options);
   const blocked = problem ?? (saved.errors.length > 0 ? `Fix the options marked in red first.` : null);
 
   return (
-    <Card title={`Your seat (seat ${seat.n})`}>
-      {locked && seat.ready && <p className="callout" role="note">You are ready. Unready to change things.</p>}
+    <Card title={mineSeat ? `Your seat (seat ${seat.n})` : `Seat ${seat.n}, ${seat.player}`}>
+      {seat.ready && <p className="callout" role="note">{mineSeat ? 'You are ready. Unready to change things.' : 'This player is ready.'}</p>}
+      {lobby.options_locked && !seat.ready && <p className="callout" role="note">{lobby.you_host ? 'Options are locked for players. You can still edit this seat.' : 'The host locked the options.'}</p>}
       <fieldset className="plain" disabled={locked || busy}>
-        <GamePicker lobby={lobby} seat={seat} games={games} act={act} />
+        <GamePicker lobby={lobby} seat={seat} games={games} act={act} canPick={mineSeat && !lobby.options_locked} />
         <label className="field">
           <span>Connection name</span>
           <input value={name} maxLength={NAME_MAX} onChange={(e) => setName(e.target.value)} />
@@ -354,8 +428,8 @@ export function SeatForm({
             {dirty ? 'Save' : 'Saved'}
           </button>
         )}
-        {seat.ready ? (
-          <button type="button" className="btn" disabled={busy || lobby.state !== 'open'} onClick={() => void run([() => api.lobby.unready(lobby.id, seat.n)])}>
+        {!mineSeat ? null : seat.ready ? (
+          <button type="button" className="btn" disabled={busy || lobby.state !== 'open' || lobby.options_locked} onClick={() => void run([() => api.lobby.unready(ref, seat.n)])}>
             Unready
           </button>
         ) : (
@@ -365,7 +439,7 @@ export function SeatForm({
             disabled={busy || !seat.game || !decls || blocked !== null}
             onClick={() => {
               if (blocked) toast(blocked, 'error');
-              else void run(dirty ? [save, () => api.lobby.ready(lobby.id, seat.n)] : [() => api.lobby.ready(lobby.id, seat.n)]);
+              else void run(dirty ? [save, () => api.lobby.ready(ref, seat.n)] : [() => api.lobby.ready(ref, seat.n)]);
             }}
           >
             Ready
@@ -384,12 +458,12 @@ function sameOptions(a: Record<string, unknown>, b: Record<string, unknown>): bo
   return ka.length === kb.length && ka.every((k, i) => k === kb[i] && JSON.stringify(a[k]) === JSON.stringify(b[k]));
 }
 
-/** An open seat's game: search the catalogue (within the rules) or upload a file. A fixed seat only shows its game. */
-export function GamePicker({ lobby, seat, games, act }: { lobby: Lobby; seat: Seat; games: Game[] | undefined; act: Act }) {
+/** A player's-choice seat's game: search the catalogue (within the rules). A fixed seat, or one you may not change, only shows its game. */
+export function GamePicker({ lobby, seat, games, act, canPick = true }: { lobby: Lobby; seat: Seat; games: Game[] | undefined; act: Act; canPick?: boolean }) {
+  const ref = useLobbyRef(lobby);
   const [changing, setChanging] = useState(false);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
   const label = seatGameLabel(seat);
 
   if (seat.fixed !== null)
@@ -398,19 +472,18 @@ export function GamePicker({ lobby, seat, games, act }: { lobby: Lobby; seat: Se
         The host set this seat's game: <strong>{label ?? seat.fixed}</strong>
       </p>
     );
+  if (!canPick)
+    return (
+      <p className="small">
+        Game: <strong>{label ?? 'not picked yet'}</strong>
+      </p>
+    );
 
-  const pick = (go: () => Promise<Lobby>) => {
+  const pick = (name: string) => {
     setBusy(true);
-    setError(undefined);
-    go().then(
-      (l) => act(() => Promise.resolve(l)).then(() => setChanging(false)),
-      (e: Error) => setError(e.message),
-    ).finally(() => setBusy(false));
-  };
-  const upload = (files: File[]) => {
-    const f = files[0];
-    if (!f) return;
-    pick(() => api.uploadApWorld(f).then((w) => api.lobby.setGame(lobby.id, seat.n, { upload: w.id })));
+    void act(() => api.lobby.setGame(ref, seat.n, name))
+      .then((ok) => ok && setChanging(false))
+      .finally(() => setBusy(false));
   };
 
   if (label && !changing)
@@ -446,18 +519,13 @@ export function GamePicker({ lobby, seat, games, act }: { lobby: Lobby; seat: Se
                 {g.name}
                 {g.description && <span className="muted small"> {g.description}</span>}
               </span>
-              <button type="button" className="btn btn-small" disabled={busy} onClick={() => pick(() => api.lobby.setGame(lobby.id, seat.n, { catalogue: g.name }))}>
+              <button type="button" className="btn btn-small" disabled={busy} onClick={() => pick(g.name)}>
                 Pick
               </button>
             </li>
           ))}
         </ul>
       )}
-      {lobby.rules.uploads && (
-        <Dropzone accept=".apworld" onFiles={upload} title="Or drop your own .apworld file here" hint="or click to choose it" />
-      )}
-      {busy && <p className="muted small">Reading the game…</p>}
-      {error && <p className="callout error small">{error}</p>}
       {changing && (
         <button type="button" className="btn btn-ghost btn-small" onClick={() => setChanging(false)}>
           Keep {label}

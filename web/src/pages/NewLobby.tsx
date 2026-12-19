@@ -2,17 +2,17 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, liveGames } from '../api/client';
 import type { Game } from '../api/catalogue';
-import { draftProblems, draftToRequest, resizeDraft, SEATS_MAX, type LobbyDraft } from '../api/lobby';
+import { draftProblems, draftToRequest, joinPath, resizeDraft, SEATS_MAX, type LobbyDraft } from '../api/lobby';
 import { Card, useToast } from '../components/ui';
 import { useLoad } from '../lib/live';
 
 const startDraft = (game: string | null): LobbyDraft => {
-  const d = resizeDraft({ seats: [], limit: 'any', games: [], uploads: true }, 2);
+  const d = resizeDraft({ seats: [], limit: 'any', games: [] }, 2);
   if (game) d.seats[0] = { fixed: true, game };
   return d;
 };
 
-/** The host sets up a lobby: how many seats, which are fixed to a game, and what open seats may pick. */
+/** The host sets up a lobby: how many seats, which are fixed to a game, and what player's-choice seats may pick. */
 export function NewLobby() {
   const nav = useNavigate();
   const toast = useToast();
@@ -26,7 +26,7 @@ export function NewLobby() {
   const create = () => {
     setBusy(true);
     api.lobby.create(draftToRequest(draft)).then(
-      (l) => nav(`/lobby/${l.id}`),
+      (l) => nav(joinPath(l.key, l.invite_secret ?? '')),
       (e: Error) => {
         toast(e.message, 'error');
         setBusy(false);
@@ -67,7 +67,7 @@ export function NewLobby() {
             {games.error && <p className="error-text">Could not load the games: {games.error.message}</p>}
             <SeatRows draft={draft} games={games.data} onChange={setDraft} />
           </Card>
-          <Card title="Open seats">
+          <Card title="Player's-choice seats">
             <RulesForm draft={draft} games={games.data} onChange={setDraft} />
           </Card>
         </div>
@@ -79,7 +79,7 @@ export function NewLobby() {
               ))}
             </ul>
           ) : (
-            <p className="muted small">You get a link to share. You can take a seat yourself too.</p>
+            <p className="muted small">You get a link to share. Anyone with it can join, with or without an account. You can take a seat yourself too.</p>
           )}
           <button type="button" className="btn btn-primary btn-block" disabled={busy || problems.length > 0} onClick={create}>
             Create lobby
@@ -90,7 +90,7 @@ export function NewLobby() {
   );
 }
 
-/** One row per seat: open (the player picks) or fixed to a catalogue game. */
+/** One row per seat: the player's choice, or fixed to a catalogue game. */
 export function SeatRows({ draft, games, onChange }: { draft: LobbyDraft; games: Game[] | undefined; onChange: (d: LobbyDraft) => void }) {
   const set = (i: number, patch: Partial<LobbyDraft['seats'][number]>) =>
     onChange({ ...draft, seats: draft.seats.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
@@ -101,7 +101,7 @@ export function SeatRows({ draft, games, onChange }: { draft: LobbyDraft; games:
           <span className="slot-no">{i + 1}</span>
           <div className="seg" role="group" aria-label={`Seat ${i + 1}`}>
             <button type="button" className={s.fixed ? '' : 'on'} aria-pressed={!s.fixed} onClick={() => set(i, { fixed: false })}>
-              Open (the player picks)
+              Player's choice
             </button>
             <button type="button" className={s.fixed ? 'on' : ''} aria-pressed={s.fixed} onClick={() => set(i, { fixed: true })}>
               Fixed
@@ -124,7 +124,7 @@ export function SeatRows({ draft, games, onChange }: { draft: LobbyDraft; games:
   );
 }
 
-/** What players of open seats may pick. */
+/** What players of player's-choice seats may pick. */
 export function RulesForm({ draft, games, onChange }: { draft: LobbyDraft; games: Game[] | undefined; onChange: (d: LobbyDraft) => void }) {
   const toggle = (name: string, on: boolean) =>
     onChange({ ...draft, games: on ? [...draft.games, name] : draft.games.filter((g) => g !== name) });
@@ -149,10 +149,6 @@ export function RulesForm({ draft, games, onChange }: { draft: LobbyDraft; games
           ))}
         </div>
       )}
-      <label className="check">
-        <input type="checkbox" checked={draft.uploads} onChange={(e) => onChange({ ...draft, uploads: e.target.checked })} />
-        Players may upload their own game file
-      </label>
     </div>
   );
 }

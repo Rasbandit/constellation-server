@@ -5,7 +5,7 @@ import { checkReadiness } from '../src/lib/readiness';
 import { catalogFor, knownGames } from './catalog';
 import { siteAdmins } from './admins';
 import { catalogue } from './games';
-import { lobbyStub } from './lobbies';
+import { lobbyStub, type Caller } from './lobbies';
 import { NotFound, Refused, store, subscribe, Unprocessable } from './store';
 
 // Stub of the web API. Every handler takes the happy path over seeded data in `store.ts`.
@@ -96,7 +96,7 @@ route('PUT', '/api/yamls', async (ctx) => {
   return store.addYaml(name, await ctx.body());
 });
 
-// ---- Lobbies (same paths and shapes as the server's /api/lobbies, issue #262) -----------------
+// ---- Lobbies (same paths and shapes as the server's /api/lobbies) -----------------
 
 const seatN = (ctx: Ctx) => Number(ctx.params.n);
 route('POST', '/api/lobbies', async (ctx) => {
@@ -104,15 +104,23 @@ route('POST', '/api/lobbies', async (ctx) => {
   ctx.res.statusCode = 201;
   return out;
 });
-route('GET', '/api/lobbies/:id', (ctx) => lobbyStub.get(ctx.params.id));
-route('POST', '/api/lobbies/:id/seats/:n/claim', (ctx) => lobbyStub.claim(ctx.params.id, seatN(ctx)));
-route('POST', '/api/lobbies/:id/seats/:n/leave', (ctx) => lobbyStub.leave(ctx.params.id, seatN(ctx)));
-route('PUT', '/api/lobbies/:id/seats/:n/game', async (ctx) => lobbyStub.setGame(ctx.params.id, seatN(ctx), await ctx.json()));
-route('GET', '/api/lobbies/:id/seats/:n/options', (ctx) => lobbyStub.options(ctx.params.id, seatN(ctx)));
-route('PUT', '/api/lobbies/:id/seats/:n/options', async (ctx) => lobbyStub.saveOptions(ctx.params.id, seatN(ctx), await ctx.json()));
-route('POST', '/api/lobbies/:id/seats/:n/ready', (ctx) => lobbyStub.ready(ctx.params.id, seatN(ctx)));
-route('POST', '/api/lobbies/:id/seats/:n/unready', (ctx) => lobbyStub.unready(ctx.params.id, seatN(ctx)));
-route('POST', '/api/lobbies/:id/generate', (ctx) => lobbyStub.generate(ctx.params.id));
+const header = (ctx: Ctx, name: string) => {
+  const v = ctx.req.headers[name];
+  return typeof v === 'string' ? v : undefined;
+};
+const caller = (ctx: Ctx): Caller => ({ secret: header(ctx, 'x-invite-secret'), guestKey: header(ctx, 'x-guest-key') });
+const lobby = '/api/lobbies/:key';
+route('GET', lobby, (ctx) => lobbyStub.get(caller(ctx), ctx.params.key));
+route('POST', `${lobby}/seats/:n/claim`, async (ctx) => lobbyStub.claim(caller(ctx), ctx.params.key, seatN(ctx), await ctx.json()));
+route('POST', `${lobby}/seats/:n/leave`, (ctx) => lobbyStub.leave(caller(ctx), ctx.params.key, seatN(ctx)));
+route('PUT', `${lobby}/seats/:n/game`, async (ctx) => lobbyStub.setGame(caller(ctx), ctx.params.key, seatN(ctx), await ctx.json()));
+route('GET', `${lobby}/seats/:n/options`, (ctx) => lobbyStub.options(caller(ctx), ctx.params.key, seatN(ctx)));
+route('PUT', `${lobby}/seats/:n/options`, async (ctx) => lobbyStub.saveOptions(caller(ctx), ctx.params.key, seatN(ctx), await ctx.json()));
+route('POST', `${lobby}/seats/:n/ready`, (ctx) => lobbyStub.ready(caller(ctx), ctx.params.key, seatN(ctx)));
+route('POST', `${lobby}/seats/:n/unready`, (ctx) => lobbyStub.unready(caller(ctx), ctx.params.key, seatN(ctx)));
+route('POST', `${lobby}/lock`, (ctx) => lobbyStub.setLocked(caller(ctx), ctx.params.key, true));
+route('POST', `${lobby}/unlock`, (ctx) => lobbyStub.setLocked(caller(ctx), ctx.params.key, false));
+route('POST', `${lobby}/generate`, (ctx) => lobbyStub.generate(caller(ctx), ctx.params.key));
 // The stub has no world jobs of its own: this answers for the rooms lobbies make.
 route('GET', '/api/worlds/:id', (ctx) => lobbyStub.world(decodeURIComponent(ctx.params.id)));
 
