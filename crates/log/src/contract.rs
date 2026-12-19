@@ -1097,6 +1097,58 @@ mod pg_only {
         assert_eq!(s.claim(R).await.unwrap(), Epoch(2));
     }
 
+    /// A demotion that starts while another transaction holds the admin lock waits for it, then
+    /// counts the admins afresh. Fixed order, no reliance on overlap: the other transaction
+    /// holds the lock, the demotion of ann is seen waiting in `pg_locks`, the other demotes bob
+    /// and commits, and only then can ann's demotion run, so it finds ann the last admin.
+    /// Without the lock it would run at once against bob still being an admin and win.
+    #[tokio::test]
+    async fn a_demotion_waits_for_the_admin_lock_and_then_counts_afresh() {
+        use crate::AccountStore as _;
+        let s = Arc::new(pg_store().await);
+        let (ann, bob) = ("ann-lock".to_owned(), "bob-lock".to_owned());
+        for n in [&ann, &bob] {
+            assert!(s.user_create(n, "hash").await.unwrap());
+            assert!(s.user_set_admin(n, true).await.unwrap());
+        }
+        let mut other = s.pool_for_tests().acquire().await.unwrap();
+        sqlx::raw_sql("BEGIN").execute(&mut *other).await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('constellation-admin-role'))")
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        let demoting = {
+            let (s, ann) = (Arc::clone(&s), ann.clone());
+            tokio::spawn(async move { s.user_demote_admin(&ann, false).await })
+        };
+        let waiting = async {
+            loop {
+                let n: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+                )
+                .fetch_one(s.pool_for_tests())
+                .await
+                .unwrap();
+                if n > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), waiting)
+            .await
+            .expect("the demotion did not wait for the admin lock");
+        sqlx::query("UPDATE users SET role = 'user' WHERE name = $1")
+            .bind(&bob)
+            .execute(&mut *other)
+            .await
+            .unwrap();
+        sqlx::raw_sql("COMMIT").execute(&mut *other).await.unwrap();
+        let done = demoting.await.unwrap().unwrap();
+        assert_eq!(done, crate::AdminDemoted::LastAdmin, "bob went first; ann is the last");
+        assert!(s.user_is_admin(&ann).await.unwrap());
+    }
+
     /// A store on a fresh schema of the database at `CONSTELLATION_DATABASE_URL`.
     pub(super) async fn pg_store() -> PgLogStore {
         let url = config::load_secrets().unwrap().database_url.expect(
