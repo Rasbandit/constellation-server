@@ -93,11 +93,8 @@ export function PlayRoom() {
           <Feed feed={feed} me={me} footer={mine && r.state !== 'closed' && !liveRooms ? <ChatBox roomId={id} slot={mine} /> : undefined} />
         </Card>
         <Card title="Hints">
-          {liveRooms ? (
-            <p className="muted">Not available yet: the server does not keep hints.</p>
-          ) : (
-            <HintBoard hints={hints.data ?? []} slots={r.slotList} me={me} onStatus={onHintStatus} />
-          )}
+          {/* Live rooms are read-only here: a player marks hints from their client. */}
+          <HintBoard hints={hints.data ?? []} slots={r.slotList} me={me} onStatus={liveRooms ? undefined : onHintStatus} />
         </Card>
       </div>
     </div>
@@ -163,7 +160,7 @@ function PickSlotCard() {
   );
 }
 
-function MyProgress({ slot, hints }: { slot: Slot; hints: Hint[] }) {
+export function MyProgress({ slot, hints }: { slot: Slot; hints: Hint[] }) {
   const looking = hints.filter((h) => h.receiving === slot.slot && h.status !== 'found').length;
   const owed = hints.filter((h) => h.finding === slot.slot && h.receiving !== slot.slot && h.status !== 'found').length;
   return (
@@ -172,7 +169,7 @@ function MyProgress({ slot, hints }: { slot: Slot; hints: Hint[] }) {
         <Stat label="Checks" value={`${pct(slot.checksDone, slot.checksTotal)}%`} sub={`${slot.checksDone} of ${slot.checksTotal}`} />
         <Stat label="Items received" value={slot.itemsReceived} />
         {slot.hintPoints !== null && <Stat label="Hint points" value={slot.hintPoints} />}
-        {!liveRooms && <Stat label="Hints open" value={looking} sub={`${owed} for others in your world`} />}
+        <Stat label="Hints open" value={looking} sub={`${owed} for others in your world`} />
       </div>
     </Card>
   );
