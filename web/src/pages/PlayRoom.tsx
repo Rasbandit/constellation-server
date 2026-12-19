@@ -160,7 +160,7 @@ function PickSlotCard() {
   );
 }
 
-function MyProgress({ slot, hints }: { slot: Slot; hints: Hint[] }) {
+export function MyProgress({ slot, hints }: { slot: Slot; hints: Hint[] }) {
   const looking = hints.filter((h) => h.receiving === slot.slot && h.status !== 'found').length;
   const owed = hints.filter((h) => h.finding === slot.slot && h.receiving !== slot.slot && h.status !== 'found').length;
   return (
@@ -169,7 +169,7 @@ function MyProgress({ slot, hints }: { slot: Slot; hints: Hint[] }) {
         <Stat label="Checks" value={`${pct(slot.checksDone, slot.checksTotal)}%`} sub={`${slot.checksDone} of ${slot.checksTotal}`} />
         <Stat label="Items received" value={slot.itemsReceived} />
         {slot.hintPoints !== null && <Stat label="Hint points" value={slot.hintPoints} />}
-        {!liveRooms && <Stat label="Hints open" value={looking} sub={`${owed} for others in your world`} />}
+        <Stat label="Hints open" value={looking} sub={`${owed} for others in your world`} />
       </div>
     </Card>
   );
