@@ -302,7 +302,7 @@ impl Worlds {
     }
 
     /// The configured admin names that already have an account, and those that do not.
-    async fn admin_accounts(&self) -> (Vec<String>, Vec<String>) {
+    pub(crate) async fn admin_accounts(&self) -> (Vec<String>, Vec<String>) {
         let (mut held, mut free) = (Vec::new(), Vec::new());
         for name in &self.admins {
             match self.store.user_hash(name).await {
@@ -379,11 +379,10 @@ impl Worlds {
         self.import_jobs(self.store.is_durable()).await;
         self.rooms = rooms;
         self.importer = Some(importer);
-        let admins: Vec<String> = self.admins.iter().cloned().collect();
         let secret = config::load_admin_signup_secret().ok().flatten(); // checked at startup (main)
         self.accounts = Some(Arc::new(
             PasswordAuth::new(db, self.limits, proxy_header.clone())
-                .with_reserved(&admins, secret)
+                .with_bootstrap(secret)
                 .with_server_admins(self.admins.clone()),
         ));
         self.proxy_header = proxy_header;
