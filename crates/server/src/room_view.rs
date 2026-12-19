@@ -239,7 +239,7 @@ mod tests {
             slot: SlotNo(2),
             finding: SlotNo(1),
             location,
-            status: room_core::hint_status::PRIORITY,
+            status: proto::hint_status::PRIORITY,
         };
         live.command(status).await.unwrap().unwrap();
 

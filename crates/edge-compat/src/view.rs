@@ -5,8 +5,8 @@
 
 use crate::CompatRoom;
 use crate::session::Fanout;
-use proto::{Event, EventKind, Seq, SlotNo};
-use room_core::{Hint, hint_status};
+use proto::{Event, EventKind, Seq, SlotNo, hint_status};
+use room_core::Hint;
 use runtime::{Published, RoomError, Subscription};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
