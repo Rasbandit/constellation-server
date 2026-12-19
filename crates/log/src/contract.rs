@@ -5,9 +5,9 @@
 //! The race tests (fence race, cancel safety) are gate G-DB items (doc 11 section 4.8).
 #![allow(clippy::arithmetic_side_effects, reason = "test counters stay far below u64::MAX")]
 use crate::{
-    AppendBatch, AppendError, AppendReceipt, BlobStore, CursorUpdate, JobState, JobStore, LogStore,
-    ManifestRecord, ManifestStore, MemLogStore, Snapshot, StoreError, UploadKind, UploadRecord,
-    UploadStore, blob_key,
+    AppendBatch, AppendError, AppendReceipt, BlobStore, CursorUpdate, JobState, JobStore,
+    LobbyMade, LogStore, ManifestRecord, ManifestStore, MemLogStore, Snapshot, StoreError,
+    UploadKind, UploadRecord, UploadStore, blob_key,
 };
 use proto::{Cid, Epoch, Event, EventKind, ItemSeq, RoomId, Seq, SlotNo, Timestamp};
 use std::sync::Arc;
@@ -27,6 +27,7 @@ trait Store:
     + crate::AccountStore
     + crate::CatalogueStore
     + crate::PackageStore
+    + crate::LobbyStore
 {
     fn bump(&self, room: RoomId) -> impl Future<Output = Epoch> + Send;
     /// Change a stored upload's file without its id: a torn row.
@@ -964,6 +965,74 @@ async fn room_admins_are_granted_once_found_by_key_and_end_with_their_account<S:
     assert!(s.rooms_administered("bea").await.unwrap().is_empty());
 }
 
+async fn a_lobby_is_written_only_over_the_revision_read<S: Store>(s: Arc<S>) {
+    let (id, other) = ("abcdefgh23", "zzzzzzzz77");
+    let day = Duration::from_secs(86_400);
+    assert_eq!(s.lobby_get(id).await.unwrap(), None);
+    assert_eq!(s.lobby_create(id, "pw:ann", r#"{"n":0}"#, 9, day).await.unwrap(), LobbyMade::Made);
+    let again = s.lobby_create(id, "pw:ann", r#"{"n":9}"#, 9, day).await.unwrap();
+    assert_eq!(again, LobbyMade::Taken, "a key is taken once");
+    let first = s.lobby_get(id).await.unwrap().unwrap();
+    assert_eq!((first.rev, first.doc.as_str()), (0, r#"{"n":0}"#));
+    assert!(first.idle_secs < 60, "just made: {}", first.idle_secs);
+    assert!(s.lobby_put(id, 0, r#"{"n":1}"#, true).await.unwrap());
+    assert!(
+        !s.lobby_put(id, 0, r#"{"n":2}"#, true).await.unwrap(),
+        "a stale revision writes nothing"
+    );
+    let now = s.lobby_get(id).await.unwrap().unwrap();
+    assert_eq!((now.rev, now.doc.as_str()), (1, r#"{"n":1}"#));
+    assert!(!s.lobby_put(other, 0, "{}", true).await.unwrap(), "no such lobby");
+    // Two writers over one read: exactly one lands.
+    let (a, b) = (Arc::clone(&s), Arc::clone(&s));
+    let one = tokio::spawn(async move { a.lobby_put(id, 1, r#"{"n":"a"}"#, true).await.unwrap() });
+    let two = tokio::spawn(async move { b.lobby_put(id, 1, r#"{"n":"b"}"#, true).await.unwrap() });
+    let (one, two) = (one.await.unwrap(), two.await.unwrap());
+    assert!(one ^ two, "exactly one write lands: {one} {two}");
+    let last = s.lobby_get(id).await.unwrap().unwrap();
+    assert_eq!(last.rev, 2);
+    assert_eq!(last.doc, if one { r#"{"n":"a"}"# } else { r#"{"n":"b"}"# });
+    assert_eq!(s.lobby_get(other).await.unwrap(), None);
+}
+
+async fn an_account_has_at_most_its_cap_of_open_lobbies_and_idle_ones_expire<S: Store>(s: Arc<S>) {
+    let day = Duration::from_secs(86_400);
+    let made = |key: &'static str, host: &'static str, max: usize, idle: Duration| {
+        let s = Arc::clone(&s);
+        async move { s.lobby_create(key, host, "{}", max, idle).await.unwrap() }
+    };
+    assert_eq!(made("aaaaaaaaa2", "pw:bea", 2, day).await, LobbyMade::Made);
+    assert_eq!(made("aaaaaaaaa3", "pw:bea", 2, day).await, LobbyMade::Made);
+    assert_eq!(made("aaaaaaaaa4", "pw:bea", 2, day).await, LobbyMade::Full, "two open is the cap");
+    assert_eq!(made("aaaaaaaaa4", "pw:cal", 2, day).await, LobbyMade::Made, "the cap is per host");
+    // A started lobby no longer counts.
+    assert!(s.lobby_put("aaaaaaaaa2", 0, "{}", false).await.unwrap());
+    assert_eq!(made("aaaaaaaaa5", "pw:bea", 2, day).await, LobbyMade::Made);
+    assert_eq!(made("aaaaaaaaa6", "pw:bea", 2, day).await, LobbyMade::Full);
+    // Open lobbies idle past the expiry are gone, and stop counting; a started one stays.
+    assert_eq!(made("aaaaaaaaa6", "pw:bea", 2, Duration::ZERO).await, LobbyMade::Made);
+    assert_eq!(s.lobby_get("aaaaaaaaa3").await.unwrap(), None, "expired lobbies are removed");
+    assert_eq!(s.lobby_get("aaaaaaaaa5").await.unwrap(), None);
+    assert!(s.lobby_get("aaaaaaaaa2").await.unwrap().is_some(), "a started lobby stays");
+    assert!(s.lobby_get("aaaaaaaaa4").await.unwrap().is_some(), "another host's stays");
+}
+
+async fn a_lobby_sweep_removes_idle_open_and_old_started_lobbies<S: Store>(s: Arc<S>) {
+    let day = Duration::from_secs(86_400);
+    for key in ["sweepopen2", "sweepdone2", "sweepkeep2"] {
+        assert_eq!(s.lobby_create(key, "pw:dee", "{}", 9, day).await.unwrap(), LobbyMade::Made);
+    }
+    assert!(s.lobby_put("sweepdone2", 0, "{}", false).await.unwrap());
+    assert_eq!(s.lobby_sweep(day, day).await.unwrap(), 0, "nothing is old yet");
+    // Open ones idle past the first bound go; started ones only past the second.
+    assert_eq!(s.lobby_sweep(Duration::ZERO, day).await.unwrap(), 2);
+    assert_eq!(s.lobby_get("sweepopen2").await.unwrap(), None);
+    assert_eq!(s.lobby_get("sweepkeep2").await.unwrap(), None);
+    assert!(s.lobby_get("sweepdone2").await.unwrap().is_some(), "a started lobby stays");
+    assert_eq!(s.lobby_sweep(day, Duration::ZERO).await.unwrap(), 1);
+    assert_eq!(s.lobby_get("sweepdone2").await.unwrap(), None);
+}
+
 macro_rules! suite {
     ($store:ident, $make:ident, [$($name:ident),* $(,)?]) => {
         mod $store {
@@ -1013,6 +1082,9 @@ macro_rules! contract {
                 catalogue_checking_versions_are_found_and_scans_recorded,
                 a_package_name_has_one_owner_and_a_version_is_published_once,
                 two_publishes_over_one_base_store_one_and_the_other_is_stale,
+                a_lobby_is_written_only_over_the_revision_read,
+                an_account_has_at_most_its_cap_of_open_lobbies_and_idle_ones_expire,
+                a_lobby_sweep_removes_idle_open_and_old_started_lobbies,
                 a_seed_is_written_once_and_a_different_one_is_refused,
                 no_append_that_starts_after_a_claim_returns_commits_under_the_old_epoch,
                 no_epoch_0_append_commits_after_the_first_claim_returns,

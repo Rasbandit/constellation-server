@@ -56,6 +56,12 @@ pub struct MemLogStore {
     /// Published world packages: name to owner, and every version in publish order.
     package_names: Mutex<BTreeMap<String, String>>,
     package_versions: Mutex<Vec<crate::PackageVersion>>,
+    /// Lobbies by key: revision, document, host, whether open, when last written.
+    lobbies: Mutex<BTreeMap<String, MemLobby>>,
+    /// How many of the next `lobby_put`s lose, as a write behind another does.
+    lobby_put_losses: Mutex<usize>,
+    /// Another writer's change, landed just before the next `lobby_put` compares revisions.
+    lobby_put_first: Mutex<LobbyWrite>,
     /// How many of the next `job_put`s fail, as a store that is down for a while does.
     job_put_failures: Mutex<usize>,
 }
@@ -65,6 +71,29 @@ type Upload = (crate::UploadRecord, Vec<u8>);
 
 /// A job's state, status and when it was last marked alive.
 type Job = (crate::JobState, String, std::time::Instant);
+
+/// A change to a lobby's document: the document in, the changed one out.
+type DocChange = Box<dyn FnOnce(&str) -> String + Send>;
+
+/// A change to a lobby's document, as another writer makes it.
+#[derive(Default)]
+struct LobbyWrite(Option<DocChange>);
+
+impl core::fmt::Debug for LobbyWrite {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(if self.0.is_some() { "LobbyWrite(pending)" } else { "LobbyWrite(none)" })
+    }
+}
+
+/// A stored lobby: revision, document, host, whether open, when last written.
+#[derive(Debug, Clone)]
+struct MemLobby {
+    rev: u64,
+    doc: String,
+    host: String,
+    open: bool,
+    at: std::time::Instant,
+}
 
 /// Queued or running, and not marked alive for `older_than`.
 fn stale(job: &Job, older_than: core::time::Duration) -> bool {
@@ -436,6 +465,12 @@ impl crate::UploadStore for MemLogStore {
 }
 
 impl MemLogStore {
+    /// Make the next `n` `lobby_put`s lose (write nothing, answer false), as writes that each
+    /// landed behind another do.
+    pub fn lose_lobby_puts_for_tests(&self, n: usize) {
+        *self.lobby_put_losses.lock().unwrap_or_else(PoisonError::into_inner) = n;
+    }
+
     /// Fail the next `n` `job_put`s with [`StoreError::Unavailable`].
     pub fn fail_job_puts_for_tests(&self, n: usize) {
         *self.job_put_failures.lock().unwrap_or_else(PoisonError::into_inner) = n;
@@ -446,6 +481,25 @@ impl MemLogStore {
         let mut jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(job) = jobs.get_mut(id) {
             job.2 = job.2.checked_sub(by).unwrap_or(job.2);
+        }
+    }
+
+    /// Land `change` on the stored document just before the next `lobby_put` compares
+    /// revisions (bumping the revision), as another writer between that put's read and its
+    /// write does.
+    pub fn before_next_lobby_put_for_tests(
+        &self,
+        change: impl FnOnce(&str) -> String + Send + 'static,
+    ) {
+        self.lobby_put_first.lock().unwrap_or_else(PoisonError::into_inner).0 =
+            Some(Box::new(change));
+    }
+
+    /// Mark lobby `key` as last written `by` ago.
+    pub fn age_lobby_for_tests(&self, key: &str, by: core::time::Duration) {
+        let mut m = self.lobbies.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(l) = m.get_mut(key) {
+            l.at = l.at.checked_sub(by).unwrap_or(l.at);
         }
     }
 }
@@ -742,6 +796,93 @@ impl crate::PackageStore for MemLogStore {
     ) -> impl Future<Output = Result<Vec<crate::PackageVersion>, StoreError>> + Send {
         let versions = self.package_versions.lock().unwrap_or_else(PoisonError::into_inner);
         ready(Ok(versions.iter().filter(|v| v.name == name).cloned().collect()))
+    }
+}
+
+impl crate::LobbyStore for MemLogStore {
+    fn lobby_create(
+        &self,
+        key: &str,
+        host: &str,
+        doc: &str,
+        open_max: usize,
+        idle_max: core::time::Duration,
+    ) -> impl Future<Output = Result<crate::LobbyMade, StoreError>> + Send {
+        let mut m = self.lobbies.lock().unwrap_or_else(PoisonError::into_inner);
+        m.retain(|_, l| !(l.open && l.host == host && l.at.elapsed() >= idle_max));
+        let open = m.values().filter(|l| l.open && l.host == host).count();
+        let made = if open >= open_max {
+            crate::LobbyMade::Full
+        } else if m.contains_key(key) {
+            crate::LobbyMade::Taken
+        } else {
+            let l = MemLobby {
+                rev: 0,
+                doc: doc.to_owned(),
+                host: host.to_owned(),
+                open: true,
+                at: std::time::Instant::now(),
+            };
+            m.insert(key.to_owned(), l);
+            crate::LobbyMade::Made
+        };
+        ready(Ok(made))
+    }
+
+    fn lobby_sweep(
+        &self,
+        open_idle_max: core::time::Duration,
+        started_idle_max: core::time::Duration,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send {
+        let mut m = self.lobbies.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = m.len();
+        m.retain(|_, l| l.at.elapsed() < if l.open { open_idle_max } else { started_idle_max });
+        ready(Ok(u64::try_from(before - m.len()).unwrap_or(u64::MAX)))
+    }
+
+    fn lobby_get(
+        &self,
+        key: &str,
+    ) -> impl Future<Output = Result<Option<crate::StoredLobby>, StoreError>> + Send {
+        let found = get(&self.lobbies, &key.to_owned()).map(|l| crate::StoredLobby {
+            rev: l.rev,
+            doc: l.doc,
+            idle_secs: l.at.elapsed().as_secs(),
+        });
+        ready(Ok(found))
+    }
+
+    fn lobby_put(
+        &self,
+        key: &str,
+        rev: u64,
+        doc: &str,
+        open: bool,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let mut losses = self.lobby_put_losses.lock().unwrap_or_else(PoisonError::into_inner);
+        if *losses > 0 {
+            *losses -= 1;
+            return ready(Ok(false));
+        }
+        drop(losses);
+        let first = self.lobby_put_first.lock().unwrap_or_else(PoisonError::into_inner).0.take();
+        let mut m = self.lobbies.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(first), Some(l)) = (first, m.get_mut(key)) {
+            l.doc = first(&l.doc);
+            l.rev = l.rev.saturating_add(1);
+            l.at = std::time::Instant::now();
+        }
+        let put = match m.get_mut(key) {
+            Some(l) if l.rev == rev => {
+                l.rev = rev.saturating_add(1);
+                doc.clone_into(&mut l.doc);
+                l.open = open;
+                l.at = std::time::Instant::now();
+                true
+            }
+            _ => false,
+        };
+        ready(Ok(put))
     }
 }
 

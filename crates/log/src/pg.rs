@@ -1973,6 +1973,149 @@ impl crate::PackageStore for PgLogStore {
     }
 }
 
+impl crate::LobbyStore for PgLogStore {
+    async fn lobby_create(
+        &self,
+        key: &str,
+        host: &str,
+        doc: &str,
+        open_max: usize,
+        idle_max: core::time::Duration,
+    ) -> Result<crate::LobbyMade, StoreError> {
+        let (key, host, doc) = (key.to_owned(), host.to_owned(), doc.to_owned());
+        let open_max = bound(u64::try_from(open_max).unwrap_or(u64::MAX));
+        self.isolated(move |c| {
+            Box::pin(async move {
+                let mut tx = c.begin().await.map_err(|e| db::<StoreError>(&e))?;
+                // One host's creates take turns, so two at once cannot both pass the cap.
+                sqlx::query(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('lobby-host:' || $1, 0))",
+                )
+                .bind(&host)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| db::<StoreError>(&e))?;
+                sqlx::query(
+                    "DELETE FROM lobbies WHERE host = $1 AND open \
+                     AND updated_at <= now() - make_interval(secs => $2)",
+                )
+                .bind(&host)
+                .bind(secs(idle_max))
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| db::<StoreError>(&e))?;
+                let (open,): (i64,) =
+                    sqlx::query_as("SELECT count(*) FROM lobbies WHERE host = $1 AND open")
+                        .bind(&host)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(|e| db::<StoreError>(&e))?;
+                if open >= open_max {
+                    tx.commit().await.map_err(|e| db::<StoreError>(&e))?;
+                    return Ok(crate::LobbyMade::Full);
+                }
+                let done = sqlx::query(
+                    "INSERT INTO lobbies (id, rev, doc, host, open) VALUES ($1, 0, $2, $3, true) \
+                     ON CONFLICT (id) DO NOTHING",
+                )
+                .bind(&key)
+                .bind(&doc)
+                .bind(&host)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| db::<StoreError>(&e))?;
+                tx.commit().await.map_err(|e| db::<StoreError>(&e))?;
+                Ok(if done.rows_affected() == 1 {
+                    crate::LobbyMade::Made
+                } else {
+                    crate::LobbyMade::Taken
+                })
+            })
+        })
+        .await
+    }
+
+    async fn lobby_sweep(
+        &self,
+        open_idle_max: core::time::Duration,
+        started_idle_max: core::time::Duration,
+    ) -> Result<u64, StoreError> {
+        let (open, started) = (secs(open_idle_max), secs(started_idle_max));
+        self.isolated(move |c| {
+            Box::pin(async move {
+                let done = sqlx::query(
+                    "DELETE FROM lobbies WHERE updated_at <= now() - make_interval(secs => \
+                     CASE WHEN open THEN $1 ELSE $2 END)",
+                )
+                .bind(open)
+                .bind(started)
+                .execute(&mut *c)
+                .await
+                .map_err(|e| db::<StoreError>(&e))?;
+                Ok(done.rows_affected())
+            })
+        })
+        .await
+    }
+
+    async fn lobby_get(&self, key: &str) -> Result<Option<crate::StoredLobby>, StoreError> {
+        let key = key.to_owned();
+        let row: Option<(i64, String, i64)> = self
+            .isolated(move |c| {
+                Box::pin(async move {
+                    sqlx::query_as(
+                        "SELECT rev, doc, \
+                         GREATEST(0, EXTRACT(EPOCH FROM now() - updated_at))::bigint \
+                         FROM lobbies WHERE id = $1",
+                    )
+                    .bind(&key)
+                    .fetch_optional(&mut *c)
+                    .await
+                    .map_err(|e| db::<StoreError>(&e))
+                })
+            })
+            .await?;
+        row.map(|(rev, doc, idle)| {
+            Ok(crate::StoredLobby {
+                rev: stored(rev, "lobby revision")?,
+                doc,
+                idle_secs: stored(idle, "lobby idle time")?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn lobby_put(
+        &self,
+        key: &str,
+        rev: u64,
+        doc: &str,
+        open: bool,
+    ) -> Result<bool, StoreError> {
+        let (key, doc) = (key.to_owned(), doc.to_owned());
+        let rev = i64::try_from(rev)
+            .map_err(|_| StoreError::Corrupt(format!("lobby revision {rev} is above i64::MAX")))?;
+        self.isolated(move |c| {
+            Box::pin(async move {
+                // One statement: the revision read and the write cannot be split by another.
+                let done = sqlx::query(
+                    "UPDATE lobbies SET doc = $3, open = $4, rev = rev + 1, updated_at = now() \
+                     WHERE id = $1 AND rev = $2",
+                )
+                .bind(&key)
+                .bind(rev)
+                .bind(&doc)
+                .bind(open)
+                .execute(&mut *c)
+                .await
+                .map_err(|e| db::<StoreError>(&e))?;
+                Ok(done.rows_affected() == 1)
+            })
+        })
+        .await
+    }
+}
+
 impl crate::CatalogueStore for PgLogStore {
     async fn game_create(&self, game: &crate::Game) -> Result<bool, StoreError> {
         let (key, game) = (crate::game_key(&game.name), game.clone());

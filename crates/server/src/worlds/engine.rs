@@ -335,7 +335,7 @@ pub(super) async fn generate_data_only(
     })
     .await?;
     laps.lap("open");
-    publish_loaded(w, loaded.clone()).await?;
+    publish_loaded(w, loaded.clone(), None).await?;
     laps.lap("publish");
     // For the operator only. A requester is told no timings: how long the job took says whether
     // its world was already loaded in a pooled worker, that is, whether someone filled it lately.

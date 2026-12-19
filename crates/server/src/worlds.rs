@@ -72,8 +72,8 @@ mod view;
 
 use engine::*;
 use jobs::*;
-pub(crate) use legacy::valid_module;
 use legacy::*;
+pub(crate) use legacy::{start_legacy_world, store_player_file, valid_module};
 #[cfg(test)]
 use package::upload_package;
 use package::{package_manifest, put_package};
@@ -134,8 +134,16 @@ pub(crate) struct Worlds {
     catalogue_checks: crate::checks::Checks,
     /// The server's admins, by account name (`CONSTELLATION_ADMINS`): they review new games.
     admins: std::collections::BTreeSet<String>,
+    /// The option declarations of the worlds lobby seats picked, read in the sandbox.
+    lobby_options: crate::lobbies::Declared,
     /// Tests generate a world here instead of in the sandbox: what `ap_gen.py generate` would
     /// print for the world folder.
+    /// Tests hold a lobby's generate here, once, after it reserved its world: it signals the
+    /// first sender and waits for the receiver.
+    #[cfg(test)]
+    pub(crate) lobby_hold: std::sync::Mutex<
+        Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
+    >,
     #[cfg(test)]
     fake_generation: Option<FakeGeneration>,
 }
@@ -251,6 +259,9 @@ pub(crate) fn open(
         generator,
         catalogue_checks: crate::checks::Checks::new(&limits),
         admins: std::collections::BTreeSet::new(),
+        lobby_options: crate::lobbies::Declared::default(),
+        #[cfg(test)]
+        lobby_hold: std::sync::Mutex::new(None),
         #[cfg(test)]
         fake_generation: None,
     })
@@ -275,6 +286,65 @@ impl core::fmt::Debug for Worlds {
 }
 
 impl Worlds {
+    /// A lobby's world for its players: where its generation is (`queued`, `running`, `done`,
+    /// `failed`, `stalled`), why it failed, and the room's key and address once it runs. Not
+    /// the full status, which stays its owner's (`GET /api/worlds/{id}`). None when no such
+    /// world is stored.
+    ///
+    /// # Errors
+    /// The store failing, so a caller never takes a store outage for a missing world.
+    pub(crate) async fn lobby_world(
+        &self,
+        id: &str,
+    ) -> Result<Option<Value>, (StatusCode, String)> {
+        let status = match view::read_status(self, id).await {
+            Ok(status) => status,
+            Err((StatusCode::NOT_FOUND, _)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut out = json!({"status": status["status"], "error": status.get("error")});
+        if let Some((_, key, address)) = publish::hosted(self, &status) {
+            out["room_key"] = json!(key.as_str());
+            out["address"] = json!(address);
+        }
+        Ok(Some(out))
+    }
+
+    /// The account a request's session belongs to, for routes outside the gate (a lobby's
+    /// join routes, where a guest needs none).
+    pub(crate) async fn signed_in(&self, headers: &HeaderMap) -> Option<Identity> {
+        self.accounts.as_ref()?.identify(headers).await
+    }
+
+    /// Record world `id` as queued for `owner` before its files are stored, so a reader sees a
+    /// generation in flight at once ([`crate::lobbies`]); `queue` overwrites it with the full
+    /// status. A record left by a process that stopped is failed by the lost-job sweep.
+    ///
+    /// # Errors
+    /// The store failing.
+    pub(crate) async fn reserve_world(&self, id: &str, owner: &Identity) -> Result<(), String> {
+        self.save_status(&json!({"id": id, "status": "queued", "owner": owner.subject})).await
+    }
+
+    /// Record world `id` (reserved, never queued) as failed with `why`.
+    ///
+    /// # Errors
+    /// The store failing.
+    pub(crate) async fn fail_reserved_world(
+        &self,
+        id: &str,
+        owner: &Identity,
+        why: &str,
+    ) -> Result<(), String> {
+        let status = json!({"id": id, "status": "failed", "owner": owner.subject, "error": why});
+        self.save_final(&status).await
+    }
+
+    /// A new world id, as `POST /api/worlds` draws one.
+    pub(crate) fn fresh_world_id(&self) -> String {
+        new_world_id(self, &[])
+    }
+
     /// Whether the Archipelago generation paths are set (a sandbox runs `.apworld` code).
     pub(crate) const fn has_generation(&self) -> bool {
         self.sandbox.is_some()
@@ -357,6 +427,10 @@ impl Worlds {
         &self.catalogue_checks
     }
 
+    pub(crate) const fn lobby_options(&self) -> &crate::lobbies::Declared {
+        &self.lobby_options
+    }
+
     /// Wait for a generation slot (`gen_concurrency`), in the one line players' worlds wait in.
     pub(crate) async fn generation_turn(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
         self.one_gen.acquire().await.ok()
@@ -413,6 +487,7 @@ fn routes(state: Arc<Worlds>) -> Router {
         .merge(crate::room_admins::routes())
         .merge(crate::catalogue::routes())
         .merge(crate::site_admins::routes())
+        .merge(crate::lobbies::routes())
         .route("/api/worlds", post(create_world))
         .route("/api/worlds/{id}", get(world_status))
         .route("/api/worlds/{id}/room", get(room_summary))
@@ -426,6 +501,12 @@ fn routes(state: Arc<Worlds>) -> Router {
         .route_layer(axum::middleware::from_fn_with_state(Arc::clone(&state), auth))
         // After the gate, so it is open: the web UI asks whether to offer sign-up.
         .route("/api/auth", get(auth_mode))
+        // A lobby's join routes: open, since a guest joins without an account (D-63); the
+        // invite secret admits a caller, and writes are still rate-limited by address.
+        .merge(
+            crate::lobbies::join_routes(&l)
+                .route_layer(axum::middleware::from_fn_with_state(Arc::clone(&state), limit_writes)),
+        )
         // The world requests are small JSON.
         .layer(capped(l.yaml_max_bytes))
         .with_state(state)
@@ -452,7 +533,8 @@ async fn auth(State(w): State<Arc<Worlds>>, mut req: Request, next: Next) -> Res
 
 /// A client address may upload and request generations `admin_write_burst` times in a burst,
 /// then `admin_write_refill_milli_per_sec` per second; past it, 429 until its allowance refills.
-/// Runs behind the session check, so only a signed-in account is counted.
+/// Runs behind the session check, and on a lobby's join routes, which a guest reaches
+/// without one.
 async fn limit_writes(State(w): State<Arc<Worlds>>, req: Request, next: Next) -> Response {
     if !matches!(*req.method(), Method::PUT | Method::POST) {
         return next.run(req).await;

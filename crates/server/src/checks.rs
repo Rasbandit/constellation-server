@@ -40,6 +40,9 @@ pub(crate) enum Step {
     Scan,
     /// `check`: one test seed of the world in `module`.
     Seed { module: String, seed: u32 },
+    /// `options`: the game and option declarations of the world in `module`, for a lobby
+    /// ([`crate::lobbies`]). Not a catalogue check; it runs the same way.
+    Options { module: String },
 }
 
 /// A test's stand-in for the sandbox: what a step prints, or how it fails.
@@ -67,7 +70,12 @@ impl Checks {
         }
     }
 
-    async fn step(&self, w: &Worlds, step: &Step, apworld: &[u8]) -> Result<Vec<u8>, Failure> {
+    pub(crate) async fn step(
+        &self,
+        w: &Worlds,
+        step: &Step,
+        apworld: &[u8],
+    ) -> Result<Vec<u8>, Failure> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
             return fake(step, apworld);

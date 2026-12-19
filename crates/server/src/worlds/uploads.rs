@@ -141,6 +141,22 @@ impl Worlds {
         file.map_err(|e| format!("upload {id}: {e:?}"))?.ok_or(format!("no upload {id}"))
     }
 
+    /// The record of `.apworld` upload `id`, if stored (for the lobbies, [`crate::lobbies`]).
+    ///
+    /// # Errors
+    /// The store failing, or a record that is not JSON.
+    pub(crate) async fn apworld_record(&self, id: &str) -> Result<Option<Value>, String> {
+        self.upload_meta(Kind::Apworld, id).await
+    }
+
+    /// The file of `.apworld` upload `id`, checked against its id.
+    ///
+    /// # Errors
+    /// No such upload, or the store failing.
+    pub(crate) async fn apworld_file(&self, id: &str) -> Result<Vec<u8>, String> {
+        self.upload_file(Kind::Apworld, id).await
+    }
+
     /// Store an upload: its file under `key`, with its record `meta` and the game folder made
     /// from it.
     pub(super) async fn store_upload(

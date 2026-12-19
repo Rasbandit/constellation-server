@@ -22,12 +22,16 @@ impl Worlds {
 
 /// Store a generated seed in the host's store and list it as a room (with `--rooms`), after its
 /// seed name is claimed. The world's generator chose the name: a hosted one is refused, listed
-/// or not.
-pub(super) async fn publish_loaded(w: &Worlds, loaded: Loaded) -> Result<(), String> {
+/// or not. A listed room takes the key `wanted` when it is free (a lobby's).
+pub(super) async fn publish_loaded(
+    w: &Worlds,
+    loaded: Loaded,
+    wanted: Option<RoomKey>,
+) -> Result<(), String> {
     let list = w.rooms.is_some();
     w.claim_seed(loaded.bundle.seed_name())?;
     let importer = w.importer.as_ref().ok_or("no host to store the seed in")?;
-    importer.import(loaded, list).await?;
+    importer.import(loaded, list, wanted).await?;
     Ok(())
 }
 

@@ -1058,6 +1058,83 @@ pub trait PackageStore: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Vec<PackageVersion>, StoreError>> + Send;
 }
 
+/// A stored lobby (issue 262): its document as the server wrote it, and its revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredLobby {
+    /// The revision: 0 when made, one more after each write.
+    pub rev: u64,
+    /// The lobby, as JSON text; the store never reads inside it.
+    pub doc: String,
+    /// Seconds since it was made or last written.
+    pub idle_secs: u64,
+}
+
+/// How [`LobbyStore::lobby_create`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LobbyMade {
+    /// Stored at revision 0.
+    Made,
+    /// Another lobby has that key.
+    Taken,
+    /// The host already has its cap of open lobbies.
+    Full,
+}
+
+/// Lobbies: one document each, written whole and only over the revision the writer read, so
+/// two writes over one read leave one and the other reads again. Each records its host
+/// (an account subject) and whether it is open, so a host's open lobbies can be capped and
+/// idle ones expired.
+pub trait LobbyStore: Send + Sync + 'static {
+    /// Store a new open lobby `key` of `host` at revision 0. First the host's open lobbies
+    /// idle for `idle_max` or longer are removed; then, when `open_max` or more remain open,
+    /// nothing is stored ([`LobbyMade::Full`]).
+    ///
+    /// # Errors
+    /// The store failing.
+    fn lobby_create(
+        &self,
+        key: &str,
+        host: &str,
+        doc: &str,
+        open_max: usize,
+        idle_max: core::time::Duration,
+    ) -> impl Future<Output = Result<LobbyMade, StoreError>> + Send;
+
+    /// Lobby `key`, if stored.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn lobby_get(
+        &self,
+        key: &str,
+    ) -> impl Future<Output = Result<Option<StoredLobby>, StoreError>> + Send;
+
+    /// Remove every open lobby idle for `open_idle_max` or longer and every started one idle
+    /// for `started_idle_max` or longer; how many went.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn lobby_sweep(
+        &self,
+        open_idle_max: core::time::Duration,
+        started_idle_max: core::time::Duration,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send;
+
+    /// Replace lobby `key` with `doc` (still `open` or not) when its revision is still `rev`,
+    /// which then goes up by one; false (nothing written) when it is not, or there is no such
+    /// lobby.
+    ///
+    /// # Errors
+    /// The store failing.
+    fn lobby_put(
+        &self,
+        key: &str,
+        rev: u64,
+        doc: &str,
+        open: bool,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+}
+
 /// The SHA-256 of `bytes`: the key [`BlobStore::put`] takes. The same function as the seed
 /// format's package keys, so a package file's key and its blob key are one.
 pub use rando_content_key::key_of as blob_key;

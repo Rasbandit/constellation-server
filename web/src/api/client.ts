@@ -1,5 +1,7 @@
 import { markSignedOut } from './account';
-import type { GameList, GamePage } from './catalogue';
+import { liveVersion, type Game, type GameList, type GamePage } from './catalogue';
+import { getGuestKey } from '../lib/guestKey';
+import { rememberGuestKey, type Lobby, type LobbyRef, type NewLobby, type SeatOptions, type WorldStatus } from './lobby';
 import { toHint, toRoom, type RoomView } from './roomView';
 import { toApWorld, toManifest, toPlayers, type ApWorldRecord, type ManifestRecord, type YamlRecord } from './uploads';
 import type {
@@ -58,6 +60,28 @@ async function call<T>(method: string, path: string, opts: { body?: unknown; raw
 
 const enc = encodeURIComponent;
 
+/** A lobby call: the invite secret, and the guest key when this browser has one; a new guest key is kept. */
+/**
+ * Claims sent before this browser has a guest key take turns, so a second quick claim waits for
+ * the first to bring the key back instead of making a second guest (and stranding a seat).
+ */
+let keylessClaims: Promise<unknown> = Promise.resolve();
+
+async function lobbyCall<T>(r: LobbyRef, method: string, path: string, body?: unknown): Promise<T> {
+  const send = async () => {
+    const headers: Record<string, string> = { 'X-Invite-Secret': r.secret };
+    const guest = await getGuestKey();
+    if (guest) headers['X-Guest-Key'] = guest;
+    const out = await call<T>(method, `/api/lobbies/${enc(r.key)}${path}`, { body, headers });
+    if (out && typeof out === 'object') await rememberGuestKey(out);
+    return out;
+  };
+  if (!path.endsWith('/claim') || (await getGuestKey())) return send();
+  const turn = keylessClaims.then(send, send);
+  keylessClaims = turn.catch(() => undefined);
+  return turn;
+}
+
 // Set by vite.config.ts when the dev server proxies /api/worlds to the server's admin API.
 declare const __CONSTELLATION_ADMIN_API__: boolean | undefined;
 const adminApi = typeof __CONSTELLATION_ADMIN_API__ !== 'undefined' && __CONSTELLATION_ADMIN_API__;
@@ -67,17 +91,6 @@ const adminApi = typeof __CONSTELLATION_ADMIN_API__ !== 'undefined' && __CONSTEL
  * generated worlds, by world id, read through `/api/worlds/:id/room`. False: the stub's demo data.
  */
 export const liveRooms = adminApi;
-
-/** `GET /api/worlds/:id` (crates/server/src/worlds.rs). */
-interface WorldStatus {
-  id: string;
-  /** `stalled`: its server stopped checking in for a while; it may come back, so keep waiting. */
-  status: 'queued' | 'running' | 'stalled' | 'done' | 'failed';
-  error?: string;
-  seed_name?: string;
-  room_key?: string;
-  address?: string;
-}
 
 const POLL_MS = 1000;
 /** Polls after `done` before deciding the server does not host worlds (no `--rooms`); it scans every 2 s. */
@@ -171,6 +184,19 @@ export async function allGames(pages = 20): Promise<GameList['items']> {
   return out;
 }
 
+/**
+ * Every catalogue game with a live version, by reading each game's page (the list does not say
+ * which have one). A game whose page cannot be read is left out.
+ */
+export async function liveGames(): Promise<Game[]> {
+  const games = await allGames();
+  const pages = await Promise.all(games.map((g) => call<GamePage>('GET', `/api/games/${enc(g.name)}`).catch(() => undefined)));
+  return games.filter((_, i) => {
+    const p = pages[i];
+    return p !== undefined && liveVersion(p) !== undefined;
+  });
+}
+
 export const api = {
   /** The stub's demo games (not on a real server): what it generates without a world file, and the names it knows. */
   games: () => call<{ builtin: string[]; known: string[] }>('GET', '/api/stub/games'),
@@ -189,6 +215,24 @@ export const api = {
     addOwner: (game: string, name: string) => call<GamePage>('PUT', `/api/games/${enc(game)}/owners/${enc(name)}`),
     removeOwner: (game: string, name: string) => call<GamePage>('DELETE', `/api/games/${enc(game)}/owners/${enc(name)}`),
   },
+  /** Lobbies: seats each player claims, with their own game and options. */
+  lobby: {
+    create: (req: NewLobby) => call<Lobby>('POST', '/api/lobbies', { body: req }),
+    get: (r: LobbyRef) => lobbyCall<Lobby>(r, 'GET', ''),
+    claim: (r: LobbyRef, n: number, name?: string) => lobbyCall<Lobby>(r, 'POST', `/seats/${n}/claim`, name === undefined ? undefined : { name }),
+    leave: (r: LobbyRef, n: number) => lobbyCall<Lobby>(r, 'POST', `/seats/${n}/leave`),
+    setGame: (r: LobbyRef, n: number, catalogue: string) => lobbyCall<Lobby>(r, 'PUT', `/seats/${n}/game`, { catalogue }),
+    options: (r: LobbyRef, n: number) => lobbyCall<SeatOptions>(r, 'GET', `/seats/${n}/options`),
+    saveOptions: (r: LobbyRef, n: number, name: string, options: Record<string, unknown>) =>
+      lobbyCall<Lobby>(r, 'PUT', `/seats/${n}/options`, { name, options }),
+    ready: (r: LobbyRef, n: number) => lobbyCall<Lobby>(r, 'POST', `/seats/${n}/ready`),
+    unready: (r: LobbyRef, n: number) => lobbyCall<Lobby>(r, 'POST', `/seats/${n}/unready`),
+    lock: (r: LobbyRef) => lobbyCall<Lobby>(r, 'POST', '/lock'),
+    unlock: (r: LobbyRef) => lobbyCall<Lobby>(r, 'POST', '/unlock'),
+    generate: (r: LobbyRef) => lobbyCall<Lobby>(r, 'POST', '/generate'),
+  },
+  /** A world job's status (`GET /api/worlds/:id`); the stub answers it for rooms it made from a lobby. */
+  world: (id: string) => call<WorldStatus>('GET', `/api/worlds/${enc(id)}`),
   /** Every stored `.apworld` record (`GET /api/apworlds`). */
   apworldRecords: () => call<ApWorldRecord[]>('GET', '/api/apworlds'),
   /** Inspected and stored by the server; the same file again returns the stored one. */

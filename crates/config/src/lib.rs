@@ -208,6 +208,33 @@ pub struct Limits {
     /// generation slot (`gen_concurrency`) in the same line as players, so a player is behind
     /// at most this many; at most `gen_concurrency` (design value).
     pub catalogue_check_concurrency: usize,
+    /// Most seats one lobby has (design value, issue 262).
+    pub lobby_seats_max: usize,
+    /// Longest connection name a lobby seat takes, in characters (design value: the
+    /// generator's own cap on a player name).
+    pub lobby_name_max_chars: usize,
+    /// Largest body of a lobby seat's options, in bytes (design value).
+    pub lobby_options_max_bytes: usize,
+    /// Worlds whose option declarations the server keeps in memory, by world file and
+    /// generator version; past it the oldest read goes first (design value).
+    pub lobby_options_cache_max: usize,
+    /// Times a lobby change reads the lobby again when another change landed in between
+    /// (design value: each retry follows a change that succeeded).
+    pub lobby_write_tries: usize,
+    /// Most open (not yet generated) lobbies one account hosts at once (design value).
+    pub lobby_open_per_account_max: usize,
+    /// Seconds an open lobby may go unchanged before it expires (design value: a week).
+    pub lobby_idle_expiry_secs: u64,
+    /// Seconds a lobby's generate may take to queue its world before a reader that finds no
+    /// world takes it as lost and opens the lobby again for a retry (design value: queueing
+    /// copies the chosen files, a few seconds).
+    pub lobby_start_grace_secs: u64,
+    /// Seconds a started lobby is kept after its last change, so its players can still find
+    /// the room from it (design value: `room_abandon_secs`, 30 days).
+    pub lobby_started_keep_secs: u64,
+    /// Seconds between sweeps that remove expired open lobbies and old started ones (design
+    /// value).
+    pub lobby_sweep_secs: u64,
     /// Times a package publish reads the name's versions and checks its ids against them
     /// when another version was published in between (design value: each retry follows a
     /// publish that succeeded, so more than a few in a row means a flood).
@@ -423,6 +450,16 @@ impl Limits {
         catalogue_name_similar_edits: 2,
         catalogue_check_seeds: 20,
         catalogue_check_concurrency: 1,
+        lobby_seats_max: 30,
+        lobby_name_max_chars: 16,
+        lobby_options_max_bytes: 64 * 1024,
+        lobby_options_cache_max: 256,
+        lobby_write_tries: 8,
+        lobby_open_per_account_max: 5,
+        lobby_idle_expiry_secs: 7 * 24 * 60 * 60,
+        lobby_start_grace_secs: 60,
+        lobby_started_keep_secs: 30 * 24 * 60 * 60,
+        lobby_sweep_secs: 10 * 60,
         package_publish_tries: 3,
         manifest_check_concurrency: 2,
         fill_memory_bytes: 1024 * 1024 * 1024,
@@ -486,6 +523,12 @@ impl Limits {
         }
         if self.catalogue_check_seeds == 0 {
             return Err("catalogue_check_seeds must be at least 1");
+        }
+        if self.lobby_seats_max == 0 || self.lobby_name_max_chars == 0 {
+            return Err("lobby_seats_max and lobby_name_max_chars must be at least 1");
+        }
+        if self.lobby_write_tries == 0 || self.lobby_open_per_account_max == 0 {
+            return Err("lobby_write_tries and lobby_open_per_account_max must be at least 1");
         }
         if self.fill_worker_jobs == 0 {
             return Err("fill_worker_jobs must be at least 1");

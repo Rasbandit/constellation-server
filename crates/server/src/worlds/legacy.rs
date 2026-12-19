@@ -4,7 +4,8 @@
 use super::*;
 
 impl Worlds {
-    /// Run one step of a catalogue check in the sandbox on `apworld` (see [`crate::checks`]),
+    /// Run one step of a catalogue check (see [`crate::checks`]), or a lobby's options read, in
+    /// the sandbox on `apworld`,
     /// in a folder of its own under `tmp/` (cleared at startup) that goes when it ends.
     pub(crate) async fn sandboxed_check(
         &self,
@@ -33,7 +34,7 @@ impl Worlds {
                     let mounts = [Mount::Ro(tmp.clone(), JOB.to_owned())];
                     self.sandbox()?.run(false, &mounts, &args, inspect).await
                 }
-                Step::Seed { module, seed } => {
+                Step::Seed { module, .. } | Step::Options { module } => {
                     if !valid_module(module) {
                         return Err(Failure::Refused(format!("bad module name {module:?}")));
                     }
@@ -42,21 +43,18 @@ impl Worlds {
                     let file = worlds.join(format!("{module}.apworld"));
                     tokio::fs::write(file, apworld).await.map_err(broken)?;
                     let (custom, out) = (format!("{AP}/custom_worlds"), format!("{JOB}/out"));
-                    let seed = seed.to_string();
-                    let args = [
-                        "check",
-                        "--ap",
-                        AP,
-                        "--apworlds",
-                        &custom,
-                        "--module",
-                        module,
-                        "--seed",
-                        &seed,
-                        "--out",
-                        &out,
-                    ];
-                    let mounts = [Mount::Ro(worlds, custom.clone()), Mount::Scratch(out.clone())];
+                    // A seed generates; an options read only loads the world, as a seed does
+                    // first, so it gets the same time limit.
+                    let (cmd, seed) = match step {
+                        Step::Seed { seed, .. } => ("check", Some(seed.to_string())),
+                        _ => ("options", None),
+                    };
+                    let mut args = vec![cmd, "--ap", AP, "--apworlds", &custom, "--module", module];
+                    let mut mounts = vec![Mount::Ro(worlds, custom.clone())];
+                    if let Some(seed) = &seed {
+                        args.extend(["--seed", seed, "--out", &out]);
+                        mounts.push(Mount::Scratch(out.clone()));
+                    }
                     let timeout = Duration::from_millis(self.limits.gen_timeout_ms);
                     self.sandbox()?.run(true, &mounts, &args, timeout).await
                 }
@@ -92,18 +90,49 @@ pub(super) async fn put_yaml(
 /// stored record.
 pub(super) async fn upload(w: &Worlds, kind: Kind, query: Option<&str>, body: &[u8]) -> Reply {
     let (name, id) = checked_upload(query, body, kind.cap(&w.limits))?;
-    if let Some(meta) = w.intact_upload(kind, &id).await.map_err(internal)? {
-        return Ok(json_reply(StatusCode::OK, &meta));
+    let (meta, status) = keep_upload(w, kind, &name, &id, body, false).await?;
+    Ok(json_reply(status, &meta))
+}
+
+/// Store a JSON player file the server wrote itself (a lobby seat's), as `PUT /api/yamls`
+/// stores an upload named `name`; its id. Its record is read from the JSON here, as on a
+/// server without the sandbox: the server made the file, so nothing in it needs inspecting.
+pub(crate) async fn store_player_file(
+    w: &Worlds,
+    name: &str,
+    body: &[u8],
+) -> Result<String, (StatusCode, String)> {
+    let cap = Kind::Yaml.cap(&w.limits);
+    if body.len() > cap {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, format!("a player file is over {cap} bytes")));
+    }
+    let id = content_id(body);
+    keep_upload(w, Kind::Yaml, name, &id, body, true).await?;
+    Ok(id)
+}
+
+/// The record of upload `id` and 200 when it is stored whole; else it is inspected, stored,
+/// and answered with 201. `ours`: a JSON player file the server wrote ([`store_player_file`]).
+async fn keep_upload(
+    w: &Worlds,
+    kind: Kind,
+    name: &str,
+    id: &str,
+    body: &[u8],
+    ours: bool,
+) -> Result<(Value, StatusCode), (StatusCode, String)> {
+    if let Some(meta) = w.intact_upload(kind, id).await.map_err(internal)? {
+        return Ok((meta, StatusCode::OK));
     }
     let n = w.seq.fetch_add(1, Ordering::Relaxed);
     let tmp = w.dir.join("tmp").join(format!("{id}-{}-{n}", std::process::id()));
-    let result = inspect_and_store(w, kind, &name, &id, body, &tmp).await;
+    let result = inspect_and_store(w, kind, name, id, body, &tmp, ours).await;
     if let Err(e) = std::fs::remove_dir_all(&tmp) {
         tracing::warn!(error = %e, dir = %tmp.display(), "temporary upload folder left behind");
     }
     let meta = result?;
     tracing::info!(kind = kind.folder(), id, name, "upload stored");
-    Ok(json_reply(StatusCode::CREATED, &meta))
+    Ok((meta, StatusCode::CREATED))
 }
 
 async fn inspect_and_store(
@@ -113,12 +142,14 @@ async fn inspect_and_store(
     id: &str,
     body: &[u8],
     tmp: &Path,
+    ours: bool,
 ) -> Result<Value, (StatusCode, String)> {
     let file = format!("upload.{}", kind.ext());
     std::fs::create_dir_all(tmp).map_err(internal)?;
     std::fs::write(tmp.join(&file), body).map_err(internal)?;
     let mut meta = match (&w.sandbox, kind) {
         (None, Kind::Yaml) => json_player(body)?,
+        (_, Kind::Yaml) if ours => json_player(body)?,
         _ => inspect_in_sandbox(w, kind, &file, tmp).await?,
     };
     // The server's own fields last, so the sidecar can never set them.
@@ -266,6 +297,42 @@ pub(super) async fn create_legacy_world(
     who: &Identity,
     slot: JobSlot,
 ) -> Reply {
+    let status = legacy_job(w, req, who, None).await?;
+    queue(w, status, slot).await
+}
+
+/// Queue a legacy world `id` (from [`Worlds::fresh_world_id`], so the caller can record it
+/// first) for account `who` from `req`, as `POST /api/worlds` does for one of its accounts;
+/// its room is listed under `room_key` when that key is free (a lobby's). Too many queued is
+/// a 503.
+pub(crate) async fn start_legacy_world(
+    w: &Arc<Worlds>,
+    req: &Value,
+    who: &Identity,
+    id: &str,
+    room_key: &RoomKey,
+) -> Result<(), (StatusCode, String)> {
+    let busy = || {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "busy: too many generations are queued; retry later".to_owned(),
+        )
+    };
+    let slot = w.admit().ok_or_else(busy)?;
+    let mut status = legacy_job(w, req, who, Some(id)).await?;
+    status[WANTED_ROOM_KEY] = json!(room_key.as_str());
+    queue(w, status, slot).await?;
+    Ok(())
+}
+
+/// A legacy world's queued status for `who`, its job folder laid out with the chosen files;
+/// its id is `id` when given, else a new one.
+async fn legacy_job(
+    w: &Arc<Worlds>,
+    req: &Value,
+    who: &Identity,
+    id: Option<&str>,
+) -> Result<Value, (StatusCode, String)> {
     let bad = |e: String| (StatusCode::BAD_REQUEST, e);
     let owner = Some(who.subject.as_str());
     let (games, used) = chosen_games(w, who, req).await?;
@@ -291,7 +358,7 @@ pub(super) async fn create_legacy_world(
         return Err(bad("two apworlds have the same module name".to_owned()));
     }
     let (apworld_ids, yaml_ids) = (ids(&apworlds), ids(&yamls));
-    let id = new_world_id(w, &[&apworld_ids, &yaml_ids]);
+    let id = id.map_or_else(|| new_world_id(w, &[&apworld_ids, &yaml_ids]), str::to_owned);
     let world = w.dir.join("worlds").join(&id);
     if let Err(e) = prepare(w, &world, &apworlds, &yamls).await {
         drop(std::fs::remove_dir_all(&world));
@@ -304,8 +371,11 @@ pub(super) async fn create_legacy_world(
         status["games"] = Value::Array(used);
     }
     with_owner(&mut status, owner);
-    queue(w, status, slot).await
+    Ok(status)
 }
+
+/// The status field naming the key a world's room is to be listed under (a lobby's).
+pub(super) const WANTED_ROOM_KEY: &str = "wanted_room_key";
 
 /// What `ap_gen.py generate` prints. The bundle stays raw text (no tree of values in memory);
 /// `parse_bundle` parses it into its typed form.
@@ -326,6 +396,7 @@ impl GenOut {
 pub(super) async fn generate_sandboxed(
     w: &Worlds,
     world: &Path,
+    wanted: Option<RoomKey>,
 ) -> Result<(Loaded, Value), String> {
     let (custom, yamls, out) =
         (format!("{AP}/custom_worlds"), format!("{JOB}/yamls"), format!("{JOB}/out"));
@@ -338,26 +409,30 @@ pub(super) async fn generate_sandboxed(
     let timeout = Duration::from_millis(w.limits.gen_timeout_ms);
     #[cfg(test)]
     if let Some(fake) = &w.fake_generation {
-        return publish(w, fake(world)).await;
+        return publish(w, fake(world), wanted).await;
     }
     // The job folder (its copies of the inputs) goes when the job ends ([`generate`]).
     let sandbox = w.sandbox().map_err(|e| e.to_string())?;
     match sandbox.run(true, &mounts, &args, timeout).await {
-        Ok(stdout) => publish(w, stdout).await,
+        Ok(stdout) => publish(w, stdout, wanted).await,
         Err(e) => Err(e.to_string()),
     }
 }
 
 /// Import the sidecar's v1 bundle (encoded to v2 off the runtime) into the host's store: its
 /// seed and packages, never a file. With `--rooms` it is also listed as a room, after its seed
-/// name is claimed.
-pub(super) async fn publish(w: &Worlds, stdout: Vec<u8>) -> Result<(Loaded, Value), String> {
+/// name is claimed, under the key `wanted` when that is free.
+pub(super) async fn publish(
+    w: &Worlds,
+    stdout: Vec<u8>,
+    wanted: Option<RoomKey>,
+) -> Result<(Loaded, Value), String> {
     let limits = w.limits;
     let parsed = try_blocking(move || {
         let out = GenOut::parse(&stdout)?;
         parse_bundle(out.bundle.get().as_bytes(), &limits).map(|loaded| (loaded, out.report))
     });
     let (loaded, report) = parsed.await?;
-    publish_loaded(w, loaded.clone()).await?;
+    publish_loaded(w, loaded.clone(), wanted).await?;
     Ok((loaded, report))
 }
