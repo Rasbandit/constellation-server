@@ -15,6 +15,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   CARGO_TERM_COLOR: always
+  # Warnings are errors: compiler, clippy and cargo's own.
+  CARGO_BUILD_WARNINGS: deny
 permissions:
   contents: read
 jobs:
@@ -51,11 +53,10 @@ jobs:
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - if: steps.scope.outputs.code != 'false'
         run: cargo fmt --all --check
-      # Lints on the fill engine, the build tool, its shared syntax crate, the settings language
-      # config, the public limits, the seed format, the room rules and the SDK core, every target
-      # (tests included).
+      # Lints on every crate, every target (tests included) and every feature, so the bans in
+      # clippy.toml hold everywhere.
       - if: steps.scope.outputs.code != 'false'
-        run: cargo clippy -p world-build -p rando-syntax -p rando-settings -p data-fill -p config -p rando-limits -p rando-content-key -p seed-bundle -p room-core -p sdk-core --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # The public crates (marked in their Cargo.toml) may not depend on or read files of a
       # server crate; the test feeds the script fixture trees that cross each way.
       - if: steps.scope.outputs.code != 'false'

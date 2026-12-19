@@ -15,7 +15,7 @@ fmt-check:
     cargo fmt --all --check
 
 lint:
-    cargo clippy --workspace --all-targets --all-features --locked
+    CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
 # Everything that needs no database. The Postgres half is `just test-pg`.
 test:
