@@ -25,7 +25,7 @@ By opening a pull request you agree that:
 - The `perf` bench's base-against-head job fails when base and head place differently on any row. A PR that changes placements on purpose adds the label `changes-placements`: the job then lists the rows that differ and passes. The label is read when the job runs, so add it and re-run the job.
 - CI must be green before merge. `just check` is optional while this is a POC.
 - One reviewer who is not the author approves each PR.
-- Warnings are errors: CI fails on any. Run `just lint` before you push. The lint set is the default one (POC mode). No `unsafe`.
+- Warnings are errors: CI fails on any. Run `just lint` before you push. Lints are at their strictest; the "Debt" lists in `Cargo.toml` hold what existing code still fails, so only ever remove from them. No `unsafe`.
 - Limits and environment variables live only in `crates/config`.
 
 ## Concurrency
