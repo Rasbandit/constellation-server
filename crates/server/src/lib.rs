@@ -16,6 +16,10 @@ mod accounts;
 mod cache;
 mod catalogue;
 mod checks;
+/// Shared with `tests/pool.rs`: the worlds, the requests and the one-process answer.
+#[cfg(test)]
+#[path = "../tests/support/fills.rs"]
+mod fills;
 mod lobbies;
 mod manifests;
 mod room_admins;

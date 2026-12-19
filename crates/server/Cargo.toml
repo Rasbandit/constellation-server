@@ -43,7 +43,7 @@ pg-tests = ["log/pg-tests"]
 # `python3` and fail loudly without them (docs/TESTING.md rule 5).
 sandbox-tests = []
 # The memory harness (`tests/memory.rs`, `examples/measure.rs`): a counting global allocator.
-memory-harness = ["dep:allocation-counter"]
+memory-harness = []
 # The fill pool through real worker processes: `tests/pool.rs` (the pool alone) and
 # `src/worlds/tests/pool_path.rs` (whole generations), which start the server binary of the
 # same profile as workers. `cargo test -p server --features pool-tests` builds it with them;
@@ -55,8 +55,6 @@ pool-tests = []
 gen-bench = ["pool-tests"]
 
 [dependencies]
-# Counts allocations per thread for the memory harness only (feature `memory-harness`).
-allocation-counter = { version = "0.8", optional = true }
 # Account passwords: argon2id, memory-hard, the OWASP-recommended hash.
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
@@ -93,6 +91,8 @@ unicode-normalization = "0.1"
 yawc.workspace = true
 
 [dev-dependencies]
+# Counts allocations per thread for the memory harness only (feature `memory-harness`).
+allocation-counter = "0.8"
 e2e = { path = "../e2e" }
 # The package upload's tests write the hostile zips it must refuse.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "unreserved"] }

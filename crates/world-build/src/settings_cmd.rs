@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use rando_limits::Limits;
-use rando_settings::canon::{Presets, Settled, settle};
+#[cfg(feature = "engine")]
+use rando_settings::canon::Settled;
+use rando_settings::canon::{Presets, settle};
 use rando_settings::schema::Schema;
 use world_build::front::{Dir, Options};
 use world_build::meta::FILE;
@@ -164,6 +166,7 @@ fn read(file: &Path) -> Result<(String, String), String> {
 ///
 /// # Errors
 /// Every message, as printed.
+#[cfg(feature = "engine")]
 pub fn for_world(
     file: &Path,
     built: &world_build::Built,

@@ -11,4 +11,5 @@ disallowed-methods = [
   { path = "std::env::var", reason = "only the config crate reads env vars" },
   { path = "std::env::var_os", reason = "only the config crate reads env vars" },
   { path = "std::env::vars", reason = "only the config crate reads env vars" },
+  { path = "std::env::vars_os", reason = "only the config crate reads env vars" },
 ]

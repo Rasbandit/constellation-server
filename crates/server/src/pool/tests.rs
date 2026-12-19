@@ -3,13 +3,9 @@
 //! worker processes is `tests/pool.rs`.
 
 use super::*;
+use crate::fills::{alone, head, prepared, small};
 use data_fill::Instance;
 use data_fill::synth::Shape;
-use fills::{alone, head, prepared, small};
-
-/// Shared with `tests/pool.rs`: the worlds, the requests and the one-process answer.
-#[path = "../../tests/support/fills.rs"]
-mod fills;
 
 fn message(kind: Kind, body: &[u8]) -> Vec<u8> {
     [&header(kind, body.len()).unwrap()[..], body].concat()

@@ -29,16 +29,13 @@
 
 use super::pool_path::{ON as POOLED, server_binary};
 use super::*;
+use crate::fills;
 use crate::pool::{Job, status_bytes};
 use crate::sandbox::run_job;
 use data_fill::prepared::Prepared;
 use data_fill::seed::{encode_on, generate_on};
 use data_fill::synth::{Shape, world};
 use std::collections::BTreeMap;
-
-/// Shared with the pool's tests: worlds and requests made without a server.
-#[path = "../../../tests/support/fills.rs"]
-mod fills;
 
 const REPS: usize = if cfg!(debug_assertions) { 3 } else { 21 };
 const CHECKS: usize = if cfg!(debug_assertions) { 100 } else { 1000 };
