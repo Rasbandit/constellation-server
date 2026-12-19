@@ -72,9 +72,12 @@ type Upload = (crate::UploadRecord, Vec<u8>);
 /// A job's state, status and when it was last marked alive.
 type Job = (crate::JobState, String, std::time::Instant);
 
+/// A change to a lobby's document: the document in, the changed one out.
+type DocChange = Box<dyn FnOnce(&str) -> String + Send>;
+
 /// A change to a lobby's document, as another writer makes it.
 #[derive(Default)]
-struct LobbyWrite(Option<Box<dyn FnOnce(&str) -> String + Send>>);
+struct LobbyWrite(Option<DocChange>);
 
 impl core::fmt::Debug for LobbyWrite {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

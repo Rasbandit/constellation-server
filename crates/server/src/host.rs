@@ -126,14 +126,25 @@ type Stored = Result<Option<(RoomKey, u64)>, Skip>;
 /// task: the packages, then the seed. On Postgres a listed room's seed is written with the
 /// room (`open_room`, after its hash check); a seed that is not listed (generated, not
 /// hosted) is refused for a stored room, and on either store a different seed is refused.
-async fn import_work(from: LoadFrom, loaded: Loaded, list: bool, limits: Limits) -> Stored {
+/// A listed room takes the key `wanted` when given (a lobby's, so its join link stays the
+/// room's address, doc 09 section 4.2), else a random one; a `wanted` key another room has
+/// already falls back to a random draw.
+async fn import_work(
+    from: LoadFrom,
+    loaded: Loaded,
+    list: bool,
+    wanted: Option<RoomKey>,
+    limits: Limits,
+) -> Stored {
     let id = crate::room_id(loaded.bundle.seed_name());
     let seed = |e| Skip::Final(format!("seed {:?}: {e:?}", loaded.bundle.seed_name()));
     match from {
         LoadFrom::Pg(store) => {
             store_packages(&*store, &loaded).await.map_err(Skip::Later)?;
             if list {
-                return open_with_key(&store, id, &loaded, limits, RoomKey::random).await.map(Some);
+                let mut wanted = wanted;
+                let draw = move || wanted.take().map_or_else(RoomKey::random, Ok);
+                return open_with_key(&store, id, &loaded, limits, draw).await.map(Some);
             }
             store.seed_put(id, loaded.bundle.bytes()).await.map_err(seed)?;
         }
@@ -141,7 +152,8 @@ async fn import_work(from: LoadFrom, loaded: Loaded, list: bool, limits: Limits)
             store_packages(&*log, &loaded).await.map_err(Skip::Later)?;
             log.seed_put(id, loaded.bundle.bytes()).await.map_err(seed)?;
             if list {
-                return Ok(Some((RoomKey::random().map_err(Skip::Later)?, 0)));
+                let key = wanted.map_or_else(RoomKey::random, Ok).map_err(Skip::Later)?;
+                return Ok(Some((key, 0)));
             }
         }
     }
@@ -240,6 +252,8 @@ struct Wake {
 struct Import {
     loaded: Loaded,
     list: bool,
+    /// The key the room is to be listed under, if free (a lobby's).
+    wanted: Option<RoomKey>,
     done: oneshot::Sender<Result<Option<RoomKey>, String>>,
 }
 
@@ -278,7 +292,7 @@ impl Waker {
     }
 
     /// Put `loaded` (its seed and packages) into the host's store and, with `list`, list it as
-    /// a room; its key when listed.
+    /// a room, under `wanted` when that key is free; its key when listed.
     ///
     /// # Errors
     /// Why it was not stored or listed.
@@ -286,10 +300,12 @@ impl Waker {
         &self,
         loaded: Loaded,
         list: bool,
+        wanted: Option<RoomKey>,
     ) -> Result<Option<RoomKey>, String> {
         let (done, answer) = oneshot::channel();
         let stopping = || "the server is stopping".to_owned();
-        self.0.send(Request::Import(Import { loaded, list, done })).map_err(|_| stopping())?;
+        let import = Import { loaded, list, wanted, done };
+        self.0.send(Request::Import(import)).map_err(|_| stopping())?;
         answer.await.map_err(|_| stopping())?
     }
 
@@ -476,7 +492,7 @@ impl Host {
     /// Add a room to the directory (cold) from its bundle and return its key. A seed that is
     /// already listed returns its key unchanged.
     pub(crate) async fn import(&mut self, loaded: Loaded) -> Result<RoomKey, Skip> {
-        let work = match self.admit(&loaded, true)? {
+        let work = match self.admit(&loaded, true, None)? {
             Ok(work) => work,
             Err(key) => return Ok(key),
         };
@@ -491,6 +507,7 @@ impl Host {
         &self,
         loaded: &Loaded,
         list: bool,
+        wanted: Option<RoomKey>,
     ) -> Result<Result<impl Future<Output = Stored> + Send + 'static, RoomKey>, Skip> {
         let seed = loaded.bundle.seed_name();
         let id = crate::room_id(seed);
@@ -524,7 +541,8 @@ impl Host {
                 LoadFrom::Mem(Arc::clone(log))
             }
         };
-        Ok(Ok(import_work(from, loaded.clone(), list, self.limits)))
+        let wanted = wanted.filter(|k| read(&self.rooms).get(k).is_none());
+        Ok(Ok(import_work(from, loaded.clone(), list, wanted, self.limits)))
     }
 
     /// List what an import stored (when it was to be listed). A seed another import listed
@@ -544,7 +562,7 @@ impl Host {
     /// An import from the generation API: store the seed in a task of its own, and list it
     /// when asked once that ends ([`Host::imported`]).
     fn import_request(&mut self, i: Import) {
-        match self.admit(&i.loaded, i.list) {
+        match self.admit(&i.loaded, i.list, i.wanted) {
             Ok(Ok(work)) => {
                 self.imports.spawn(async move {
                     let stored = tokio::spawn(work).await.unwrap_or_else(|e| {
@@ -1477,7 +1495,12 @@ mod tests {
         let mine = own_game("hosted", "one");
         let key = host.import(mine.clone()).await.unwrap();
         let (done, answer) = oneshot::channel();
-        host.import_request(Import { loaded: own_game("hosted", "two"), list: false, done });
+        host.import_request(Import {
+            loaded: own_game("hosted", "two"),
+            list: false,
+            wanted: None,
+            done,
+        });
         assert!(answer.await.unwrap().is_err());
         let stored = mem(&host).seed_get(crate::room_id("hosted")).await.unwrap();
         assert_eq!(stored.as_deref(), Some(mine.bundle.bytes()));
@@ -1491,12 +1514,38 @@ mod tests {
         let dir = TempDir::new("import-task");
         let mut host = host(&dir, Limits::DESIGN).await;
         let (done, answer) = oneshot::channel();
-        host.import_request(Import { loaded: own_game("tasked", "one"), list: true, done });
+        host.import_request(Import {
+            loaded: own_game("tasked", "one"),
+            list: true,
+            wanted: None,
+            done,
+        });
         assert!(host.is_empty(), "not listed while the work runs");
         let end = host.imports.join_next().await.unwrap().unwrap();
         host.imported(end);
         let key = answer.await.unwrap().unwrap().unwrap();
         host.wake(&key).await.unwrap();
+    }
+
+    /// An import asked for a key (a lobby's) is listed under it; asked for a key another room
+    /// holds, it gets a key of its own.
+    #[tokio::test]
+    async fn an_import_takes_the_key_it_asks_for_when_free() {
+        let dir = TempDir::new("import-wanted");
+        let mut host = host(&dir, Limits::DESIGN).await;
+        let ask = async |host: &mut Host, seed: &str, wanted: &RoomKey| {
+            let (done, answer) = oneshot::channel();
+            let loaded = own_game(seed, "one");
+            host.import_request(Import { loaded, list: true, wanted: Some(wanted.clone()), done });
+            let end = host.imports.join_next().await.unwrap().unwrap();
+            host.imported(end);
+            answer.await.unwrap().unwrap().unwrap()
+        };
+        let lobby = RoomKey::parse("lobbykey23").unwrap();
+        assert_eq!(ask(&mut host, "wanted", &lobby).await, lobby);
+        let other = ask(&mut host, "other", &lobby).await;
+        assert_ne!(other, lobby, "a taken key is not shared");
+        host.wake(&lobby).await.unwrap();
     }
 
     /// The export refuses a seed of another bundle than the world's, and decodes its own.

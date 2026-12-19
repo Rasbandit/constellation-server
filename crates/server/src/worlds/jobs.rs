@@ -210,7 +210,8 @@ pub(super) async fn run_generation(w: &Worlds, world: &Path, mut status: Value, 
     let result = if status["engine"] == ENGINE_DATA_ONLY {
         generate_data_only(w, &status).await
     } else {
-        generate_sandboxed(w, world).await
+        let wanted = status[WANTED_ROOM_KEY].as_str().and_then(|k| RoomKey::parse(k).ok());
+        generate_sandboxed(w, world, wanted).await
     };
     let done = result.is_ok();
     match result {

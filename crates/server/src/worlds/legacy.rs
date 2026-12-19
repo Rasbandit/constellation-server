@@ -302,13 +302,15 @@ pub(super) async fn create_legacy_world(
 }
 
 /// Queue a legacy world `id` (from [`Worlds::fresh_world_id`], so the caller can record it
-/// first) for account `who` from `req`, as `POST /api/worlds` does for one of its accounts.
-/// Too many queued is a 503.
+/// first) for account `who` from `req`, as `POST /api/worlds` does for one of its accounts;
+/// its room is listed under `room_key` when that key is free (a lobby's). Too many queued is
+/// a 503.
 pub(crate) async fn start_legacy_world(
     w: &Arc<Worlds>,
     req: &Value,
     who: &Identity,
     id: &str,
+    room_key: &RoomKey,
 ) -> Result<(), (StatusCode, String)> {
     let busy = || {
         (
@@ -317,7 +319,8 @@ pub(crate) async fn start_legacy_world(
         )
     };
     let slot = w.admit().ok_or_else(busy)?;
-    let status = legacy_job(w, req, who, Some(id)).await?;
+    let mut status = legacy_job(w, req, who, Some(id)).await?;
+    status[WANTED_ROOM_KEY] = json!(room_key.as_str());
     queue(w, status, slot).await?;
     Ok(())
 }
@@ -371,6 +374,9 @@ async fn legacy_job(
     Ok(status)
 }
 
+/// The status field naming the key a world's room is to be listed under (a lobby's).
+pub(super) const WANTED_ROOM_KEY: &str = "wanted_room_key";
+
 /// What `ap_gen.py generate` prints. The bundle stays raw text (no tree of values in memory);
 /// `parse_bundle` parses it into its typed form.
 #[derive(Debug, serde::Deserialize)]
@@ -390,6 +396,7 @@ impl GenOut {
 pub(super) async fn generate_sandboxed(
     w: &Worlds,
     world: &Path,
+    wanted: Option<RoomKey>,
 ) -> Result<(Loaded, Value), String> {
     let (custom, yamls, out) =
         (format!("{AP}/custom_worlds"), format!("{JOB}/yamls"), format!("{JOB}/out"));
@@ -402,26 +409,30 @@ pub(super) async fn generate_sandboxed(
     let timeout = Duration::from_millis(w.limits.gen_timeout_ms);
     #[cfg(test)]
     if let Some(fake) = &w.fake_generation {
-        return publish(w, fake(world)).await;
+        return publish(w, fake(world), wanted).await;
     }
     // The job folder (its copies of the inputs) goes when the job ends ([`generate`]).
     let sandbox = w.sandbox().map_err(|e| e.to_string())?;
     match sandbox.run(true, &mounts, &args, timeout).await {
-        Ok(stdout) => publish(w, stdout).await,
+        Ok(stdout) => publish(w, stdout, wanted).await,
         Err(e) => Err(e.to_string()),
     }
 }
 
 /// Import the sidecar's v1 bundle (encoded to v2 off the runtime) into the host's store: its
 /// seed and packages, never a file. With `--rooms` it is also listed as a room, after its seed
-/// name is claimed.
-pub(super) async fn publish(w: &Worlds, stdout: Vec<u8>) -> Result<(Loaded, Value), String> {
+/// name is claimed, under the key `wanted` when that is free.
+pub(super) async fn publish(
+    w: &Worlds,
+    stdout: Vec<u8>,
+    wanted: Option<RoomKey>,
+) -> Result<(Loaded, Value), String> {
     let limits = w.limits;
     let parsed = try_blocking(move || {
         let out = GenOut::parse(&stdout)?;
         parse_bundle(out.bundle.get().as_bytes(), &limits).map(|loaded| (loaded, out.report))
     });
     let (loaded, report) = parsed.await?;
-    publish_loaded(w, loaded.clone()).await?;
+    publish_loaded(w, loaded.clone(), wanted).await?;
     Ok((loaded, report))
 }

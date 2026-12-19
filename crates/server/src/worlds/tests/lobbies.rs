@@ -496,6 +496,8 @@ async fn the_host_generates_the_multiworld_once_every_seat_is_ready() {
     assert_eq!((view["world"].clone(), view["state"].clone()), (json!(world), json!("started")));
     // Bob is not the world's owner, yet the lobby shows him where it is.
     assert_eq!(view["room"]["status"], "done", "{view}");
+    // The room keeps the lobby's key, so the join link stays its address (doc 09 section 4.2).
+    assert_eq!(view["room"]["room_key"], json!(l.key), "{view}");
     assert!(view["room"].get("owner").is_none(), "{view}");
 }
 

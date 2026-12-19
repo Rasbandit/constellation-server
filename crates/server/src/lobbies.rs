@@ -1233,5 +1233,6 @@ async fn start_world(w: &Arc<Worlds>, key: &str, l: &Lobby, world: &str) -> Resu
         yamls.push(json!(crate::worlds::store_player_file(w, &name, &body).await?));
     }
     req["yamls"] = Value::Array(yamls);
-    crate::worlds::start_legacy_world(w, &req, &l.host(), world).await
+    let room_key = RoomKey::parse(key).map_err(internal)?;
+    crate::worlds::start_legacy_world(w, &req, &l.host(), world, &room_key).await
 }
