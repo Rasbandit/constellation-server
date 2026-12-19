@@ -61,6 +61,10 @@ async fn serve() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Err(e) = config::load_admin_signup_secret() {
+        tracing::error!("{e}");
+        return ExitCode::from(2);
+    }
     match server::run(args, limits, secrets, generation, admins).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

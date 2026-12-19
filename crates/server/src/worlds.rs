@@ -300,18 +300,38 @@ impl Worlds {
         self.admins = admins.into_iter().collect();
     }
 
-    /// Warn of each admin name no account has yet: only a sign-up with the operator's secret takes it.
-    async fn warn_of_unclaimed_admins(&self) {
+    /// The configured admin names that already have an account, and those that do not.
+    async fn admin_accounts(&self) -> (Vec<String>, Vec<String>) {
+        let (mut held, mut free) = (Vec::new(), Vec::new());
         for name in &self.admins {
             match self.store.user_hash(name).await {
-                Ok(Some(_)) => {}
-                Ok(None) => tracing::warn!(
-                    admin = name,
-                    "CONSTELLATION_ADMINS names an account that does not exist: sign-up refuses \
-                     the name unless it sends CONSTELLATION_ADMIN_SIGNUP_SECRET in x-admin-signup"
-                ),
+                Ok(Some(_)) => held.push(name.clone()),
+                Ok(None) => free.push(name.clone()),
                 Err(e) => tracing::warn!(admin = name, error = ?e, "admin account not checked"),
             }
+        }
+        held.sort();
+        free.sort();
+        (held, free)
+    }
+
+    /// Warn at startup of each admin name with no account (only a sign-up with the operator's
+    /// secret takes it) and of those that already have one (whoever holds it is an admin now).
+    async fn warn_of_admin_accounts(&self) {
+        let (held, free) = self.admin_accounts().await;
+        for name in free {
+            tracing::warn!(
+                admin = name,
+                "CONSTELLATION_ADMINS names an account that does not exist: sign-up refuses \
+                 the name unless it sends CONSTELLATION_ADMIN_SIGNUP_SECRET in x-admin-signup"
+            );
+        }
+        if !held.is_empty() {
+            tracing::warn!(
+                admins = ?held,
+                "CONSTELLATION_ADMINS names accounts that already exist: whoever holds each \
+                 name is an admin now; list only names you own"
+            );
         }
     }
 
@@ -352,11 +372,11 @@ impl Worlds {
         self.rooms = rooms;
         self.importer = Some(importer);
         let auth = PasswordAuth::new(db, self.limits, proxy_header.clone());
-        let secret = config::load_admin_signup_secret();
+        let secret = config::load_admin_signup_secret().ok().flatten(); // checked at startup (main)
         let admins: Vec<String> = self.admins.iter().cloned().collect();
         self.accounts = Some(Arc::new(auth.with_reserved(&admins, secret)));
         self.proxy_header = proxy_header;
-        self.warn_of_unclaimed_admins().await;
+        self.warn_of_admin_accounts().await;
         let state = Arc::new(self);
         tokio::spawn(sweep(Arc::downgrade(&state)));
         tokio::spawn(crate::checks::resume(Arc::clone(&state)));

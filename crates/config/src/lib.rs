@@ -623,10 +623,28 @@ pub fn load_admins() -> Result<Vec<String>, String> {
 
 /// The operator's secret (`CONSTELLATION_ADMIN_SIGNUP_SECRET`) that lets a sign-up take a name
 /// in `CONSTELLATION_ADMINS`; None when unset or empty, which leaves such names untakeable.
+///
+/// # Errors
+/// A secret that is set but shorter than [`ADMIN_SIGNUP_SECRET_MIN_BYTES`].
 #[cfg(feature = "std")]
-#[must_use]
-pub fn load_admin_signup_secret() -> Option<String> {
-    std::env::var("CONSTELLATION_ADMIN_SIGNUP_SECRET").ok().filter(|s| !s.is_empty())
+pub fn load_admin_signup_secret() -> Result<Option<String>, String> {
+    admin_signup_secret_from(std::env::var("CONSTELLATION_ADMIN_SIGNUP_SECRET").ok().as_deref())
+}
+
+/// The shortest `CONSTELLATION_ADMIN_SIGNUP_SECRET` the server starts with.
+pub const ADMIN_SIGNUP_SECRET_MIN_BYTES: usize = 32;
+
+#[cfg(feature = "std")]
+fn admin_signup_secret_from(raw: Option<&str>) -> Result<Option<String>, String> {
+    match raw.filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(s) if s.len() < ADMIN_SIGNUP_SECRET_MIN_BYTES => Err(format!(
+            "CONSTELLATION_ADMIN_SIGNUP_SECRET is {} bytes; use at least \
+             {ADMIN_SIGNUP_SECRET_MIN_BYTES} (for example `openssl rand -hex 32`) or unset it",
+            s.len()
+        )),
+        Some(s) => Ok(Some(s.to_owned())),
+    }
 }
 
 #[cfg(feature = "std")]
@@ -827,6 +845,15 @@ fn check_database_url(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn the_admin_signup_secret_is_unset_or_at_least_32_bytes() {
+        assert_eq!(admin_signup_secret_from(None), Ok(None));
+        assert_eq!(admin_signup_secret_from(Some("")), Ok(None));
+        assert!(admin_signup_secret_from(Some(&"x".repeat(31))).is_err());
+        assert_eq!(admin_signup_secret_from(Some(&"x".repeat(32))), Ok(Some("x".repeat(32))));
+    }
 
     #[cfg(feature = "std")]
     #[test]

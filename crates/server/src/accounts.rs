@@ -340,15 +340,17 @@ async fn signup(State(a): State<Arc<PasswordAuth>>, req: Request) -> Response {
         Ok(n) => n,
         Err(why) => return (StatusCode::BAD_REQUEST, why).into_response(),
     };
-    // Same words as a taken name, so a stranger can't list the operator's admin names.
-    if !a.may_take(&name, &headers) {
-        return (StatusCode::CONFLICT, "that name is not available").into_response();
-    }
+    // Hash before the reserved-name check: a reserved name and a taken one then cost the same
+    // work, so response time does not list the operator's admin names.
     let hash = match blocking(&a, move || hash_password(&c.password)).await {
         Ok(Ok(hash)) => hash,
         Ok(Err(e)) => return failed(e),
         Err(res) => return *res,
     };
+    // Same words as a taken name.
+    if !a.may_take(&name, &headers) {
+        return (StatusCode::CONFLICT, "that name is not available").into_response();
+    }
     match a.db.user_create(&name, &hash).await {
         Ok(true) => {}
         Ok(false) => return (StatusCode::CONFLICT, "that name is not available").into_response(),
@@ -541,6 +543,21 @@ mod tests {
         assert_eq!(operator.status(), StatusCode::CREATED);
         let other = post_json(&app, "/api/signup", &pair("carol", PW)).await;
         assert_eq!(other.status(), StatusCode::CREATED);
+    }
+
+    #[tokio::test]
+    async fn a_reserved_name_is_refused_only_after_the_password_is_hashed() {
+        let a = Arc::new(
+            PasswordAuth::new(Db::Mem(Arc::new(MemLogStore::new())), Limits::DESIGN, None)
+                .with_reserved(&["boss".to_owned()], None),
+        );
+        // Hold every hashing slot: any request that reaches the hash gets 503, so a 409 would
+        // mean the name was refused before the hash (the timing difference).
+        let _held: Vec<_> = (0..Limits::DESIGN.password_hash_parallel)
+            .map(|_| Arc::clone(&a.hashing).try_acquire_owned().unwrap())
+            .collect();
+        let r = post_json(&routes(a), "/api/signup", &pair("boss", PW)).await;
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]

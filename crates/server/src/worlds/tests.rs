@@ -2602,3 +2602,18 @@ fn a_json_player_name_is_trimmed_for_the_record_and_the_slot() {
     assert!(json_player(long.as_bytes()).is_err());
     assert!(player_requests(&[("p".to_owned(), long.into_bytes())]).is_err());
 }
+
+/// The startup check tells configured admin names that already have an account from those that
+/// do not: the first set is who becomes an admin the moment the name is listed.
+#[tokio::test]
+async fn admin_names_are_split_into_those_with_accounts_and_those_without() {
+    let mut w = worlds(&temp("admin-accounts"), Limits { signup_burst: 10, ..Limits::DESIGN });
+    w.set_admins(["root".to_owned(), "zed".to_owned(), "amy".to_owned()]);
+    let w = Arc::new(w);
+    let app = routes(Arc::clone(&w));
+    signed_up(&app, "root").await;
+    signed_up(&app, "amy").await;
+    let (held, free) = w.admin_accounts().await;
+    assert_eq!(held, ["amy", "root"]);
+    assert_eq!(free, ["zed"]);
+}
